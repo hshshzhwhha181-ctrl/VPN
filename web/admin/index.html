@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <meta name="referrer" content="no-referrer">
+  <title>Панель владельца — Стрекоза VPN</title>
+  <link rel="icon" href="../shared/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../shared/fonts.css">
+  <link rel="stylesheet" href="../shared/tokens.css">
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/components.css">
+  <link rel="stylesheet" href="../assets/site.css">
+  <link rel="stylesheet" href="./admin.css">
+</head>
+<body class="site">
+  <div class="site__backdrop" id="backdrop"></div>
+  <a class="skip" href="#main">К содержанию</a>
+
+  <header class="masthead">
+    <div class="container masthead__row">
+      <a class="brand" href="../" aria-label="Стрекоза VPN, главная">
+        <svg class="icon brand__glyph" aria-hidden="true" focusable="false"><use href="#sz-brand"></use></svg>
+        <span class="brand__name">Стрекоза <span class="brand__vpn">VPN</span></span>
+      </a>
+      <span class="chip masthead__tag">Панель владельца</span>
+      <button class="btn btn--ghost btn--sm" id="logout" type="button" hidden>Выйти</button>
+    </div>
+  </header>
+
+  <main id="main" class="page">
+    <div class="container">
+
+      <section class="login" id="login" aria-labelledby="login-title" hidden>
+        <header class="page__head">
+          <p class="eyebrow">Панель владельца</p>
+          <h1 class="h1 page__title" id="login-title"><span>Ваш сервер.</span> <span>Ваши устройства.</span></h1>
+          <p class="lead">Кто подключён, когда выходил на связь и сколько трафика прошло. Лишнее устройство отзывается одной кнопкой.</p>
+        </header>
+
+        <form class="panel panel--edge login__form" id="login-form" novalidate>
+          <div class="field" id="token-field">
+            <label class="field__label" for="token">Токен администратора</label>
+            <input class="input mono" id="token" name="token" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="token-hint token-error">
+            <p class="field__hint" id="token-hint">Значение ADMIN_TOKEN из настроек сервера. Хранится только в этой вкладке.</p>
+            <p class="field__error" id="token-error" role="alert"></p>
+          </div>
+          <button class="btn btn--primary btn--lg" id="login-submit" type="submit">
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-key"></use></svg>
+            Войти
+          </button>
+        </form>
+      </section>
+
+      <section class="console" id="console" aria-labelledby="console-title" hidden>
+        <header class="console__head">
+          <div class="console__title">
+            <p class="eyebrow" id="console-server">Панель владельца</p>
+            <h1 class="h1" id="console-title">Устройства</h1>
+          </div>
+          <div class="console__tools">
+            <p class="console__stamp" id="stamp" role="status" aria-live="polite"></p>
+            <button class="btn btn--tint-blue" id="refresh" type="button">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-refresh"></use></svg>
+              Обновить
+            </button>
+          </div>
+        </header>
+
+        <div class="summary">
+          <div class="summary__cell">
+            <p class="readout">
+              <span class="readout__value num"><span id="used">0</span><span class="summary__of" id="max"></span></span>
+              <span class="readout__label">адресов занято</span>
+            </p>
+            <div class="meter" id="meter" role="progressbar" aria-label="Занято адресов" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0">
+              <span class="meter__fill" id="meter-fill"></span>
+            </div>
+          </div>
+          <div class="summary__cell">
+            <p class="readout">
+              <span class="readout__value num" id="online">0</span>
+              <span class="readout__label">на связи за последние 3 минуты</span>
+            </p>
+          </div>
+          <div class="summary__cell">
+            <p class="readout">
+              <span class="readout__value num" id="traffic">0 Б</span>
+              <span class="readout__label">прошло через туннель с его запуска</span>
+            </p>
+          </div>
+        </div>
+
+        <div class="notice notice--error" id="list-error" role="alert" hidden>
+          <svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-alert"></use></svg>
+          <span><span class="notice__title" id="list-error-title"></span>
+            <span class="notice__text" id="list-error-text"></span></span>
+        </div>
+
+        <div class="table-wrap" id="table-wrap" role="region" aria-labelledby="console-title" tabindex="0">
+          <table class="peers">
+            <thead>
+              <tr>
+                <th scope="col">Устройство</th>
+                <th scope="col">Платформа</th>
+                <th scope="col">Адрес в туннеле</th>
+                <th scope="col">Добавлено</th>
+                <th scope="col">Рукопожатие</th>
+                <th scope="col">Трафик устройства</th>
+                <th scope="col"><span class="sr-only">Действия</span></th>
+              </tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+        </div>
+
+        <div class="empty" id="empty" hidden>
+          <svg class="icon empty__icon" aria-hidden="true" focusable="false"><use href="#sz-drone"></use></svg>
+          <p class="h3">Пока ни одного устройства.</p>
+          <p class="empty__text">Строка появится, как только кто-нибудь откроет приложение или создаст конфигурацию на странице ручной настройки.</p>
+        </div>
+      </section>
+
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer__row">
+      <p class="footer__note">Панель показывает только то, что хранит сервер: ключи, адреса и счётчики WireGuard. Истории посещений в ней нет.</p>
+      <nav class="footer__links" aria-label="Служебные страницы">
+        <a href="../">Главная</a>
+        <a href="../setup/">Ручная настройка</a>
+      </nav>
+    </div>
+  </footer>
+
+  <div class="scrim" id="scrim"></div>
+  <div class="sheet confirm" id="confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title" aria-describedby="confirm-text" tabindex="-1">
+    <span class="sheet__handle" aria-hidden="true"></span>
+    <h2 class="sheet__title" id="confirm-title">Отозвать доступ?</h2>
+    <dl class="kv">
+      <div class="kv__row"><dt class="kv__key">Устройство</dt><dd class="kv__value" id="confirm-name"></dd></div>
+      <div class="kv__row"><dt class="kv__key">Адрес</dt><dd class="kv__value mono" id="confirm-address"></dd></div>
+    </dl>
+    <p class="confirm__text" id="confirm-text">Туннель этого устройства перестанет работать сразу. Приложение Стрекозы при следующем подключении запросит новый адрес — чтобы закрыть доступ совсем, смените на сервере ключ приглашения.</p>
+    <div class="confirm__actions">
+      <button class="btn btn--ghost" id="confirm-cancel" type="button">Отмена</button>
+      <button class="btn btn--tint-red" id="confirm-ok" type="button">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-trash"></use></svg>
+        Отозвать
+      </button>
+    </div>
+  </div>
+
+  <script src="../shared/core.js"></script>
+  <script src="../shared/icons.js"></script>
+  <script src="../shared/backdrop.js"></script>
+  <script src="../assets/site.js"></script>
+  <script src="./admin.js"></script>
+</body>
+</html>

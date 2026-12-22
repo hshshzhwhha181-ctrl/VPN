@@ -2,8 +2,17 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { isEndpoint, isCidr, isKey, normalizeServerUrl, ValidationError } = require('../src/core/validate');
+const { isEndpoint, isCidr, isKey, normalizeServerUrl, normalizeEnrollment, ValidationError } = require('../src/core/validate');
 const { parseInvite } = require('../src/core/invite');
+const { enrollmentBody } = require('./helpers/fixtures');
+
+test('enrollment: display labels are clipped to 64 characters, control characters are refused', () => {
+  const long = normalizeEnrollment(enrollmentBody({ server: { name: 'Я'.repeat(100), location: '' } }));
+  assert.equal(long.server.name, 'Я'.repeat(64));
+  assert.equal(long.server.location, '');
+  assert.throws(() => normalizeEnrollment(enrollmentBody({ server: { name: 'a\u2028b' } })), ValidationError);
+  assert.throws(() => normalizeEnrollment(enrollmentBody({ server: { location: 7 } })), ValidationError);
+});
 
 test('endpoint: accepts host:port forms and nothing else', () => {
   for (const good of ['vpn.example.com:51820', '203.0.113.7:443', '[2001:db8::1]:51820', 'a-b.example:1']) {

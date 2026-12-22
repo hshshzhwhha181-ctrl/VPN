@@ -7,15 +7,13 @@ const MAX_PREFIX6 = 112;
 const SERVER_OFFSET = 1;
 
 export function parseSubnet4(cidr) {
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/(\d{1,2})$/.exec(cidr);
-  if (!match) throw new RangeError(`invalid IPv4 subnet: ${cidr}`);
-  const octets = match.slice(1, 5).map(Number);
-  const prefix = Number(match[5]);
-  if (octets.some((octet) => octet > 255)) throw new RangeError(`invalid IPv4 subnet: ${cidr}`);
+  const match = /^([\d.]+)\/(\d{1,2})$/.exec(cidr);
+  const base = match && parseAddress4(match[1]);
+  if (base === null) throw new RangeError(`invalid IPv4 subnet: ${cidr}`);
+  const prefix = Number(match[2]);
   if (prefix < MIN_PREFIX4 || prefix > MAX_PREFIX4) {
     throw new RangeError(`IPv4 prefix must be between /${MIN_PREFIX4} and /${MAX_PREFIX4}`);
   }
-  const base = octets.reduce((acc, octet) => acc * 256 + octet, 0);
   const size = 2 ** (32 - prefix);
   if (base % size !== 0) throw new RangeError(`${cidr} is not a network address`);
   return { base, prefix, size };
@@ -35,6 +33,14 @@ export function parseSubnet6(cidr) {
   });
   if (!hostBitsAreZero) throw new RangeError(`${cidr} is not a network address`);
   return { groups, prefix };
+}
+
+// Dotted quad as a number, or null when the text is not an IPv4 address.
+function parseAddress4(text) {
+  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+  if (!match) return null;
+  const octets = match.slice(1).map(Number);
+  return octets.some((octet) => octet > 255) ? null : octets.reduce((acc, octet) => acc * 256 + octet, 0);
 }
 
 function parseAddress6(text) {
@@ -112,12 +118,29 @@ export class AddressPool {
   // Returns the host number of a stored "a.b.c.d/32" peer address, or null
   // when it does not belong to the peer range of this pool.
   offsetOf(address) {
-    const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})\/32$/.exec(String(address));
-    if (!match) return null;
-    const octets = match.slice(1, 5).map(Number);
-    if (octets.some((octet) => octet > 255)) return null;
-    const offset = octets.reduce((acc, octet) => acc * 256 + octet, 0) - this.#subnet4.base;
+    const text = String(address);
+    const value = text.endsWith('/32') ? parseAddress4(text.slice(0, -3)) : null;
+    if (value === null) return null;
+    const offset = value - this.#subnet4.base;
     return this.#isPeerOffset(offset) ? offset : null;
+  }
+
+  // True when a bare address (no prefix length) lies inside the VPN subnets,
+  // i.e. it belongs to the server itself or to a tunnel client.
+  contains(address) {
+    const value = parseAddress4(address);
+    if (value !== null) return value >= this.#subnet4.base && value < this.#subnet4.base + this.#subnet4.size;
+    if (!this.#subnet6) return false;
+    let groups;
+    try {
+      groups = parseAddress6(address);
+    } catch {
+      return false;
+    }
+    return groups.every((group, index) => {
+      const hostBits = Math.min(16, Math.max(0, (index + 1) * 16 - this.#subnet6.prefix));
+      return Math.floor(group / 2 ** hostBits) === Math.floor(this.#subnet6.groups[index] / 2 ** hostBits);
+    });
   }
 
   // Lowest free host number, or null when the pool is exhausted.

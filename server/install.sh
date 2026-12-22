@@ -175,7 +175,9 @@ configure() {
     fi
   fi
   if [ -n "$ARG_LOCATION" ]; then
-    env_set SERVER_LOCATION "$ARG_LOCATION"
+    # Free text: single quotes keep "#" and "$" literal in the .env file.
+    ARG_LOCATION=${ARG_LOCATION//[$'\'\r\n']/}
+    env_set SERVER_LOCATION "'$ARG_LOCATION'"
   fi
 }
 

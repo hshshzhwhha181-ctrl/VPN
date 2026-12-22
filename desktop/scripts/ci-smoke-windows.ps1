@@ -14,9 +14,11 @@ What it proves, on a real Windows with the real WireGuard engine:
   2. resources/windows/strekoza-setup.ps1 installs the tunnel service;
   3. the service runs, is set to manual start and carries the expected DACL entry;
   4. the config file has the expected owner and access rights;
-  5. a STANDARD (non-admin) user named in -UserSid can stop/start the service,
-     query it with wg.exe and rewrite the config - and cannot reconfigure the service;
-  6. the Node driver (src/core/drivers/windows.js) drives the same service;
+  5. a STANDARD (non-admin) user named in -UserSid can stop/start the service and
+     rewrite the config - and cannot reconfigure the service; whether that user may
+     also query the tunnel with wg.exe is reported, not asserted;
+  6. the Node driver (src/core/drivers/windows.js) drives the same service, and its
+     fallback statistics parser understands real netsh output;
   7. uninstall removes the service and the config.
 
 The tunnel is harmless: it routes only 10.66.0.0/22 to an endpoint in the
@@ -67,8 +69,13 @@ function Invoke-Setup([string[]]$Arguments) {
 }
 
 function Invoke-AsTestUser([pscredential]$Credential, [string]$FilePath, [string[]]$Arguments) {
+    # No -Wait: together with -Credential it makes Windows PowerShell watch the
+    # whole process tree through a job object, which another user's process may
+    # refuse. Reading Handle first keeps ExitCode available after the exit.
     $process = Start-Process -FilePath $FilePath -ArgumentList $Arguments -Credential $Credential `
-        -WorkingDirectory $env:SystemRoot -Wait -PassThru
+        -WorkingDirectory $env:SystemRoot -PassThru
+    [void]$process.Handle
+    $process.WaitForExit()
     return $process.ExitCode
 }
 
@@ -85,6 +92,8 @@ try {
     $passwordText = 'Sz!' + [Guid]::NewGuid().ToString('N') + 'aA1'
     $password = ConvertTo-SecureString $passwordText -AsPlainText -Force
     New-LocalUser -Name $TestUser -Password $password -AccountNeverExpires -PasswordNeverExpires | Out-Null
+    # BUILTIN\Users (by SID, the name is localised): a standard user, allowed to log on.
+    Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $TestUser
     $userSid = (Get-LocalUser -Name $TestUser).SID.Value
     $credential = New-Object pscredential("$env:COMPUTERNAME\$TestUser", $password)
     Assert-That ($userSid -match '^S-1-5-21-') "standard test user created ($userSid)"
@@ -136,7 +145,12 @@ try {
     Assert-That ((Invoke-AsTestUser $credential $ScExe @('start', $ServiceName)) -eq 0) 'standard user may start the service'
     Assert-That (Wait-ServiceState 4) 'service RUNNING again'
     $wgCode = Invoke-AsTestUser $credential (Join-Path $WireGuardDir 'wg.exe') @('show', 'strekoza', 'dump')
-    Assert-That ($wgCode -eq 0) "standard user (owner of the .conf) may run 'wg show strekoza dump'"
+    # Informational: the client works either way (see status() in src/core/drivers/windows.js).
+    if ($wgCode -eq 0) {
+        Write-Host "ok - standard user (owner of the .conf) may run 'wg show strekoza dump': handshake times are available"
+    } else {
+        Write-Host "note - 'wg show' is refused for a standard user (exit $wgCode): the client falls back to adapter byte counters"
+    }
     $appendCode = Invoke-AsTestUser $credential (Join-Path $env:SystemRoot 'System32\cmd.exe') @('/d', '/c', "echo.>> `"$InstalledConfig`"")
     Assert-That ($appendCode -eq 0) 'standard user may rewrite the config file'
     $createCode = Invoke-AsTestUser $credential (Join-Path $env:SystemRoot 'System32\cmd.exe') @('/d', '/c', "echo x> `"$(Join-Path (Split-Path -Parent $InstalledConfig) 'other.txt')`"")
@@ -149,7 +163,8 @@ try {
     $driverScript = @'
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { createWindowsDriver } = require('./src/core/drivers/windows');
+const { execFileSync } = require('node:child_process');
+const { createWindowsDriver, parseSubinterfaces } = require('./src/core/drivers/windows');
 (async () => {
   const driver = createWindowsDriver({ resourcesDir: 'resources' });
   const conf = process.env.ProgramData + '\\Strekoza VPN\\strekoza.conf';
@@ -167,6 +182,8 @@ const { createWindowsDriver } = require('./src/core/drivers/windows');
   st = await driver.status({ fresh: true });
   assert.equal(st.running, true);
   console.log('driver status', JSON.stringify(st));
+  const table = execFileSync(process.env.SystemRoot + '\\System32\\netsh.exe', ['interface', 'ipv4', 'show', 'subinterfaces'], { encoding: 'utf8' });
+  assert.ok(parseSubinterfaces(table, 'strekoza'), 'fallback byte counters parse from real netsh output');
 })().catch((err) => { console.error(err); process.exit(1); });
 '@
     $driverFile = Join-Path $WorkDir 'driver-smoke.js'

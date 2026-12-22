@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MockBackend } from '../src/wg/mock.js';
-import { newPublicKey, startApp } from './helpers.js';
+import { newPublicKey, startApp, tempDir } from './helpers.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const ADMIN = { Authorization: 'Bearer correct-horse-battery-staple' };
@@ -215,6 +215,12 @@ test('rate limit counts failed attempts and honours X-Forwarded-For only behind 
   assert.equal((await proxied.enroll(newPublicKey(), {}, { 'X-Forwarded-For': '198.51.100.2' })).status, 200);
   // Only the right-most entry (added by our proxy) counts.
   assert.equal((await proxied.enroll(newPublicKey(), {}, { 'X-Forwarded-For': '10.0.0.1, 198.51.100.2' })).status, 429);
+
+  // A tunnel client reaches the port directly, not through the proxy, so its
+  // header is ignored. The loopback test client plays that role here.
+  const tunnel = await startApp(t, { RATE_LIMIT_PER_MIN: '1', TRUST_PROXY: 'true', WG_SUBNET4: '127.0.0.0/24' });
+  assert.equal((await tunnel.enroll(newPublicKey(), {}, { 'X-Forwarded-For': '198.51.100.1' })).status, 200);
+  assert.equal((await tunnel.enroll(newPublicKey(), {}, { 'X-Forwarded-For': '198.51.100.2' })).status, 429);
 });
 
 test('pool exhaustion returns 503 pool_exhausted', async (t) => {
@@ -393,6 +399,28 @@ test('expiry sweep removes only peers that are silent for longer than the TTL', 
   assert.equal(app.backend.peers.has(silent), false);
   // The expired peer's address is available again.
   assert.equal((await enroll(newPublicKey())).json.peer.address, '10.66.0.2/32');
+});
+
+test('a handshake seen before a restart still counts after it', async (t) => {
+  const dataDir = await tempDir(t);
+  const first = await startApp(t, { DATA_DIR: dataDir, PEER_TTL_DAYS: '30' });
+  const [used, unused] = [newPublicKey(), newPublicKey()];
+  await first.enroll(used);
+  await first.enroll(unused);
+  const enrolledAt = first.clock.now;
+
+  first.clock.now += 29 * DAY_MS;
+  first.app.backend.setStats(used, { latestHandshake: first.clock.now });
+  await first.app.sweep();
+  assert.equal(first.app.store.peers.get(used).lastSeenAt, first.clock.now);
+  assert.equal(first.app.store.peers.get(unused).lastSeenAt, enrolledAt);
+  await first.close();
+
+  // The new interface knows nothing about earlier handshakes.
+  const second = await startApp(t, { DATA_DIR: dataDir, PEER_TTL_DAYS: '30' });
+  second.clock.now = first.clock.now + 2 * DAY_MS;
+  await second.app.sweep();
+  assert.deepEqual([...second.app.store.peers.keys()], [used]);
 });
 
 test('PEER_TTL_DAYS=0 disables expiry', async (t) => {

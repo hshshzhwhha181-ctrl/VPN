@@ -89,6 +89,11 @@ function createStore({ dir, encrypt = null, decrypt = null }) {
         const { version: _version, secrets, ...rest } = parsed;
         const known = Object.fromEntries(Object.entries(rest).filter(([key]) => Object.hasOwn(state, key)));
         state = { ...state, ...known };
+        // Wrong types (a hand-edited or damaged file) fall back to the defaults.
+        if (typeof state.autoConnect !== 'boolean') state.autoConnect = true;
+        if (!isPlainObject(state.server) || typeof state.server.url !== 'string') state.server = null;
+        if (!isPlainObject(state.enrollment)) state.enrollment = null;
+        if (typeof state.installedConfig !== 'string') state.installedConfig = null;
         let decoded = null;
         try {
           decoded = decodeSecrets(secrets);
@@ -99,7 +104,6 @@ function createStore({ dir, encrypt = null, decrypt = null }) {
           state.secrets = { ...state.secrets, ...decoded };
         } else {
           // Without the private key the old identity and its enrollment are useless.
-          state.publicKey = null;
           state.enrollment = null;
           state.installedConfig = null;
         }

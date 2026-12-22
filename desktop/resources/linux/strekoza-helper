@@ -73,7 +73,7 @@ check_value() {
       case $3 in *[!A-Za-z0-9+/=]*) die "bad characters in $2" ;; esac
       ;;
     '[Interface]/Address' | '[Interface]/DNS' | '[Peer]/AllowedIPs')
-      [ "${#3}" -le 400 ] || die "value of $2 is too long"
+      [ "${#3}" -le 900 ] || die "value of $2 is too long"
       case $3 in '' | *[!0-9A-Fa-f.:/,\ ]*) die "bad address list in $2" ;; esac
       ;;
     '[Interface]/MTU' | '[Peer]/PersistentKeepalive')
@@ -101,7 +101,7 @@ read_config() {
   while IFS= read -r line || [ -n "$line" ]; do
     count=$((count + 1))
     [ "$count" -le 32 ] || die "config is too long"
-    [ "${#line}" -le 512 ] || die "config line is too long"
+    [ "${#line}" -le 1024 ] || die "config line is too long"
     case $line in
       '') ;;
       '[Interface]' | '[Peer]')

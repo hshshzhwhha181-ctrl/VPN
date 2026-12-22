@@ -15,7 +15,7 @@
   <link rel="stylesheet" href="assets/site.css">
   <link rel="stylesheet" href="assets/landing.css">
 </head>
-<body class="site landing">
+<body class="site">
   <div class="site__backdrop" id="backdrop"></div>
   <a class="skip" href="#main">К содержанию</a>
 
@@ -30,7 +30,7 @@
         <a class="masthead__link" href="#privacy">Приватность</a>
         <a class="masthead__link" href="./setup/" data-setup-link>Ручная настройка</a>
       </nav>
-      <a class="btn btn--primary btn--sm masthead__cta" href="#download">
+      <a class="btn btn--primary btn--sm" href="#download">
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-download"></use></svg>
         Скачать
       </a>
@@ -42,13 +42,13 @@
       <div class="hero__flight" id="flight" aria-hidden="true"></div>
 
       <div class="container hero__grid">
-        <div class="hero__copy">
+        <div class="hero__copy" id="hero-copy">
           <span class="chip chip--duo"><span class="chip__dot"></span>Подключается само</span>
           <h1 class="display hero__title" id="hero-title">
             <span>Скачали.</span>
-            <span class="hero__title-b">Защищены.</span>
+            <span class="hero__title-b">Защищены<i>.</i></span>
           </h1>
-          <p class="lead hero__lead">Скачайте приложение — оно подключится само. Без регистрации и настроек.</p>
+          <p class="lead hero__lead"><span>Скачайте приложение — оно подключится само.</span> <span>Без регистрации и настроек.</span></p>
           <div class="hero__actions">
             <a class="btn btn--primary btn--lg btn--sweep" id="hero-cta" href="#download">
               <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-download" id="hero-cta-icon"></use></svg>
@@ -59,7 +59,7 @@
           <p class="hero__meta" id="hero-meta">Android, Windows и Linux. iPhone и Mac — через WireGuard.</p>
         </div>
 
-        <div class="hero__stage">
+        <div class="hero__stage" id="stage">
           <div class="orbit orbit--back" id="orbit" aria-hidden="true">
             <span class="orbit__ring orbit__ring--blue"></span>
             <span class="orbit__ring orbit__ring--red"></span>
@@ -156,6 +156,9 @@
         <header class="section-head">
           <p class="eyebrow">Скачать</p>
           <h2 class="h2" id="download-title"><span>Выберите устройство.</span> <span>Остальное сделает приложение.</span></h2>
+          <p id="server-chip" hidden>
+            <span class="chip chip--blue chip--live"><span class="chip__dot"></span><span id="server-chip-text"></span></span>
+          </p>
         </header>
 
         <p class="notice download__notice" id="download-notice" hidden>
@@ -232,12 +235,12 @@
         </header>
 
         <div class="ledger">
-          <div class="ledger__col ledger__col--knows">
+          <div class="ledger__col">
             <h3 class="eyebrow ledger__title">Знает</h3>
             <ul class="ledger__list">
               <li>Публичный ключ устройства и адрес, выданный ему в туннеле.</li>
-              <li>Название устройства и платформу, которые сообщило приложение.</li>
-              <li>Ваш IP-адрес, время последней связи и объём трафика — пока устройство подключено.</li>
+              <li>Название устройства и платформу, которые сообщило приложение, и время, когда оно выходило на связь.</li>
+              <li>Ваш текущий IP-адрес и объём трафика: это счётчики WireGuard, без истории.</li>
             </ul>
           </div>
           <div class="ledger__col ledger__col--blind">

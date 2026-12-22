@@ -1,0 +1,529 @@
+/*
+ * Strekoza VPN - manual setup page. Requires ../shared/* and ../assets/site.css.
+ */
+
+/* ---- Head with the drone's hover bay ---------------------------------------- */
+
+.setup__head {
+  position: relative;
+}
+
+/* The drone hovers to the right of the title; setup.js sizes it to this box */
+.setup__flight {
+  position: absolute;
+  right: 0;
+  top: -8px;
+  width: 132px;
+  height: 104px;
+  pointer-events: none;
+}
+
+.setup__head .eyebrow,
+.setup__head .page__title {
+  /* Keep the first lines clear of the hover bay */
+  padding-right: 120px;
+}
+
+@media (min-width: 720px) {
+  .setup__flight {
+    right: -220px;
+    top: 0;
+    width: 240px;
+    height: 170px;
+  }
+
+  .setup__head .eyebrow,
+  .setup__head .page__title {
+    padding-right: 0;
+  }
+}
+
+@media (min-width: 720px) and (max-width: 979px) {
+  .setup__flight {
+    right: 0;
+    top: -24px;
+    width: 200px;
+    height: 150px;
+  }
+}
+
+/* ---- Layout ----------------------------------------------------------------- */
+
+.setup__grid {
+  display: grid;
+  gap: var(--sp-12);
+}
+
+.setup__main {
+  display: grid;
+  gap: var(--sp-8);
+  min-width: 0;
+}
+
+@media (min-width: 980px) {
+  .setup__grid {
+    grid-template-columns: minmax(0, 1fr) 300px;
+    align-items: start;
+    gap: var(--sp-16);
+  }
+
+  .setup__aside {
+    position: sticky;
+    top: 104px;
+  }
+}
+
+/* ---- Form ------------------------------------------------------------------- */
+
+.setup__form {
+  display: grid;
+  gap: var(--sp-6);
+  padding: var(--sp-5);
+}
+
+@media (min-width: 720px) {
+  .setup__form {
+    padding: var(--sp-8);
+  }
+}
+
+/* Segmented choice built from radio buttons */
+.seg {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.seg legend {
+  padding: 0;
+  margin-bottom: 8px;
+}
+
+.seg__row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--sp-2);
+}
+
+.seg__item {
+  position: relative;
+  display: block;
+  cursor: pointer;
+}
+
+.seg__item input {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.seg__item span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 48px;
+  padding: 6px 12px;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-btn);
+  background: var(--c-surface-1);
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  letter-spacing: var(--ls-button);
+  line-height: 1.2;
+  text-align: center;
+  transition: border-color var(--t-fast) linear, background-color var(--t-fast) linear, color var(--t-fast) linear, transform var(--t-press) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .seg__item:hover span {
+    border-color: var(--c-line-strong);
+    color: var(--c-text);
+  }
+}
+
+.seg__item:active span {
+  transform: translateY(1px);
+}
+
+.seg__item input:checked + span {
+  border-color: rgba(var(--rgb-blue), .7);
+  background: rgba(var(--rgb-blue), .14);
+  box-shadow: inset 0 0 0 1px rgba(var(--rgb-blue), .3), 0 0 22px -8px rgba(var(--rgb-blue), .9);
+  color: var(--c-blue-soft);
+}
+
+.seg__item input:focus + span {
+  outline: var(--focus-ring);
+  outline-offset: var(--focus-offset);
+}
+
+.seg__item input:focus:not(:focus-visible) + span {
+  outline: none;
+}
+
+.seg__item input:disabled + span {
+  opacity: .5;
+}
+
+/* Narrow phones: three short labels in a row, icons dropped */
+@media (max-width: 519px) {
+  .seg__item span {
+    padding: 6px 8px;
+  }
+
+  .seg__item .icon {
+    display: none;
+  }
+}
+
+.setup__submit {
+  display: grid;
+  gap: var(--sp-3);
+  justify-items: start;
+  /* Room for the sweep border of the main button */
+  padding: 6px 0 0;
+}
+
+.setup__status {
+  min-height: 1.5em;
+  color: var(--c-blue-soft);
+  font-size: var(--fs-small);
+  font-weight: 500;
+}
+
+.setup__promise,
+.result__warn {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--c-line-soft);
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+.setup__promise .icon,
+.result__warn .icon {
+  flex: none;
+  margin-top: 2px;
+  color: var(--c-blue);
+}
+
+.result__warn .icon {
+  color: var(--c-red);
+}
+
+@media (max-width: 479px) {
+  .setup__submit {
+    justify-items: stretch;
+  }
+}
+
+/* ---- Result ----------------------------------------------------------------- */
+
+.result {
+  display: grid;
+  gap: var(--sp-10);
+  min-width: 0;
+}
+
+.result:focus {
+  outline: none;
+}
+
+.result__top {
+  display: grid;
+  gap: var(--sp-6);
+  padding: var(--sp-5);
+}
+
+.result__code {
+  display: grid;
+  gap: var(--sp-3);
+  justify-items: center;
+  min-width: 0;
+}
+
+/* The code itself is always black on white, with the quiet zone inside the SVG */
+.qr {
+  width: 100%;
+  max-width: 340px;
+  padding: 6px;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgba(var(--rgb-white), .3),
+    -30px 0 70px -34px rgba(var(--rgb-blue), .9),
+    30px 0 70px -34px rgba(var(--rgb-red), .8);
+}
+
+.qr svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.result__code-note {
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  text-align: center;
+}
+
+.result__side {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-4);
+  justify-items: start;
+  min-width: 0;
+}
+
+.result__side .kv {
+  width: 100%;
+}
+
+.result__actions {
+  display: grid;
+  gap: var(--sp-3);
+  width: 100%;
+}
+
+.result__text {
+  min-width: 0;
+  border-top: 1px solid var(--c-line-soft);
+}
+
+.result__text summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 48px;
+  color: var(--c-text);
+  font-size: var(--fs-small);
+  font-weight: 600;
+  cursor: pointer;
+  list-style: none;
+}
+
+.result__text summary::-webkit-details-marker {
+  display: none;
+}
+
+.result__text summary::before {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-right: 2px solid var(--c-blue);
+  border-bottom: 2px solid var(--c-blue);
+  transform: rotate(-45deg);
+  transition: transform var(--t-fast) var(--ease-out);
+}
+
+.result__text[open] summary::before {
+  transform: rotate(45deg);
+}
+
+.result__text pre {
+  margin: 0 0 var(--sp-4);
+  padding: var(--sp-4);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-btn);
+  background: #000;
+  color: var(--c-text);
+  font-size: 13px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: all;
+  user-select: all;
+}
+
+.result__warn {
+  padding-top: var(--sp-5);
+}
+
+@media (min-width: 520px) {
+  .result__actions {
+    grid-template-columns: repeat(2, minmax(0, max-content));
+  }
+}
+
+@media (min-width: 720px) {
+  .result__top {
+    grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+    column-gap: var(--sp-8);
+    padding: var(--sp-8);
+  }
+
+  .result__text,
+  .result__warn {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ---- Guides ----------------------------------------------------------------- */
+
+.guides {
+  display: grid;
+  gap: var(--sp-8);
+}
+
+.guide {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-4);
+  min-width: 0;
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--c-line);
+}
+
+/* The guide for the chosen device goes first and carries the accent */
+.guide.is-current {
+  order: -1;
+  border-top-color: var(--c-blue);
+}
+
+.guide.is-current .h3 {
+  color: var(--c-blue-soft);
+}
+
+/* `ol.guide__steps`: base.css resets list padding with `ol[class]` */
+ol.guide__steps {
+  display: grid;
+  gap: var(--sp-3);
+  counter-reset: guide;
+}
+
+.guide__steps li {
+  position: relative;
+  padding-left: 40px;
+  color: var(--c-muted);
+  line-height: 1.5;
+  counter-increment: guide;
+}
+
+.guide__steps li::before {
+  content: counter(guide);
+  position: absolute;
+  left: 0;
+  top: -1px;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--c-line-strong);
+  border-radius: 8px;
+  color: var(--c-text);
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 24px;
+  text-align: center;
+}
+
+.result__reset {
+  display: grid;
+  gap: var(--sp-3);
+  justify-items: start;
+  max-width: 44em;
+  padding-top: var(--sp-5);
+  border-top: 1px solid var(--c-line-soft);
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+@media (min-width: 720px) {
+  .guides {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--sp-10);
+  }
+}
+
+/* ---- Aside: what happens ---------------------------------------------------- */
+
+.setup__aside {
+  display: grid;
+  gap: var(--sp-4);
+}
+
+/* `ol.trace`: base.css resets list padding with `ol[class]` */
+ol.trace {
+  position: relative;
+  display: grid;
+  gap: var(--sp-6);
+  padding-left: 30px;
+}
+
+.trace::before {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  background: linear-gradient(180deg, var(--c-blue), rgba(var(--rgb-white), .5) 50%, var(--c-red));
+  opacity: .55;
+}
+
+.trace__step {
+  position: relative;
+  display: grid;
+  gap: 4px;
+}
+
+.trace__mark {
+  position: absolute;
+  left: -30px;
+  top: 3px;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #000;
+  border-radius: 50%;
+  background: var(--c-surface-3);
+  box-shadow: 0 0 0 1px var(--c-line-strong);
+  transition: background-color var(--t-base) linear, box-shadow var(--t-base) linear;
+}
+
+.trace__title {
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.trace__text {
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+/* setup.js marks the step in progress and the finished ones */
+.trace__step.is-active .trace__mark {
+  background: var(--c-red);
+  box-shadow: 0 0 0 1px var(--c-red), 0 0 14px var(--c-red);
+  animation: st-pulse .9s var(--ease-in-out) infinite alternate;
+}
+
+.trace__step.is-done .trace__mark {
+  background: var(--c-blue);
+  box-shadow: 0 0 0 1px var(--c-blue), 0 0 12px rgba(var(--rgb-blue), .8);
+}
+
+@keyframes st-pulse {
+  from { background: var(--c-red); box-shadow: 0 0 0 1px var(--c-red), 0 0 14px var(--c-red); }
+  to { background: var(--c-blue); box-shadow: 0 0 0 1px var(--c-blue), 0 0 14px var(--c-blue); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .trace__step.is-active .trace__mark {
+    animation: none;
+  }
+}

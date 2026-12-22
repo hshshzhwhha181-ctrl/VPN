@@ -98,6 +98,11 @@ android {
         buildConfig = true
     }
 
+    androidResources {
+        // The app is Russian-only; drop the dozens of translations the AndroidX libraries carry.
+        localeFilters += "ru"
+    }
+
     packaging {
         jniLibs {
             // The tunnel AAR also ships the root-only wg / wg-quick command line tools. This app
@@ -178,6 +183,14 @@ androidComponents {
         // AGP assigns the output directory (under build/generated) and wires the task into the
         // variant's asset merging.
         variant.sources.assets?.addGeneratedSourceDirectory(syncWebAssets, SyncWebAssets::outputDir)
+    }
+}
+
+// LiveServerContractTest runs only against a server named in the environment; declaring the
+// variables as task inputs re-runs the tests when they change instead of reusing an old result.
+tasks.withType<Test>().configureEach {
+    listOf("STREKOZA_TEST_SERVER_URL", "STREKOZA_TEST_ENROLL_KEY").forEach { name ->
+        inputs.property(name, providers.environmentVariable(name).orElse(""))
     }
 }
 

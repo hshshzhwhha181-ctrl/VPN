@@ -6,6 +6,7 @@ const { Controller } = require('../src/core/controller');
 const { EnrollError } = require('../src/core/enroll');
 const { createStore } = require('../src/core/store');
 const { createMockDriver } = require('../src/core/drivers/mock');
+const { DriverError } = require('../src/core/drivers/errors');
 const { publicKeyFromPrivate } = require('../src/core/keys');
 const { enrollmentBody, serverKeys, tempDir } = require('./helpers/fixtures');
 
@@ -119,6 +120,33 @@ test('later launches reuse identity, enrollment and installed config', async (t)
   assert.deepEqual(h.driver.calls, ['up'], 'no setup, no config rewrite');
   assert.equal(h.server.enrolls.length, 1, 'no second enrollment');
   assert.equal(h.driver.config, firstConfig);
+});
+
+test('a damaged state file does not wedge the app: the enrollment is fetched again', async (t) => {
+  const h = harness(t);
+  await h.controller.start();
+  h.controller.stop();
+  await h.driver.down();
+
+  const store = createStore({ dir: h.dir });
+  store.load();
+  store.update({ enrollment: { peer: { address: '10.66.0.7/32\nPostUp = id' }, server: {} } });
+
+  const second = h.restart();
+  await second.controller.start();
+  assert.equal(second.controller.getState().status, 'connected');
+  assert.equal(h.server.enrolls.length, 2);
+  assert.doesNotMatch(h.driver.config, /PostUp/);
+});
+
+test('a damaged server address in the state file falls back to the baked-in server', async (t) => {
+  const h = harness(t);
+  const store = createStore({ dir: h.dir });
+  store.load();
+  store.update({ server: { url: 'ftp://elsewhere.example' } });
+  await h.controller.start();
+  assert.equal(h.controller.getState().status, 'connected');
+  assert.equal(h.controller.getState().server.url, SERVER_URL);
 });
 
 test('pushes fresh counters every 2 s while connected', async (t) => {
@@ -240,6 +268,18 @@ test('setAutoConnect is persisted and passed to the driver', async (t) => {
   await controller.setAutoConnect(true);
   assert.equal(driver.autostart, true);
   assert.equal(controller.getState().status, 'connected', 'the setting does not touch the live tunnel');
+});
+
+test('setAutoConnect: the switch goes back when the OS refuses the change', async (t) => {
+  const h = harness(t);
+  await h.controller.start();
+  h.driver.setAutostart = async () => { throw new DriverError('permission_denied'); };
+  const seen = [];
+  h.controller.onState((state) => seen.push(state.autoConnect));
+  await h.controller.setAutoConnect(false);
+  assert.equal(h.controller.getState().autoConnect, true);
+  assert.deepEqual([seen[0], seen.at(-1)], [false, true]);
+  assert.equal(createStore({ dir: h.dir }).load().autoConnect, true);
 });
 
 test('a tunnel that is already up is adopted, even with auto-connect off', async (t) => {

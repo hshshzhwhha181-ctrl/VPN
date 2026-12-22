@@ -40,6 +40,21 @@ test('offsetOf accepts only peer addresses of this pool', () => {
   }
 });
 
+test('contains tells tunnel addresses from everything else', () => {
+  const pool = new AddressPool(parseSubnet4('10.66.0.0/22'), parseSubnet6('fd66:6666:6666::/64'));
+  for (const address of ['10.66.0.0', '10.66.0.1', '10.66.2.7', '10.66.3.255', 'fd66:6666:6666::1', 'FD66:6666:6666:0:1:2:3:4']) {
+    assert.equal(pool.contains(address), true, address);
+  }
+  for (const address of ['10.65.255.255', '10.66.4.0', '172.18.0.3', '127.0.0.1', '::1', 'fd66:6666:6667::1', 'fe80::1%eth0', '10.66.0.2/32', '']) {
+    assert.equal(pool.contains(address), false, address);
+  }
+  // A prefix that ends inside a group is compared bit by bit.
+  const odd = new AddressPool(parseSubnet4('10.66.0.0/22'), parseSubnet6('fd00:0:0:ff80::/57'));
+  assert.equal(odd.contains('fd00::ffff:0:0:0:1'), true);
+  assert.equal(odd.contains('fd00::ff7f:0:0:0:1'), false);
+  assert.equal(new AddressPool(parseSubnet4('10.66.0.0/22')).contains('fd66:6666:6666::1'), false);
+});
+
 test('subnet parsing rejects malformed input', () => {
   for (const cidr of ['10.66.0.0', '10.66.0.1/22', '300.1.1.0/24', '10.0.0.0/8', '10.66.0.0/30', '10.66.0.0/22; rm -rf /', '']) {
     assert.throws(() => parseSubnet4(cidr), RangeError, cidr);

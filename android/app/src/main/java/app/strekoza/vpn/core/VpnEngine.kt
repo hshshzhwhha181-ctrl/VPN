@@ -21,7 +21,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import java.util.concurrent.atomic.AtomicBoolean
 
 /** Counters of the tunnel's single peer, as reported by WireGuard. */
 data class TunnelStats(val rxBytes: Long, val txBytes: Long, val lastHandshakeMs: Long?)
@@ -99,7 +98,7 @@ class VpnEngine(
     private val commands = Mutex()
     private val signals = Channel<Signal>(Channel.UNLIMITED)
     private val sessionActive = MutableStateFlow(false)
-    private val consentRequested = AtomicBoolean(false)
+    private val _consentRequested = MutableStateFlow(false)
     private val traffic = TrafficCounter()
 
     private var session: Job? = null
@@ -200,10 +199,14 @@ class VpnEngine(
     }
 
     /**
-     * True (once) when the UI should open the OS VPN consent dialog: the user pressed connect,
-     * or this is the very first automatic connection attempt.
+     * True while the UI is expected to open the OS VPN consent dialog: the user pressed connect,
+     * or this is the very first automatic connection attempt. A flow of its own, because
+     * [state] may go "permission -> connecting -> permission" faster than an observer sees it.
      */
-    fun takeConsentRequest(): Boolean = consentRequested.getAndSet(false)
+    val consentRequested: StateFlow<Boolean> = _consentRequested.asStateFlow()
+
+    /** Claims the pending consent request; true for exactly one caller. */
+    fun takeConsentRequest(): Boolean = _consentRequested.compareAndSet(expect = true, update = false)
 
     fun onConsentDialogShown() {
         platform.consentPrompted = true
@@ -300,7 +303,7 @@ class VpnEngine(
             } catch (e: ConsentRequiredException) {
                 currentCoroutineContext().ensureActive()
                 platform.tunnelDown()
-                if (userInitiated || !platform.consentPrompted) consentRequested.set(true)
+                if (userInitiated || !platform.consentPrompted) _consentRequested.value = true
                 dispatch(Event.PermissionRequired)
                 return
             } catch (e: VpnFailure) {

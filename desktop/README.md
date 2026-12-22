@@ -9,6 +9,7 @@ installs the tunnel once and keeps it connected.
 ```sh
 npm install
 npm test                 # node:test, no network beyond 127.0.0.1:18200-18201
+                         # (the PowerShell syntax check runs when pwsh is on PATH or in STREKOZA_PWSH)
 npm run lint
 npm start                # development run, loads ../web/app/index.html
 npm run dist:linux       # dist/strekoza-vpn-<version>.AppImage and .deb
@@ -61,7 +62,8 @@ scripts/             build-time helpers and the Windows CI smoke test
    the device, and backs off (2 s doubling to 60 s) while the server is unreachable.
 
 Started hidden, the app never raises an OS prompt by itself; it waits in the `permission`
-state until the user presses the button.
+state until the user presses the button. Turning auto-connect off also stops the tunnel from
+starting at boot (Linux); if the system refuses that change, the switch goes back.
 
 ## Security notes
 

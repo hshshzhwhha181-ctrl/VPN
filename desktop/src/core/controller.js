@@ -10,7 +10,7 @@
 const { generateKeyPair, publicKeyFromPrivate } = require('./keys');
 const { renderConfig, configFingerprint } = require('./config');
 const { cleanKey } = require('./invite');
-const { normalizeServerUrl, isKey } = require('./validate');
+const { normalizeServerUrl, normalizeEnrollment, isKey } = require('./validate');
 const { DriverError } = require('./drivers/errors');
 
 const POLL_MS = 2000;
@@ -112,6 +112,7 @@ class Controller {
   /** Load persisted state and, when configured to, start connecting. */
   async start() {
     this.#data = this.#store.load();
+    this.#discardDamagedState();
     if (!this.#server()) {
       this.#set({ status: 'setup' });
       return;
@@ -203,12 +204,17 @@ class Controller {
   }
 
   async setAutoConnect(enabled) {
+    const previous = this.#data.autoConnect;
     this.#save({ autoConnect: enabled });
     this.#emit();
     try {
       await this.#exclusive(() => this.#driver.setAutostart(enabled));
     } catch (err) {
+      // The OS still starts (or does not start) the tunnel at boot as before;
+      // the switch goes back rather than claim otherwise.
       this.#log('autostart change failed', err);
+      this.#save({ autoConnect: previous });
+      this.#emit();
     }
   }
 
@@ -285,6 +291,29 @@ class Controller {
     await this.#install(epoch, privateKey, allowPrompt);
     await this.#drive(epoch, () => this.#driver.up(options));
     if (!(await this.#confirm(epoch))) throw new LinkError();
+  }
+
+  /**
+   * What was read from disk is checked like any other input: a server address
+   * or an enrollment that no longer validates is dropped (and obtained again)
+   * instead of failing every connection attempt.
+   */
+  #discardDamagedState() {
+    const { server, enrollment, secrets } = this.#data;
+    if (server !== null) {
+      try {
+        normalizeServerUrl(server.url);
+      } catch {
+        this.#save({ server: null, enrollment: null, secrets: { enrollKey: null } });
+      }
+    }
+    if (enrollment !== null) {
+      try {
+        normalizeEnrollment({ ...enrollment, presharedKey: secrets.presharedKey });
+      } catch {
+        this.#save({ enrollment: null, installedConfig: null, secrets: { presharedKey: null } });
+      }
+    }
   }
 
   /** Return the device private key, creating the identity on first use. */

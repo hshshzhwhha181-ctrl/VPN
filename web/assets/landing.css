@@ -17,6 +17,13 @@
   padding: var(--sp-10) 0 var(--sp-12);
 }
 
+/* Hero scrolled out of view (landing.js): its CSS animations stop as well */
+.hero.is-resting *,
+.hero.is-resting *::before,
+.hero.is-resting *::after {
+  animation-play-state: paused !important;
+}
+
 .hero__flight {
   position: absolute;
   top: 0;
@@ -94,7 +101,7 @@
 .hero__stage {
   --k: .672;                                   /* phone scale: screen is 375 x 760 at k = 1 */
   --phone-h: calc(760px * var(--k) + 20px);
-  --orbit-d: min(132vw, 560px);                /* outer ring diameter, also read by landing.js */
+  --orbit-d: min(100vw, 560px);                /* outer ring diameter; landing.js flies the drone along it */
   --orbit-squash: .3;                          /* vertical squash: the ring seen at an angle */
   --orbit-tilt: -9deg;
   position: relative;
@@ -218,6 +225,11 @@
   visibility: visible;
 }
 
+/* Hero scrolled out of view (landing.js): stop rendering the demo */
+.phone__frame.is-paused {
+  display: none;
+}
+
 .phone__caption {
   color: var(--c-muted);
   font-size: var(--fs-small);
@@ -301,6 +313,10 @@
     padding: var(--sp-16) 0;
   }
 
+  .hero__grid {
+    gap: 88px;
+  }
+
   .hero__title {
     font-size: clamp(64px, 9.4vw, 84px);
   }
@@ -329,15 +345,21 @@
   }
 
   .hero__title {
-    font-size: clamp(64px, 7.4vw, 100px);
+    font-size: clamp(64px, 7.2vw, 92px);
   }
 
   .hero__lead {
+    max-width: none;
     font-size: 20px;
   }
 
+  /* One sentence per line while the column is wide enough for the first */
+  .hero__lead span {
+    display: block;
+  }
+
   .hero__stage {
-    --orbit-d: min(49vw, 620px);
+    --orbit-d: min(46vw, 590px);
   }
 }
 
@@ -430,22 +452,22 @@
 
 @media (min-width: 720px) {
   .band {
-    padding: 112px 0;
+    padding: 88px 0;
   }
 }
 
 /* ---- How it works ---------------------------------------------------------- */
 
-.steps {
+/* `ol.steps`: base.css resets list padding with `ol[class]` */
+ol.steps {
   position: relative;
   display: grid;
   gap: var(--sp-10);
   margin: var(--sp-12) 0 0;
   padding-left: 34px;
-  counter-reset: none;
 }
 
-/* The route: a blue-to-red line with a beacon at every step */
+/* The route: a blue-to-red line with a beacon at every step and a light running along it */
 .steps::before {
   content: "";
   position: absolute;
@@ -453,13 +475,26 @@
   top: 8px;
   bottom: 8px;
   width: 2px;
-  background: linear-gradient(180deg, var(--c-blue), var(--c-white-hot) 50%, var(--c-red));
-  opacity: .7;
+  background:
+    linear-gradient(180deg, rgba(var(--rgb-white), 0), var(--c-white-hot) 70%, rgba(var(--rgb-white), 0)) no-repeat 0 -120px / 100% 120px,
+    linear-gradient(180deg, var(--c-blue), rgba(var(--rgb-white), .55) 50%, var(--c-red));
+  animation: lp-route-v 5.4s var(--ease-in-out) infinite;
+}
+
+@keyframes lp-route-v {
+  0%, 12% { background-position: 0 -120px, 0 0; }
+  88%, 100% { background-position: 0 calc(100% + 120px), 0 0; }
+}
+
+@keyframes lp-route-h {
+  0%, 12% { background-position: -160px 0, 0 0; }
+  88%, 100% { background-position: calc(100% + 160px) 0, 0 0; }
 }
 
 .steps__item {
   position: relative;
   display: grid;
+  align-content: start;
   gap: var(--sp-3);
   justify-items: start;
 }
@@ -531,7 +566,7 @@
 }
 
 @media (min-width: 860px) {
-  .steps {
+  ol.steps {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--sp-10);
     padding: 44px 0 0;
@@ -544,7 +579,10 @@
     bottom: auto;
     width: auto;
     height: 2px;
-    background: linear-gradient(90deg, var(--c-blue), var(--c-white-hot) 50%, var(--c-red));
+    background:
+      linear-gradient(90deg, rgba(var(--rgb-white), 0), var(--c-white-hot) 70%, rgba(var(--rgb-white), 0)) no-repeat -160px 0 / 160px 100%,
+      linear-gradient(90deg, var(--c-blue), rgba(var(--rgb-white), .55) 50%, var(--c-red));
+    animation-name: lp-route-h;
   }
 
   .steps__beacon {
@@ -687,7 +725,7 @@
   }
 
   .hangar__meta {
-    max-width: 220px;
+    max-width: 240px;
     text-align: right;
     justify-self: end;
   }
@@ -818,6 +856,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .orbit__ring,
+  .steps::before,
   .steps__beacon::after {
     animation: none;
   }

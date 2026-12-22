@@ -101,6 +101,20 @@ test('unknown fields and foreign versions are not trusted', (t) => {
   assert.equal(createStore({ dir }).load().autoConnect, true);
 });
 
+test('fields of the wrong type fall back to defaults', (t) => {
+  const dir = tempDir(t);
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+    version: 1, autoConnect: 'no', server: 'https://vpn.example.com', enrollment: [1], installedConfig: 7,
+    secrets: { scheme: 'plain', data: '{"privateKey":"PRIV"}' },
+  }));
+  const state = createStore({ dir }).load();
+  assert.equal(state.autoConnect, true);
+  assert.equal(state.server, null);
+  assert.equal(state.enrollment, null);
+  assert.equal(state.installedConfig, null);
+  assert.equal(state.secrets.privateKey, 'PRIV');
+});
+
 test('get() hands out copies', (t) => {
   const store = createStore({ dir: tempDir(t) });
   store.load();

@@ -118,6 +118,9 @@ test('setup: clear errors without systemd or polkit, and no prompt is attempted'
 test('up/down/writeConfig/autostart go through the installed helper', async (t) => {
   const world = setup(t);
   const { driver } = world;
+  await driver.setAutostart(true);
+  assert.deepEqual(world.pkexecCalls(), [], 'nothing to change before first-time setup');
+  world.touch(INSTALLED);
   await driver.up({ interactive: false });
   world.link(true);
   await driver.writeConfig('NEW CONFIG', { interactive: false });
@@ -144,11 +147,12 @@ test('unattended work never prompts: refused when polkit would have to ask', asy
   const world = setup(t, { silent: false });
   await rejectsWith(world.driver.up({ interactive: false }), 'permission_required');
   await rejectsWith(world.driver.writeConfig('x', { interactive: false }), 'permission_required');
-  await rejectsWith(world.driver.setAutostart(true), 'permission_required');
   assert.deepEqual(world.pkexecCalls(), []);
 
   await world.driver.up({ interactive: true });
-  assert.deepEqual(world.pkexecCalls(), [[INSTALLED, 'up']], 'a user-initiated action may let polkit ask');
+  world.touch(INSTALLED);
+  await world.driver.setAutostart(false);
+  assert.deepEqual(world.pkexecCalls(), [[INSTALLED, 'up'], [INSTALLED, 'autostart', 'off']], 'user-initiated actions may let polkit ask');
 });
 
 test('helper failures: dismissed prompt and failed unit', async (t) => {

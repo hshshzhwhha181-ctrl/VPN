@@ -69,6 +69,12 @@ function isCidr(value, family) {
   return Number(match[2]) <= (actual === 4 ? 32 : 128) && String(Number(match[2])) === match[2];
 }
 
+/** A display-only label: control characters are refused, anything beyond 64 characters is cut off. */
+function label(value, field) {
+  if (!isCleanString(value, 256)) fail(field);
+  return Array.from(value).slice(0, 64).join('');
+}
+
 /**
  * Normalise a server base URL typed by a user or baked in at build time.
  * Only http and https are accepted; path, query, fragment and credentials are dropped.
@@ -111,8 +117,8 @@ function normalizeEnrollment(body) {
   }
   const keepalive = server.persistentKeepalive;
   if (!Number.isInteger(keepalive) || keepalive < 0 || keepalive > 65535) fail('server.persistentKeepalive');
-  if (!isCleanString(server.name, 64)) fail('server.name');
-  if (!isCleanString(server.location, 64)) fail('server.location');
+  const name = label(server.name, 'server.name');
+  const location = label(server.location, 'server.location');
 
   if (body.presharedKey != null && !isKey(body.presharedKey)) fail('presharedKey');
 
@@ -128,8 +134,8 @@ function normalizeEnrollment(body) {
       endpoint: server.endpoint,
       allowedIPs: [...server.allowedIPs],
       persistentKeepalive: keepalive,
-      name: server.name,
-      location: server.location,
+      name,
+      location,
     },
     presharedKey: body.presharedKey ?? null,
   };
@@ -138,15 +144,15 @@ function normalizeEnrollment(body) {
 /** Validate an untrusted /api/v1/info body. */
 function normalizeInfo(body) {
   if (!isPlainObject(body)) fail('info is not an object');
-  if (!isCleanString(body.name, 64)) fail('info.name');
-  if (!isCleanString(body.location, 64)) fail('info.location');
+  const name = label(body.name, 'info.name');
+  const location = label(body.location, 'info.location');
   if (!isCleanString(body.version, 32)) fail('info.version');
   if (typeof body.enrollKeyRequired !== 'boolean') fail('info.enrollKeyRequired');
   if (!isEndpoint(body.endpoint)) fail('info.endpoint');
   if (!isKey(body.publicKey)) fail('info.publicKey');
   return {
-    name: body.name,
-    location: body.location,
+    name,
+    location,
     version: body.version,
     enrollKeyRequired: body.enrollKeyRequired,
     endpoint: body.endpoint,

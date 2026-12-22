@@ -283,6 +283,13 @@ async function main() {
     }
   };
   controller.onState(reflect);
+  // The bridge contract promises the UI a fresh state at least every 2 s while a
+  // connection is being made; the controller reports only changes in that phase
+  // (once connected, its statistics poll keeps the pushes coming).
+  setInterval(() => {
+    const state = controller.getState();
+    if (state.status === 'connecting') reflect(state);
+  }, 2000).unref();
 
   createWindow(!startHidden);
   powerMonitor.on('resume', () => controller.kick());

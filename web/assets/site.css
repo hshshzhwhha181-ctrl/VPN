@@ -9,6 +9,12 @@ html {
   scroll-padding-top: 88px;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
 .site {
   min-height: 100vh;
   display: flex;

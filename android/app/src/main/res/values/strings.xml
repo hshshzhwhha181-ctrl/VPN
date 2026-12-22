@@ -28,7 +28,7 @@
     <string name="err_no_handshake">Сервер не отвечает. Скоро попробуем снова.</string>
     <string name="err_dns">Не удалось найти адрес сервера. Проверьте подключение к интернету.</string>
     <string name="err_tunnel">Не удалось запустить VPN-туннель.</string>
-    <string name="err_background_start">Система приостановила VPN в фоне. Восстанавливаем подключение…</string>
+    <string name="err_background_start">Система остановила VPN в фоне. Подключитесь снова.</string>
     <string name="err_invalid_server">Не получилось разобрать адрес сервера или ссылку-приглашение.</string>
     <string name="err_vpn_unavailable">На этом устройстве недоступен системный VPN.</string>
 </resources>

@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <meta name="referrer" content="no-referrer">
+  <title>Ручная настройка — Стрекоза VPN</title>
+  <meta name="description" content="Конфигурация и QR-код для официального приложения WireGuard на iPhone, Mac и роутере. Ключ создаётся в браузере.">
+  <link rel="icon" href="../shared/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../shared/fonts.css">
+  <link rel="stylesheet" href="../shared/tokens.css">
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/components.css">
+  <link rel="stylesheet" href="../assets/site.css">
+  <link rel="stylesheet" href="./setup.css">
+</head>
+<body class="site">
+  <div class="site__backdrop" id="backdrop"></div>
+  <a class="skip" href="#main">К содержанию</a>
+
+  <header class="masthead">
+    <div class="container masthead__row">
+      <a class="brand" href="../" aria-label="Стрекоза VPN, главная">
+        <svg class="icon brand__glyph" aria-hidden="true" focusable="false"><use href="#sz-brand"></use></svg>
+        <span class="brand__name">Стрекоза <span class="brand__vpn">VPN</span></span>
+      </a>
+      <span class="chip masthead__tag">Ручная настройка</span>
+      <a class="btn btn--ghost btn--sm" href="../">На главную</a>
+    </div>
+  </header>
+
+  <main id="main" class="page">
+    <div class="container">
+      <header class="page__head setup__head">
+        <div class="setup__flight" id="flight" aria-hidden="true"></div>
+        <p class="eyebrow">iPhone, Mac, роутер</p>
+        <h1 class="h1 page__title"><span>Свой ключ.</span> <span>Один QR-код.</span></h1>
+        <p class="lead">Страница создаст ключ прямо в браузере, получит у сервера адрес и соберёт конфигурацию для официального приложения WireGuard.</p>
+      </header>
+
+      <div class="setup__grid">
+        <div class="setup__main">
+          <form class="panel panel--edge setup__form" id="form" novalidate>
+            <fieldset class="seg">
+              <legend class="field__label">Для какого устройства</legend>
+              <div class="seg__row">
+                <label class="seg__item">
+                  <input type="radio" name="device" value="ios" checked>
+                  <span><svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-phone"></use></svg>iPhone, iPad</span>
+                </label>
+                <label class="seg__item">
+                  <input type="radio" name="device" value="macos">
+                  <span><svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-monitor"></use></svg>Mac</span>
+                </label>
+                <label class="seg__item">
+                  <input type="radio" name="device" value="other">
+                  <span><svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-server"></use></svg>Роутер, другое</span>
+                </label>
+              </div>
+            </fieldset>
+
+            <div class="field" id="name-field">
+              <label class="field__label" for="device-name">Название устройства</label>
+              <input class="input" id="device-name" name="deviceName" type="text" maxlength="64" autocomplete="off" spellcheck="false" placeholder="iPhone">
+              <p class="field__hint">Под этим именем устройство увидит владелец сервера. Можно не заполнять.</p>
+            </div>
+
+            <div class="field" id="invite-field" hidden>
+              <label class="field__label" for="invite">Код приглашения</label>
+              <input class="input mono" id="invite" name="invite" type="text" maxlength="256" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="invite-hint invite-error">
+              <p class="field__hint" id="invite-hint">Он стоит в конце ссылки-приглашения, после «#k=».</p>
+              <p class="field__error" id="invite-error" role="alert"></p>
+            </div>
+
+            <div class="notice notice--error" id="form-error" role="alert" hidden>
+              <svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-alert"></use></svg>
+              <span><span class="notice__title" id="form-error-title"></span>
+                <span class="notice__text" id="form-error-text"></span></span>
+            </div>
+
+            <div class="setup__submit">
+              <button class="btn btn--primary btn--lg btn--sweep" id="create" type="submit">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-key"></use></svg>
+                <span id="create-label">Создать конфигурацию</span>
+              </button>
+              <p class="setup__status" id="status" role="status" aria-live="polite"></p>
+            </div>
+
+            <p class="setup__promise">
+              <svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-lock"></use></svg>
+              <span>Приватный ключ создаётся в этом браузере и никуда не отправляется. Серверу уходит только публичный.</span>
+            </p>
+          </form>
+
+          <section class="result" id="result" aria-labelledby="result-title" tabindex="-1" hidden>
+            <div class="panel panel--edge result__top">
+              <div class="result__code">
+                <div class="qr" id="qr" role="img" aria-label="QR-код с конфигурацией WireGuard"></div>
+                <p class="result__code-note">Наведите камеру из приложения WireGuard.</p>
+              </div>
+
+              <div class="result__side">
+                <span class="chip chip--blue"><span class="chip__dot"></span>Адрес получен</span>
+                <h2 class="h2" id="result-title">Конфигурация готова.</h2>
+                <dl class="kv">
+                  <div class="kv__row"><dt class="kv__key">Сервер</dt><dd class="kv__value" id="out-server"></dd></div>
+                  <div class="kv__row"><dt class="kv__key">Точка входа</dt><dd class="kv__value mono" id="out-endpoint"></dd></div>
+                  <div class="kv__row"><dt class="kv__key">Адрес в туннеле</dt><dd class="kv__value mono" id="out-address"></dd></div>
+                  <div class="kv__row"><dt class="kv__key">Устройство</dt><dd class="kv__value" id="out-device"></dd></div>
+                </dl>
+                <div class="result__actions">
+                  <a class="btn btn--primary" id="download" download="strekoza.conf" href="#result">
+                    <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-download"></use></svg>
+                    Скачать .conf
+                  </a>
+                  <button class="btn btn--tint-blue" id="copy" type="button">
+                    <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-copy"></use></svg>
+                    Скопировать
+                  </button>
+                </div>
+              </div>
+
+              <details class="result__text">
+                <summary>Показать текст конфигурации</summary>
+                <pre class="mono" id="config-text" tabindex="0"></pre>
+              </details>
+
+              <p class="result__warn">
+                <svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-lock"></use></svg>
+                <span>В QR-коде и файле лежит приватный ключ. Не пересылайте их и не показывайте посторонним. Копия хранится только в этой вкладке и исчезнет, когда вы её закроете.</span>
+              </p>
+            </div>
+
+            <div class="guides" id="guides">
+              <section class="guide" data-guide="ios" aria-labelledby="guide-ios">
+                <h3 class="h3" id="guide-ios">iPhone и iPad</h3>
+                <ol class="guide__steps">
+                  <li>Установите приложение WireGuard из App Store.</li>
+                  <li>Откройте эту страницу на другом экране. В WireGuard нажмите «+», затем «Создать из QR-кода» (Create from QR code) и наведите камеру на код.</li>
+                  <li>Страница открыта на самом iPhone? Скачайте файл, в WireGuard нажмите «+» и «Создать из файла или архива» (Create from file or archive).</li>
+                  <li>Назовите туннель strekoza и разрешите добавить конфигурацию VPN.</li>
+                  <li>Включите туннель переключателем.</li>
+                </ol>
+              </section>
+              <section class="guide" data-guide="macos" aria-labelledby="guide-macos">
+                <h3 class="h3" id="guide-macos">Mac</h3>
+                <ol class="guide__steps">
+                  <li>Установите WireGuard из Mac App Store.</li>
+                  <li>Нажмите «Скачать .conf» — в загрузках появится файл strekoza.conf.</li>
+                  <li>В WireGuard выберите «Импорт туннелей из файла» (Import tunnel(s) from file) и укажите этот файл.</li>
+                  <li>Разрешите добавить конфигурацию VPN и нажмите «Активировать» (Activate).</li>
+                  <li>Удалите файл из загрузок: ключ уже сохранён в приложении.</li>
+                </ol>
+              </section>
+              <section class="guide" data-guide="other" aria-labelledby="guide-other">
+                <h3 class="h3" id="guide-other">Роутер и другие устройства</h3>
+                <ol class="guide__steps">
+                  <li>Скачайте strekoza.conf.</li>
+                  <li>Откройте в настройках роутера раздел WireGuard и импортируйте файл. Пункт называется по-разному: «Загрузить из файла», «Import configuration».</li>
+                  <li>Включите подключение и проверьте, что появилось рукопожатие (handshake).</li>
+                </ol>
+              </section>
+            </div>
+
+            <p class="result__reset">
+              <button class="btn btn--ghost btn--sm" id="reset" type="button">
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-refresh"></use></svg>
+                Настроить ещё одно устройство
+              </button>
+              <span>Каждому устройству нужен свой ключ и свой адрес. Сначала сохраните эту конфигурацию: после сброса её не восстановить.</span>
+            </p>
+          </section>
+        </div>
+
+        <aside class="setup__aside" aria-labelledby="aside-title">
+          <h2 class="eyebrow" id="aside-title">Что происходит</h2>
+          <ol class="trace">
+            <li class="trace__step" data-trace="key">
+              <span class="trace__mark" aria-hidden="true"></span>
+              <span class="trace__title">Ключ создаётся в браузере</span>
+              <span class="trace__text">Пара X25519, как у команды wg genkey. Приватная половина остаётся на этой странице.</span>
+            </li>
+            <li class="trace__step" data-trace="enroll">
+              <span class="trace__mark" aria-hidden="true"></span>
+              <span class="trace__title">Сервер получает публичный ключ</span>
+              <span class="trace__text">И отвечает адресом в туннеле. <span id="aside-server"></span></span>
+            </li>
+            <li class="trace__step" data-trace="config">
+              <span class="trace__mark" aria-hidden="true"></span>
+              <span class="trace__title">Конфигурация собирается здесь</span>
+              <span class="trace__text">Текст для WireGuard, QR-код и файл strekoza.conf появляются без участия сервера.</span>
+            </li>
+          </ol>
+        </aside>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer__row">
+      <p class="footer__note">Страница работает в браузере. Серверу она отправляет только публичный ключ, название и тип устройства.</p>
+      <nav class="footer__links" aria-label="Служебные страницы">
+        <a href="../">Главная</a>
+        <a href="../app/">Демо приложения</a>
+        <a href="../admin/">Панель владельца</a>
+      </nav>
+      <p class="footer__legal">WireGuard — зарегистрированный товарный знак Джейсона А. Доненфельда.</p>
+    </div>
+  </footer>
+
+  <script src="../shared/core.js"></script>
+  <script src="../shared/icons.js"></script>
+  <script src="../shared/drone.js"></script>
+  <script src="../shared/backdrop.js"></script>
+  <script src="../assets/site.js"></script>
+  <script src="./x25519.js"></script>
+  <script src="./qr.js"></script>
+  <script src="./wgconf.js"></script>
+  <script src="./setup.js"></script>
+</body>
+</html>

@@ -163,6 +163,25 @@ test('write-config: replaces the config with a validated copy', { skip }, (t) =>
   assert.deepEqual(box.calls(), [], 'writing the config runs nothing');
 });
 
+test('write-config accepts the largest config the client can render', { skip }, (t) => {
+  const widest = 'ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255/128';
+  const largest = renderConfig({
+    privateKey: generateKeyPair().privateKey,
+    enrollment: enrollmentBody({
+      peer: { address6: widest, dns: Array(4).fill('ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255'), mtu: 1500 },
+      server: {
+        endpoint: `[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255]:65535`,
+        allowedIPs: Array(16).fill(widest),
+        persistentKeepalive: 65535,
+      },
+    }),
+  });
+  const box = sandbox(t);
+  const result = box.run(['write-config'], { input: largest });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(box.conf, 'utf8'), largest);
+});
+
 const line = (after, extra) => validConfig.replace(`${after}\n`, `${after}\n${extra}\n`);
 const REJECTED_CONFIGS = {
   'PostUp hook': line('[Interface]', 'PostUp = touch /tmp/pwned'),
@@ -196,7 +215,7 @@ const REJECTED_CONFIGS = {
   'missing address': validConfig.replace(/Address = .*\n/, ''),
   'empty input': '',
   'too many lines': `${validConfig}${'\n'.repeat(40)}`,
-  'overlong line': validConfig.replace('0.0.0.0/0', Array(60).fill('10.0.0.0/8').join(', ')),
+  'overlong line': validConfig.replace('0.0.0.0/0', Array(100).fill('10.0.0.0/8').join(', ')),
 };
 for (const [name, config] of Object.entries(REJECTED_CONFIGS)) {
   test(`write-config rejects: ${name}`, { skip }, (t) => {

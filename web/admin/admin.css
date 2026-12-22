@@ -1,0 +1,306 @@
+/*
+ * Strekoza VPN - owner console. Requires ../shared/* and ../assets/site.css.
+ */
+
+/* ---- Login ------------------------------------------------------------------ */
+
+.login__form {
+  display: grid;
+  gap: var(--sp-6);
+  justify-items: start;
+  max-width: 560px;
+  padding: var(--sp-5);
+}
+
+.login__form .field {
+  width: 100%;
+}
+
+@media (min-width: 720px) {
+  .login__form {
+    padding: var(--sp-8);
+  }
+}
+
+@media (max-width: 479px) {
+  .login__form {
+    justify-items: stretch;
+  }
+}
+
+/* ---- Console head ----------------------------------------------------------- */
+
+.console {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-8);
+}
+
+.console__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--sp-4) var(--sp-8);
+}
+
+.console__title {
+  display: grid;
+  gap: var(--sp-3);
+  min-width: 0;
+}
+
+.console__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-3) var(--sp-4);
+}
+
+.console__stamp {
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Summary strip: three readouts divided by hairlines --------------------- */
+
+.summary {
+  display: grid;
+  border-top: 1px solid var(--c-line);
+  border-bottom: 1px solid var(--c-line);
+}
+
+.summary__cell {
+  display: grid;
+  align-content: start;
+  gap: var(--sp-3);
+  min-width: 0;
+  padding: var(--sp-5) 0;
+  border-top: 1px solid var(--c-line-soft);
+}
+
+.summary__cell:first-child {
+  border-top: 0;
+}
+
+.summary__of {
+  margin-left: .28em;
+  color: var(--c-dim);
+  font-size: .56em;
+  letter-spacing: 0;
+}
+
+.meter {
+  position: relative;
+  height: 6px;
+  max-width: 360px;
+  overflow: hidden;
+  border-radius: var(--r-pill);
+  background: var(--c-surface-3);
+}
+
+/* Blue while there is room, the red end shows as the pool fills up */
+.meter__fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 0;
+  min-width: 6px;
+  border-radius: var(--r-pill);
+  background: linear-gradient(90deg, var(--c-blue-deep), var(--c-blue) 55%, var(--c-red));
+  background-size: 360px 100%;
+  transition: width var(--t-slow) var(--ease-out);
+}
+
+@media (min-width: 720px) {
+  .summary {
+    grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr);
+  }
+
+  .summary__cell {
+    padding: var(--sp-6) var(--sp-8);
+    border-top: 0;
+    border-left: 1px solid var(--c-line-soft);
+  }
+
+  .summary__cell:first-child {
+    padding-left: 0;
+    border-left: 0;
+  }
+}
+
+/* ---- Peers table ------------------------------------------------------------- */
+
+.table-wrap {
+  /* Containing block for the visually hidden labels inside cells; without it
+     they would escape the scroller and widen the page */
+  position: relative;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-panel);
+  background: rgba(10, 12, 16, .9);
+}
+
+.peers {
+  width: 100%;
+  min-width: 920px;
+  border-collapse: collapse;
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+
+.peers th {
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--c-line);
+  color: var(--c-muted);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  letter-spacing: var(--ls-caps);
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.peers td {
+  padding: 14px 16px;
+  border-top: 1px solid var(--c-line-soft);
+  vertical-align: top;
+}
+
+.peers tbody tr:first-child td {
+  border-top: 0;
+}
+
+@media (hover: hover) {
+  .peers tbody tr:hover td {
+    background: rgba(var(--rgb-white), .03);
+  }
+}
+
+.peers th:last-child,
+.peers td:last-child {
+  text-align: right;
+}
+
+.peer__name {
+  display: block;
+  max-width: 260px;
+  color: var(--c-text);
+  font-size: var(--fs-body);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.peer__name--none {
+  color: var(--c-muted);
+  font-weight: 500;
+}
+
+.peer__sub {
+  display: block;
+  margin-top: 2px;
+  color: var(--c-dim);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+}
+
+.peer__nowrap {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.peer__seen {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.peer__dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--c-surface-3);
+  box-shadow: 0 0 0 1px var(--c-line-strong);
+}
+
+.peer__seen.is-online {
+  color: var(--c-blue-soft);
+}
+
+.peer__seen.is-online .peer__dot {
+  background: var(--c-blue);
+  box-shadow: 0 0 10px var(--c-blue);
+}
+
+.peer__traffic {
+  display: grid;
+  gap: 2px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.peer__traffic span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.peer__traffic .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--c-blue);
+}
+
+.peer__traffic span + span .icon {
+  color: var(--c-red);
+}
+
+/* ---- Empty state -------------------------------------------------------------- */
+
+.empty {
+  display: grid;
+  gap: var(--sp-3);
+  justify-items: start;
+  max-width: 560px;
+  padding: var(--sp-8) 0;
+}
+
+.empty__icon {
+  width: 44px;
+  height: 44px;
+  color: var(--c-blue);
+}
+
+.empty__text {
+  color: var(--c-muted);
+}
+
+/* ---- Confirm dialog ----------------------------------------------------------- */
+
+.confirm {
+  display: grid;
+  gap: var(--sp-4);
+}
+
+.confirm:focus {
+  outline: none;
+}
+
+.confirm__text {
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+.confirm__actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--sp-3);
+  padding-top: var(--sp-2);
+}

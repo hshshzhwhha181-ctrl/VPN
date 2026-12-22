@@ -128,8 +128,15 @@ function createLinuxDriver({ helperSource, root = '', run = defaultRun, now = ()
       await helper(['write-config'], { interactive, input: configText, failure: 'setup_failed' });
     },
 
+    /**
+     * Only ever called because the user flipped the switch, so polkit may ask
+     * where it will not authorise silently: a tunnel that still starts at boot
+     * after the user turned that off would be up with nothing on screen to show it.
+     */
     async setAutostart(enabled) {
-      await helper(['autostart', enabled ? 'on' : 'off'], { interactive: false, failure: 'setup_failed' });
+      // Before first-time setup there is nothing to change; setup() applies the choice.
+      if (!fs.existsSync(installedHelper)) return;
+      await helper(['autostart', enabled ? 'on' : 'off'], { interactive: true, failure: 'setup_failed' });
     },
 
     async up({ interactive }) {

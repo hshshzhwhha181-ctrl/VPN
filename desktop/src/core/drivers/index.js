@@ -6,7 +6,8 @@
 //   needsFirstTimeSetup()                  is the privileged one-time setup still due
 //   setup(configText, { autostart })       privileged setup; shows the one OS prompt
 //   writeConfig(configText, { interactive }) replace the config without a prompt where possible
-//   setAutostart(enabled)                  start the tunnel at boot, where the OS part controls that
+//   setAutostart(enabled)                  start the tunnel at boot, where the OS part controls that;
+//                                          always a user's request, so it may show an OS prompt
 //   up({ interactive }) / down({ interactive })
 //   status({ fresh }) -> { running, handshakeKnown, lastHandshake, rx, tx }
 //   remove()                               undo setup

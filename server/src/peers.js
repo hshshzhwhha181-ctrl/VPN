@@ -123,10 +123,21 @@ export class PeerService {
       if (this.#config.peerTtlDays === 0) return 0;
       const deadline = this.#now() - this.#config.peerTtlDays * DAY_MS;
       const stats = await this.#backend.stats();
-      const expired = [...this.#store.peers.values()]
-        .filter((peer) => Math.max(peer.lastSeenAt, stats.get(peer.publicKey)?.latestHandshake ?? 0) < deadline)
-        .map((peer) => peer.publicKey);
+      // WireGuard forgets handshake times when the interface is recreated, so
+      // they are folded into lastSeenAt: a restart must not make devices that
+      // were in use look silent.
+      let refreshed = false;
+      const expired = [];
+      for (const peer of this.#store.peers.values()) {
+        const handshake = stats.get(peer.publicKey)?.latestHandshake ?? 0;
+        if (handshake > peer.lastSeenAt) {
+          peer.lastSeenAt = handshake;
+          refreshed = true;
+        }
+        if (peer.lastSeenAt < deadline) expired.push(peer.publicKey);
+      }
       if (expired.length > 0) await this.#remove(expired);
+      else if (refreshed) await this.#store.save();
       return expired.length;
     });
   }

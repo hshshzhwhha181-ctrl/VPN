@@ -4,7 +4,7 @@
  *
  * Strekoza.Site = {
  *   detectPlatform(nav?) -> 'android' | 'ios' | 'macos' | 'windows' | 'linux' | 'other'
- *   formatBytes(n)       -> '14,2 МБ'
+ *   formatBytes(n)       -> '14,2 МБ' (number and unit joined by a no-break space)
  *   formatAgo(ms)        -> '5 мин назад' (ms = elapsed time)
  *   plural(n, one, few, many) -> Russian plural form for n
  *   inviteKey(hash)      -> enroll key from a '#k=KEY' fragment, or null
@@ -13,7 +13,10 @@
  *                           .status (0 when the server was not reached) and
  *                           .retryAfter (seconds, or null)
  *   copyText(text)       -> Promise<void>
+ *   pageHref(dir)        -> dir itself ('./setup/'); from file:// 'dir + index.html',
+ *                           because a browser lists the folder instead of opening the page
  * }
+ * In a browser the script also applies pageHref to every static link to a folder.
  */
 (function (root) {
   'use strict';
@@ -55,7 +58,7 @@
       unit++;
     }
     var digits = unit === 0 || value >= 100 ? 0 : 1;
-    return value.toFixed(digits).replace('.', ',') + ' ' + BYTE_UNITS[unit];
+    return value.toFixed(digits).replace('.', ',') + '\u00a0' + BYTE_UNITS[unit];
   }
 
   function plural(n, one, few, many) {
@@ -173,6 +176,25 @@
     return copyWithSelection(text);
   }
 
+  /* ---- Links to sibling pages -------------------------------------------- */
+
+  var FOLDER_LINK = /^(\.{1,2}\/(?:[\w-]+\/)*)(#.*)?$/;
+
+  function pageHref(dir) {
+    if (!root.location || root.location.protocol !== 'file:') {
+      return dir;
+    }
+    return dir.replace(FOLDER_LINK, function (match, folder, fragment) {
+      return folder + 'index.html' + (fragment || '');
+    });
+  }
+
+  if (root.document && root.location && root.location.protocol === 'file:') {
+    Array.prototype.forEach.call(root.document.querySelectorAll('a[href]'), function (link) {
+      link.setAttribute('href', pageHref(link.getAttribute('href')));
+    });
+  }
+
   var exported = {
     detectPlatform: detectPlatform,
     formatBytes: formatBytes,
@@ -180,7 +202,8 @@
     plural: plural,
     inviteKey: inviteKey,
     api: api,
-    copyText: copyText
+    copyText: copyText,
+    pageHref: pageHref
   };
 
   if (typeof module === 'object' && module.exports) {

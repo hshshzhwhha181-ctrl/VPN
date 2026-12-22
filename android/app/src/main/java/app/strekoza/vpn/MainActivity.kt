@@ -38,7 +38,6 @@ import androidx.lifecycle.withResumed
 import androidx.webkit.WebViewAssetLoader
 import app.strekoza.vpn.core.Invite
 import app.strekoza.vpn.core.ServerRef
-import app.strekoza.vpn.core.Status
 import app.strekoza.vpn.core.VpnEngine
 import app.strekoza.vpn.core.VpnState
 import kotlinx.coroutines.delay
@@ -100,10 +99,10 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch {
-                    vpn.state.collect { state ->
-                        pushState(state)
-                        if (state.status == Status.PERMISSION) maybeAskForConsent()
-                    }
+                    vpn.state.collect(::pushState)
+                }
+                launch {
+                    vpn.consentRequested.collect { requested -> if (requested) maybeAskForConsent() }
                 }
                 // The contract asks for a fresh state at least every 2 s while the tunnel is
                 // active, even when nothing changed.

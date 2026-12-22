@@ -32,8 +32,15 @@ function createTray({ assetsDir, actions }) {
   const tray = new Tray(icons.off);
   tray.on('click', actions.open);
 
+  let shown = null;
+
   return {
     update(state) {
+      // State arrives every couple of seconds while connected; replacing the
+      // menu that often would close it under the user's pointer.
+      const key = `${state.status}/${state.autoConnect}`;
+      if (key === shown) return;
+      shown = key;
       const label = `${PRODUCT}: ${STATUS_TEXT[state.status]}`;
       const active = BUSY.has(state.status);
       tray.setImage(state.status === 'connected' ? icons.on : icons.off);

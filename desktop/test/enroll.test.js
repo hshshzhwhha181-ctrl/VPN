@@ -206,7 +206,7 @@ const HOSTILE = {
   'keepalive negative': mutate((b) => { b.server.persistentKeepalive = -1; }),
   'keepalive as string': mutate((b) => { b.server.persistentKeepalive = '25'; }),
   'name with control character': mutate((b) => { b.server.name = 'a\u0007b'; }),
-  'name too long': mutate((b) => { b.server.name = 'x'.repeat(65); }),
+  'name too long': mutate((b) => { b.server.name = 'x'.repeat(257); }),
   'location with line separator': mutate((b) => { b.server.location = 'a\u2028b'; }),
   'preshared key malformed': mutate((b) => { b.presharedKey = 'not-a-key'; }),
   'preshared key with newline': mutate((b) => { b.presharedKey = `${b.presharedKey}\nPostUp = id`; }),

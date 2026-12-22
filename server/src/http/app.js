@@ -202,13 +202,13 @@ export function createHttpServer({ config, store, peers, log, version, now = Dat
   }
 
   function clientAddress(req) {
-    let address = req.socket.remoteAddress ?? '';
-    if (config.trustProxy) {
-      // The right-most entry is the one appended by our own reverse proxy.
-      const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',').pop().trim();
-      if (forwarded) address = forwarded;
-    }
-    return address.replace(/^::ffff:/i, '');
+    const peer = (req.socket.remoteAddress ?? '').replace(/^::ffff:/i, '');
+    // Tunnel clients can reach this port directly, past the reverse proxy,
+    // so whatever X-Forwarded-For they send is theirs, not the proxy's.
+    if (!config.trustProxy || config.pool.contains(peer)) return peer;
+    // The right-most entry is the one appended by our own reverse proxy.
+    const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',').pop().trim();
+    return forwarded.replace(/^::ffff:/i, '') || peer;
   }
 
   return server;
