@@ -70,6 +70,7 @@
   /* ---- Trail: fading blue-to-red ribbon on a canvas ---------------------- */
 
   var TRAIL_STEPS = 16;
+  var TRAIL_PIECE = 12;   // px of flight per ribbon segment, whatever the frame rate
   var TRAIL_COLORS = [];
   (function () {
     for (var i = 0; i < TRAIL_STEPS; i++) {
@@ -450,6 +451,10 @@
     function step(dt) {
       time += dt;
       var b = behaviour;
+      var fromX = x;
+      var fromY = y;
+      var fromVx = vx;
+      var fromVy = vy;
       if (b) {
         var target = b.point(time - b.startedAt);
         var k = b.stiffness;
@@ -504,7 +509,17 @@
 
       if (trail) {
         if (look.trail > 0.01 && flying) {
-          trail.push(x, y + bob, size * 0.085 * scale, look.trail);
+          // On slow frames the craft covers a long arc at once: follow the
+          // flight curve (cubic Hermite), or the ribbon shows corners.
+          var pieces = Math.min(8, Math.ceil(Math.sqrt((x - fromX) * (x - fromX) + (y - fromY) * (y - fromY)) / TRAIL_PIECE));
+          for (var n = 1; n <= pieces; n++) {
+            var s = n / pieces;
+            var end = s * s * (3 - 2 * s);
+            var leave = s * (1 - s) * (1 - s) * dt;
+            var enter = s * s * (s - 1) * dt;
+            trail.push(fromX + (x - fromX) * end + fromVx * leave + vx * enter,
+              fromY + (y - fromY) * end + fromVy * leave + vy * enter + bob, size * 0.085 * scale, look.trail);
+          }
         }
         trail.step(dt);
       }

@@ -135,3 +135,8 @@ fleet_urls() {
 server_public_key() {
   in_vpn wget -q -O - http://127.0.0.1:8080/api/v1/info | sed -n 's/.*"publicKey":"\([^"]*\)".*/\1/p'
 }
+
+# The server's own address inside the tunnel.
+tunnel_address() {
+  in_vpn node src/netconf.js | sed -n 's|^ADDR4=\([0-9.]*\).*|\1|p'
+}

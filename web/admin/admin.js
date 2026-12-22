@@ -182,6 +182,13 @@
     return line;
   }
 
+  // The label repeats the column heading: on a phone a row becomes a card (admin.css).
+  function cell(label, text) {
+    var element = node('td', '', text);
+    element.setAttribute('data-label', label);
+    return element;
+  }
+
   function peerRow(peer) {
     var row = doc.createElement('tr');
     var name = peer.deviceName || '';
@@ -193,16 +200,16 @@
     device.appendChild(key);
     row.appendChild(device);
 
-    row.appendChild(node('td', '', PLATFORMS[peer.platform] || PLATFORMS.other));
+    row.appendChild(cell('Платформа', PLATFORMS[peer.platform] || PLATFORMS.other));
 
-    var address = doc.createElement('td');
+    var address = cell('Адрес в туннеле');
     address.appendChild(node('span', 'peer__nowrap mono', stripPrefix(peer.address)));
     if (peer.address6) {
       address.appendChild(node('span', 'peer__sub mono', stripPrefix(peer.address6)));
     }
     row.appendChild(address);
 
-    var created = doc.createElement('td');
+    var created = cell('Добавлено');
     if (typeof peer.createdAt === 'number') {
       var date = new Date(peer.createdAt);
       var time = node('time', 'peer__nowrap', date.toLocaleDateString('ru-RU', { day: 'numeric', month: 'short', year: 'numeric' }));
@@ -214,7 +221,7 @@
     }
     row.appendChild(created);
 
-    var seen = doc.createElement('td');
+    var seen = cell('Рукопожатие');
     var badge = node('span', 'peer__seen');
     var badgeText = doc.createTextNode('');
     badge.appendChild(node('span', 'peer__dot'));
@@ -227,7 +234,7 @@
     row.appendChild(seen);
 
     // Server counters seen from the device: what the server sent is its download.
-    var traffic = doc.createElement('td');
+    var traffic = cell('Трафик устройства');
     var lines = node('span', 'peer__traffic');
     lines.appendChild(trafficLine('arrow-down', peer.txBytes, 'Получено устройством: '));
     lines.appendChild(trafficLine('arrow-up', peer.rxBytes, 'Отправлено устройством: '));

@@ -35,7 +35,11 @@ summary() {
   say "Сайт:                 $(site_url)"
   say "Ссылка-приглашение:   $(invite_link)"
   if [ -f "$SERVER_DIR/../web/admin/index.html" ]; then
-    say "Панель управления:    $(site_url)/admin/"
+    if [ -n "$(env_get DOMAIN)" ]; then
+      say "Панель управления:    $(site_url)/admin/"
+    else
+      say "Панель управления:    http://$(tunnel_address):8080/admin/ (только при включённом VPN)"
+    fi
   fi
   say "Токен администратора: $(env_get ADMIN_TOKEN)"
   say ""

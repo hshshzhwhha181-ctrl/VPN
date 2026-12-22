@@ -4,8 +4,27 @@
 #   - a domain name (DOMAIN in .env)  -> Caddy obtains and renews a TLS
 #     certificate by itself and redirects HTTP to HTTPS;
 #   - ":80" (DOMAIN is empty)         -> plain HTTP on port 80, no certificate.
+{
+	# The management API is not used.
+	admin off
+	servers {
+		# Connections that only pretend to send a request are closed.
+		timeouts {
+			read_header 10s
+			read_body 20s
+			idle 2m
+		}
+		max_header_size 16KB
+	}
+}
+
 {$SITE_ADDRESS::80} {
+	# The largest request of the apps is well below 8 KB.
+	request_body {
+		max_size 16KB
+	}
 	encode zstd gzip
+	header -Via
 	# Honoured by browsers only over HTTPS, so it is harmless in plain HTTP mode.
 	header Strict-Transport-Security "max-age=31536000"
 	reverse_proxy vpn:8080

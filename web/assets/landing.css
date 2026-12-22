@@ -198,10 +198,23 @@
   box-shadow:
     0 0 0 1px rgba(var(--rgb-white), .22),
     0 0 0 9px #07090c,
-    0 0 0 10px rgba(var(--rgb-white), .2),
-    -46px 10px 110px -40px rgba(var(--rgb-blue), .75),
-    46px 10px 110px -40px rgba(var(--rgb-red), .6),
-    0 50px 90px -30px #000;
+    0 0 0 10px rgba(var(--rgb-white), .2);
+}
+
+/* Blue and red light around the phone. Gradients, not shadows: browsers cut a
+   shadow blurred this wide into bands with visible straight edges. */
+.phone::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  top: -6%;
+  bottom: -2%;
+  left: calc(50% - min(50vw, 320px));
+  width: min(100vw, 640px);
+  background:
+    radial-gradient(closest-side, rgba(var(--rgb-blue), .62), rgba(var(--rgb-blue), .3) 45%, rgba(var(--rgb-blue), .08) 78%, rgba(var(--rgb-blue), 0)) no-repeat 0 50% / 68% 100%,
+    radial-gradient(closest-side, rgba(var(--rgb-red), .52), rgba(var(--rgb-red), .25) 45%, rgba(var(--rgb-red), .07) 78%, rgba(var(--rgb-red), 0)) no-repeat 100% 50% / 68% 100%;
+  pointer-events: none;
 }
 
 .phone__frame,

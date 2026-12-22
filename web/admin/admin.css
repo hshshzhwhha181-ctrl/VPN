@@ -174,7 +174,7 @@
   border-top: 0;
 }
 
-@media (hover: hover) {
+@media (hover: hover) and (min-width: 720px) {
   .peers tbody tr:hover td {
     background: rgba(var(--rgb-white), .03);
   }
@@ -259,6 +259,85 @@
 
 .peer__traffic span + span .icon {
   color: var(--c-red);
+}
+
+/* On a phone every row is a card: nothing, least of all the revoke button,
+   hides behind a sideways scroll. The column headings move into the cells. */
+@media (max-width: 719px) {
+  .peers {
+    min-width: 0;
+  }
+
+  .peers,
+  .peers tbody,
+  .peers tr,
+  .peers td {
+    display: block;
+  }
+
+  .peers thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    clip-path: inset(50%);
+  }
+
+  .peers tr {
+    padding: var(--sp-4);
+    border-top: 1px solid var(--c-line);
+  }
+
+  .peers tr:first-child {
+    border-top: 0;
+  }
+
+  .peers td {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0 var(--sp-4);
+    padding: 6px 0;
+    border-top: 0;
+    text-align: right;
+  }
+
+  .peers td[data-label]::before {
+    content: attr(data-label);
+    grid-row: 1 / span 2;
+    color: var(--c-muted);
+    text-align: left;
+  }
+
+  .peers td[data-label] > * {
+    grid-column: 2;
+    justify-self: end;
+  }
+
+  .peers td:first-child {
+    display: block;
+    padding-top: 0;
+    text-align: left;
+  }
+
+  .peers td:last-child {
+    display: block;
+    padding: var(--sp-3) 0 0;
+  }
+
+  .peers td:last-child .btn {
+    display: flex;
+    width: 100%;
+    --btn-h: 48px;
+  }
+
+  .peer__name {
+    max-width: none;
+  }
+
+  .peer__traffic {
+    justify-items: end;
+  }
 }
 
 /* ---- Empty state -------------------------------------------------------------- */

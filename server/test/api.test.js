@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import test from 'node:test';
 import { paddingsOk, validateAwgProfile } from '../src/awg.js';
 import { MockBackend } from '../src/wg/mock.js';
@@ -378,6 +380,34 @@ test('admin token guessing is throttled', async (t) => {
   assert.ok(Number(limited.headers['retry-after']) > 0);
   // The legitimate owner is not locked out.
   assert.equal((await request('GET', '/api/v1/admin/peers', { headers: ADMIN })).status, 200);
+});
+
+test('admin panel does not exist on plain HTTP behind the proxy', async (t) => {
+  const webDir = await tempDir(t);
+  await fs.mkdir(path.join(webDir, 'admin'));
+  await fs.writeFile(path.join(webDir, 'admin', 'index.html'), 'panel');
+  const env = { ...ADMIN_ENV, TRUST_PROXY: 'true', WEB_DIR: webDir };
+  const via = (proto) => ({ ...ADMIN, 'X-Forwarded-For': '203.0.113.9', 'X-Forwarded-Proto': proto });
+
+  const { request } = await startApp(t, env);
+  for (const url of ['/api/v1/admin/peers', '/admin/', '/admin', '/admin/index.html', '//admin/', '/%61dmin/', '/admin%2findex.html', '/x/../admin/']) {
+    assert.equal((await request('GET', url, { headers: via('http') })).status, 404, url);
+  }
+  const removal = `/api/v1/admin/peers/${encodeURIComponent(newPublicKey())}`;
+  assert.equal((await request('DELETE', removal, { headers: via('http') })).json.error.code, 'not_found');
+  // The right token and a wrong one look the same, so nothing can be guessed.
+  const wrong = await request('GET', '/api/v1/admin/peers', { headers: { ...via('http'), Authorization: 'Bearer x' } });
+  assert.equal(wrong.status, 404);
+
+  // With a certificate, and for the command line inside the container, it is there.
+  assert.equal((await request('GET', '/api/v1/admin/peers', { headers: via('https') })).status, 200);
+  assert.equal((await request('GET', '/admin/', { headers: via('https') })).status, 200);
+  assert.equal((await request('GET', '/api/v1/admin/peers', { headers: ADMIN })).status, 200);
+
+  // Through the tunnel the connection is encrypted, whatever the headers say.
+  const tunnel = await startApp(t, { ...env, WG_SUBNET4: '127.0.0.0/24' });
+  assert.equal((await tunnel.request('GET', '/api/v1/admin/peers', { headers: via('http') })).status, 200);
+  assert.equal((await tunnel.request('GET', '/admin/', { headers: via('http') })).status, 200);
 });
 
 test('admin: list with stats, delete, address reuse', async (t) => {

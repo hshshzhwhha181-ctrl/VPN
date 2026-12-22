@@ -128,26 +128,82 @@ check_system() {
   esac
 }
 
-install_docker() {
+# Runs a step that depends on the network or on apt, up to three times.
+retry() {
+  local attempt
+  for attempt in 1 2 3; do
+    "$@" && return 0
+    [ "$attempt" = 3 ] || { say "Не получилось, пробую ещё раз…" && sleep 15; }
+  done
+  return 1
+}
+
+# True while another process (automatic updates, as a rule) holds a lock of the
+# package manager.
+apt_busy() {
+  local lock inode
+  for lock in /var/lib/dpkg/lock-frontend /var/lib/apt/lists/lock; do
+    inode=$(stat -c %i "$lock" 2>/dev/null) || continue
+    ! grep -q ":$inode " /proc/locks || return 0
+  done
+  return 1
+}
+
+# A new VPS updates itself right after the first boot, often for several
+# minutes. Not fatal when it takes too long: the next step reports the lock.
+wait_for_apt() {
+  local i
+  for ((i = 0; i < 240; i++)); do
+    apt_busy || break
+    [ "$i" != 0 ] || say "Жду, пока система закончит обновляться…"
+    sleep 5
+  done
+  # Finishes an installation that was cut off halfway; otherwise does nothing.
+  dpkg --configure -a >/dev/null || true
+}
+
+# The apt settings of this run, also for the apt calls inside get.docker.com:
+# wait for the dpkg lock when the automatic updates get to it first.
+prepare_apt() {
   export DEBIAN_FRONTEND=noninteractive
+  APT_CONFIG=$(mktemp)
+  export APT_CONFIG
+  trap 'rm -f "$APT_CONFIG"' EXIT
+  printf 'DPkg::Lock::Timeout "600";\n' >"$APT_CONFIG"
+}
+
+install_packages() {
+  wait_for_apt
+  apt-get update -qq && apt-get install -y -qq "$@" >/dev/null
+}
+
+install_compose() {
+  install_packages docker-compose-plugin 2>/dev/null || install_packages docker-compose-v2
+}
+
+install_engine() {
+  local script status=0
+  script=$(mktemp)
+  wait_for_apt
+  { curl -fsSL https://get.docker.com -o "$script" && sh "$script" >/dev/null; } || status=$?
+  rm -f "$script"
+  return "$status"
+}
+
+install_docker() {
+  prepare_apt
   if ! command -v curl >/dev/null 2>&1; then
     say "Устанавливаю curl…"
-    apt-get update -qq
-    apt-get install -y -qq curl ca-certificates >/dev/null
+    retry install_packages curl ca-certificates || die "не удалось установить curl."
   fi
-  if ! command -v docker >/dev/null 2>&1; then
+  # The command alone may be what is left of an interrupted installation.
+  if ! command -v docker >/dev/null 2>&1 || ! { docker info || command -v dockerd; } >/dev/null 2>&1; then
     say "Устанавливаю Docker…"
-    local script
-    script=$(mktemp)
-    curl -fsSL https://get.docker.com -o "$script"
-    sh "$script" >/dev/null
-    rm -f "$script"
+    retry install_engine || die "не удалось установить Docker."
   fi
   if ! docker compose version >/dev/null 2>&1; then
     say "Устанавливаю Docker Compose…"
-    apt-get update -qq
-    apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 ||
-      apt-get install -y -qq docker-compose-v2 >/dev/null
+    retry install_compose || die "не удалось установить Docker Compose."
   fi
   if ! docker info >/dev/null 2>&1; then
     systemctl enable --now docker >/dev/null 2>&1 || true
@@ -156,9 +212,13 @@ install_docker() {
 }
 
 configure() {
-  local fresh=0 domain host port servers
+  local fresh=0 env_file=$ENV_FILE domain host port servers
   if [ ! -f "$ENV_FILE" ]; then
+    # Becomes .env only when complete. Otherwise the run after a refused answer
+    # would take the half-filled file for the owner's settings and leave the
+    # registration without an enroll key.
     fresh=1
+    ENV_FILE=$env_file.new
     install -m 600 "$SERVER_DIR/.env.example" "$ENV_FILE"
   fi
   chmod 600 "$ENV_FILE"
@@ -224,6 +284,11 @@ configure() {
     # Free text: single quotes keep "#" and "$" literal in the .env file.
     ARG_LOCATION=${ARG_LOCATION//[$'\'\r\n']/}
     env_set SERVER_LOCATION "'$ARG_LOCATION'"
+  fi
+
+  if [ "$fresh" = 1 ]; then
+    mv "$ENV_FILE" "$env_file"
+    ENV_FILE=$env_file
   fi
 }
 
@@ -314,6 +379,36 @@ kernel_module() {
   say "Попробовать ещё раз позже: sudo ./install.sh --kernel-module"
 }
 
+# Protects the server's own login, which every bot on the internet tries: an
+# address that fails five times is locked out for an hour, a repeated offender
+# for longer. Security updates of the system are installed by themselves.
+# Never fatal: the VPN works without it.
+protect_host() {
+  [ -d /run/systemd/system ] || return 0
+  say "Включаю защиту входа на сервер от подбора пароля…"
+  if ! retry install_packages fail2ban python3-systemd nftables unattended-upgrades; then
+    say "Не получилось — VPN будет работать и без этого. Повторить: sudo ./install.sh"
+    return 0
+  fi
+  cat >/etc/fail2ban/jail.d/strekoza.local <<'JAIL'
+# Written by the Strekoza VPN installer.
+[DEFAULT]
+bantime = 1h
+bantime.increment = true
+bantime.maxtime = 1w
+
+[sshd]
+enabled = true
+backend = systemd
+maxretry = 5
+findtime = 10m
+JAIL
+  printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' \
+    >/etc/apt/apt.conf.d/20auto-upgrades
+  { systemctl enable fail2ban && systemctl restart fail2ban; } >/dev/null 2>&1 ||
+    say "Защита входа установлена, но не запустилась. Проверьте: systemctl status fail2ban"
+}
+
 open_firewall() {
   command -v ufw >/dev/null 2>&1 || return 0
   ufw status 2>/dev/null | grep -q "^Status: active" || return 0
@@ -329,11 +424,28 @@ start() {
   mkdir -p "$SERVER_DIR/data" "$SERVER_DIR/downloads"
   chmod 700 "$SERVER_DIR/data"
   say "Собираю и запускаю сервер (первый раз это занимает пару минут)…"
-  compose up -d --build --remove-orphans
+  retry compose up -d --build --remove-orphans || die "не удалось собрать или запустить сервер, причина выше."
   if ! wait_healthy; then
     compose logs --tail 40 vpn >&2 || true
     die "сервер не запустился, последние строки журнала выше."
   fi
+  if ! wait_site; then
+    compose logs --tail 40 caddy >&2 || true
+    die "сервер запущен, но сайт на порту 80 не отвечает, последние строки журнала выше."
+  fi
+  # Every update leaves the previous image behind; a small disk fills up.
+  docker image prune -f --filter label=com.docker.compose.project=strekoza >/dev/null || true
+}
+
+# The way in from outside: the published port and Caddy in front of the server.
+# With a domain Caddy answers with a redirect, which counts too.
+wait_site() {
+  local attempt
+  for ((attempt = 0; attempt < 30; attempt++)); do
+    ! curl -fsS --noproxy '*' --max-time 5 -o /dev/null http://127.0.0.1/ 2>/dev/null || return 0
+    sleep 2
+  done
+  return 1
 }
 
 check_system
@@ -342,6 +454,7 @@ configure
 kernel_module
 open_firewall
 start
+protect_host
 ln -sf "$SERVER_DIR/scripts/strekozactl" /usr/local/bin/strekozactl
 
 say ""

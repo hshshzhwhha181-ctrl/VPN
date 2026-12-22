@@ -2,6 +2,7 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
+import path from 'node:path';
 import { AWG_PROTOCOL } from '../awg.js';
 import { isEndpointHost } from '../config.js';
 import { isUsablePublicKey } from '../keys.js';
@@ -104,11 +105,13 @@ export function createHttpServer({ config, store, peers, awg, log, version, now 
       return sendJson(req, res, 200, { files: await listDownloads(config.downloadsDir) });
     }
     if (rawPath === ADMIN_PEERS || rawPath.startsWith(`${ADMIN_PEERS}/`)) {
+      if (!isPrivateChannel(req)) throw notFound();
       return admin(req, res, rawPath.slice(ADMIN_PEERS.length + 1));
     }
     if (rawPath.startsWith('/api/')) throw notFound();
 
     requireMethod(isRead);
+    if (isAdminPage(rawPath) && !isPrivateChannel(req)) throw notFound();
     if (rawPath.startsWith('/downloads/')) {
       return serveDownload(req, res, config.downloadsDir, rawPath.slice('/downloads/'.length));
     }
@@ -211,8 +214,22 @@ export function createHttpServer({ config, store, peers, awg, log, version, now 
     return `${host}:${config.wgPort}`;
   }
 
+  // Whether the admin token may travel on this connection. Behind the proxy a
+  // site without a domain is plain HTTP, readable by anyone on the way: there
+  // the admin panel does not exist. It is reached through the tunnel instead
+  // (http://10.66.0.1:8080/admin/), or from inside the container (ctl.js).
+  function isPrivateChannel(req) {
+    if (!config.trustProxy || config.pool.contains(socketAddress(req))) return true;
+    // The proxy always adds this header; a request without it was made locally.
+    return req.headers['x-forwarded-for'] === undefined || req.headers['x-forwarded-proto'] === 'https';
+  }
+
+  function socketAddress(req) {
+    return (req.socket.remoteAddress ?? '').replace(/^::ffff:/i, '');
+  }
+
   function clientAddress(req) {
-    const peer = (req.socket.remoteAddress ?? '').replace(/^::ffff:/i, '');
+    const peer = socketAddress(req);
     // Tunnel clients can reach this port directly, past the reverse proxy,
     // so whatever X-Forwarded-For they send is theirs, not the proxy's.
     if (!config.trustProxy || config.pool.contains(peer)) return peer;
@@ -222,6 +239,15 @@ export function createHttpServer({ config, store, peers, awg, log, version, now 
   }
 
   return server;
+}
+
+// Every spelling the static file handler would accept: //admin/, /%61dmin/, /x/../admin/.
+function isAdminPage(rawPath) {
+  try {
+    return /^\/+admin(\/|$)/i.test(path.posix.normalize(decodeURIComponent(rawPath)));
+  } catch {
+    return false; // Not decodable: serveStatic refuses it.
+  }
 }
 
 function requireMethod(allowed) {

@@ -182,6 +182,7 @@
   var pendingPick = null;        // { url ('' = auto), until } while a server choice is in flight
   var openSheet = null;          // 'settings' | 'servers' | null
   var lastAnnounced = '';
+  var movedToast = null;     // the toast about the latest failover
   // The server this run of the tunnel started on. from: its URL; wasConnected:
   // the tunnel worked there; asked: the user chose the server that follows.
   var route = { from: null, wasConnected: false, asked: false };
@@ -658,7 +659,11 @@
     var info = trackRoute(state);
     render(state, info);
     if (info.movedTo) {
-      Strekoza.toast('Сервер недоступен. Переключился на ' + info.movedTo + '.', { duration: 6000 });
+      // Only the latest move is true: two quick failovers must not stack up
+      if (movedToast && movedToast.parentNode) {
+        movedToast.parentNode.removeChild(movedToast);
+      }
+      movedToast = Strekoza.toast('Сервер недоступен. Переключился на ' + info.movedTo + '.', { duration: 6000 });
       // One lap of honour for the new route
       if (sceneKey === 'connected' && !Strekoza.Motion.reduced && !doc.hidden) {
         global.clearTimeout(flybyTimer);
