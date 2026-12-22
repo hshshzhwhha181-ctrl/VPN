@@ -1,0 +1,306 @@
+# Tests every component and builds the applications.
+#
+#   any branch     tests, installers as artifacts of the run
+#   tag v1.2.3     the same with that version, plus a GitHub Release
+#
+# What the applications connect to comes from the repository settings
+# (Settings -> Secrets and variables -> Actions). All of it is optional: without
+# servers the result is a developer build that asks for a server address.
+#
+#   variables   VPN_SERVER_URLS, VPN_SERVER_PUBKEYS (VPN_SERVER_URL: one more server)
+#   secrets     VPN_ENROLL_KEY
+#               ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
+#               ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+#
+# See README.md, "Сборка приложений".
+name: build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push replaces the run in progress; a release is left to finish.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+# Every job but the last one is skipped for a pull request from a branch of this
+# repository: its push has already started the same build.
+jobs:
+  server:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Unit tests
+        working-directory: server
+        run: npm test
+      - name: Build the image
+        run: docker build -f server/Dockerfile -t strekoza-vpn:ci .
+      - name: The image starts
+        run: |
+          docker run -d --name vpn -e WG_BACKEND=mock -p 127.0.0.1:8080:8080 strekoza-vpn:ci
+          curl -fsS --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/healthz ||
+            { docker logs vpn; exit 1; }
+
+  web:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The QR tests of tests/web find their decoders here.
+      NODE_PATH: ${{ github.workspace }}/.github/scripts/node_modules
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: .github/scripts/package-lock.json
+      - name: Install the test tools
+        working-directory: .github/scripts
+        run: npm ci
+      - name: Unit tests
+        run: node --test "tests/web/**/*.test.js"
+      - name: The app screen is ES2017
+        run: node .github/scripts/es2017.js
+      - name: Install Chromium
+        working-directory: .github/scripts
+        run: npx playwright install --with-deps chromium
+      - name: The pages load without errors
+        run: node .github/scripts/web-smoke.js
+
+  desktop-linux:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      - name: Unit tests
+        run: npm test
+
+      # The script pins the upstream commits, so its hash names the result.
+      - uses: actions/cache@v6
+        id: engine
+        with:
+          path: desktop/resources/vendor/linux/x64
+          key: awg-linux-x64-${{ hashFiles('desktop/scripts/build-awg-linux.sh') }}
+      - uses: actions/setup-go@v7
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          go-version: "1.25"
+          cache: false
+      - name: Install the C compiler for a static awg
+        if: steps.engine.outputs.cache-hit != 'true'
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq musl-tools
+      - name: Build the tunnel engine
+        run: npm run build:awg
+
+      - id: version
+        run: bash ../.github/scripts/version.sh >> "$GITHUB_OUTPUT"
+      - name: Bake in the servers
+        env:
+          VPN_SERVER_URLS: ${{ vars.VPN_SERVER_URLS }}
+          VPN_SERVER_URL: ${{ vars.VPN_SERVER_URL }}
+          VPN_SERVER_PUBKEYS: ${{ vars.VPN_SERVER_PUBKEYS }}
+          VPN_ENROLL_KEY: ${{ secrets.VPN_ENROLL_KEY }}
+        run: npm run build-config
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: npx electron-builder --linux AppImage deb --x64 --publish never "--config.extraMetadata.version=$VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: strekoza-linux
+          path: |
+            desktop/dist/strekoza-vpn-*.AppImage
+            desktop/dist/strekoza-vpn-*.deb
+          if-no-files-found: error
+
+  desktop-windows:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      # The tests compare file contents, and the packages should not differ
+      # from the ones built on Linux.
+      - name: Check out with Unix line endings
+        working-directory: .
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - run: npm ci
+      # npm test without two tests of Linux behaviour that Windows does not have:
+      # POSIX file modes, and "port unreachable" as an answer to a UDP packet.
+      # Both run in desktop-linux.
+      - name: Unit tests
+        run: |
+          node --test \
+            --test-skip-pattern="setup: one pkexec call" \
+            --test-skip-pattern="poke: resolves as soon as it is sent" \
+            "test/*.test.js"
+      - name: Fetch the pinned AmneziaWG installer
+        run: npm run fetch:amneziawg
+
+      - id: version
+        run: bash ../.github/scripts/version.sh >> "$GITHUB_OUTPUT"
+      - name: Bake in the servers
+        env:
+          VPN_SERVER_URLS: ${{ vars.VPN_SERVER_URLS }}
+          VPN_SERVER_URL: ${{ vars.VPN_SERVER_URL }}
+          VPN_SERVER_PUBKEYS: ${{ vars.VPN_SERVER_PUBKEYS }}
+          VPN_ENROLL_KEY: ${{ secrets.VPN_ENROLL_KEY }}
+        run: npm run build-config
+      - name: Package
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: npx electron-builder --win nsis --x64 --publish never "--config.extraMetadata.version=$VERSION"
+      # Installs the tunnel service on this machine and drives it. Windows
+      # PowerShell, started from cmd: modules of PowerShell 7 would confuse it.
+      - name: The tunnel service works on this Windows
+        shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts\ci-smoke-windows.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: strekoza-windows
+          path: desktop/dist/strekoza-vpn-setup-*.exe
+          if-no-files-found: error
+
+  android:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: android
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+          cache-dependency-path: |
+            android/**/*.gradle.kts
+            android/gradle/libs.versions.toml
+            android/gradle/wrapper/gradle-wrapper.properties
+
+      # The script pins the upstream commits, so its hash names the result.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            android/libs/awg-tunnel-*.aar
+            android/libs/awg-tunnel-*.buildinfo
+          key: awg-android-${{ hashFiles('android/scripts/build-awg-tunnel.sh') }}
+      # Installs the NDK it needs. Maven Central sometimes answers "too many
+      # requests"; the next attempt goes on from where the last one stopped.
+      - name: Build the tunnel library
+        run: |
+          for attempt in 1 2 3; do
+            if scripts/build-awg-tunnel.sh; then exit 0; fi
+            echo "attempt $attempt failed"
+            sleep 60
+          done
+          exit 1
+
+      - id: version
+        run: bash ../.github/scripts/version.sh >> "$GITHUB_OUTPUT"
+      - name: Unpack the signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::warning::Секрет ANDROID_KEYSTORE_BASE64 не задан: APK подписан случайным ключом и не установится поверх другой сборки. Для раздачи людям нужен постоянный ключ, см. README."
+            exit 0
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.jks"
+          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+      # No build cache: it would keep the enroll key among the cached files.
+      - name: Test and build
+        env:
+          VPN_SERVER_URLS: ${{ vars.VPN_SERVER_URLS }}
+          VPN_SERVER_URL: ${{ vars.VPN_SERVER_URL }}
+          VPN_SERVER_PUBKEYS: ${{ vars.VPN_SERVER_PUBKEYS }}
+          VPN_ENROLL_KEY: ${{ secrets.VPN_ENROLL_KEY }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION: ${{ steps.version.outputs.version }}
+          VERSION_CODE: ${{ steps.version.outputs.code }}
+        run: |
+          ./gradlew --no-daemon --no-build-cache test assembleRelease \
+            "-Pstrekoza.versionName=$VERSION" "-Pstrekoza.versionCode=$VERSION_CODE"
+          mv app/build/outputs/apk/release/app-release.apk "strekoza-vpn-$VERSION.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: strekoza-android
+          path: android/strekoza-vpn-*.apk
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [server, web, desktop-linux, desktop-windows, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      # A tag created on the "Releases" page has a release already: the files
+      # are added to it.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          cp THIRD-PARTY-NOTICES.md files/
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" files/* --clobber
+          else
+            gh release create "$TAG" files/* --verify-tag --title "Стрекоза VPN ${TAG#v}" --notes \
+              "Android — .apk, Windows — .exe, Linux — .AppImage или .deb. Как раздать установщики через свой сайт, написано в README."
+          fi

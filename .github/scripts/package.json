@@ -1,0 +1,11 @@
+{
+  "name": "strekoza-ci-tools",
+  "private": true,
+  "description": "What the web job of .github/workflows/build.yml needs: the syntax checker, the browser and the QR decoders of tests/web",
+  "devDependencies": {
+    "@zxing/library": "0.21.3",
+    "acorn": "8.19.2",
+    "jsqr": "1.4.0",
+    "playwright": "1.63.0"
+  }
+}
