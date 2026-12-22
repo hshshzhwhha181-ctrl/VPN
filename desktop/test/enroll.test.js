@@ -275,3 +275,11 @@ test('rejects an unusable client configuration up front', () => {
   assert.throws(() => createEnrollClient({ serverUrl: 'https://vpn.example.com', pinnedPublicKeys: ['short'] }));
   assert.throws(() => createEnrollClient({ serverUrl: 'https://vpn.example.com', pinnedPublicKeys: 'not-a-list' }));
 });
+
+test('info with "from": only a connection made from the given address counts', async () => {
+  reply(200, infoBody());
+  assert.equal((await client({ from: ['10.66.0.7', '127.0.0.1'], retries: 0 }).info()).protocol, 'amneziawg');
+  // The same server, reached by another way than the tunnel, e.g. because it is on the local network.
+  const err = await rejection(client({ from: ['10.66.0.7', 'fd66:6666:6666::7'], retries: 0 }).info());
+  assert.deepEqual([err.code, err.status], ['network', null]);
+});

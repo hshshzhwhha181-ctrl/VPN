@@ -421,10 +421,17 @@ open_firewall() {
 }
 
 start() {
+  local caddy
   mkdir -p "$SERVER_DIR/data" "$SERVER_DIR/downloads"
   chmod 700 "$SERVER_DIR/data"
   say "Собираю и запускаю сервер (первый раз это занимает пару минут)…"
+  caddy=$(compose ps -q caddy) || true
   retry compose up -d --build --remove-orphans || die "не удалось собрать или запустить сервер, причина выше."
+  # A container that was running before goes on with the Caddyfile it started
+  # with, even when an update has replaced the file.
+  if [ -n "$caddy" ] && [ "$caddy" = "$(compose ps -q caddy)" ]; then
+    compose restart caddy || true
+  fi
   if ! wait_healthy; then
     compose logs --tail 40 vpn >&2 || true
     die "сервер не запустился, последние строки журнала выше."

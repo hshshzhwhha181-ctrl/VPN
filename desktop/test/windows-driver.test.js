@@ -154,14 +154,16 @@ test('down: stops the service; "not running" and "no such service" are not error
 
 test('status: service not running', async () => {
   const { driver, calls } = setup(() => scQuery(1));
-  assert.deepEqual(await driver.status({ fresh: true }), { running: false, handshakeKnown: false, lastHandshake: null, rx: 0, tx: 0 });
+  assert.deepEqual(await driver.status({ fresh: true }), {
+    running: false, handshakeKnown: false, lastHandshake: null, rx: 0, tx: 0, peerRx: null, peerTx: null,
+  });
   assert.equal(calls.length, 1, 'awg.exe is not consulted for a stopped tunnel');
 });
 
 test('status: uses awg.exe when it answers', async () => {
   const { driver, calls } = setup((program) => (program === 'awg.exe' ? { stdout: DUMP } : scQuery(4)));
   assert.deepEqual(await driver.status({ fresh: true }), {
-    running: true, handshakeKnown: true, lastHandshake: 1767225600000, rx: 123456, tx: 7890,
+    running: true, handshakeKnown: true, lastHandshake: 1767225600000, rx: 123456, tx: 7890, peerRx: 123456, peerTx: 7890,
   });
   assert.deepEqual([calls[1].file, calls[1].args], ['C:\\Program Files\\AmneziaWG\\awg.exe', ['show', 'strekoza', 'dump']]);
 });
@@ -172,7 +174,7 @@ test('status: falls back to adapter counters when awg.exe is refused, and stops 
     if (program === 'netsh.exe') return { stdout: '  1280                1        5000          700  strekoza\r\n' };
     return scQuery(4);
   });
-  const expected = { running: true, handshakeKnown: false, lastHandshake: null, rx: 5000, tx: 700 };
+  const expected = { running: true, handshakeKnown: false, lastHandshake: null, rx: 5000, tx: 700, peerRx: null, peerTx: null };
   assert.deepEqual(await driver.status({ fresh: true }), expected);
   assert.deepEqual(await driver.status({ fresh: true }), expected);
   assert.equal(calls.filter((call) => call.file.endsWith('awg.exe')).length, 1);

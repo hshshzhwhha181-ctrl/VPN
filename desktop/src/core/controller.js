@@ -13,6 +13,14 @@
 // client stays where it is: it re-probes only at launch, when it has to switch,
 // or when asked to (refreshServers).
 //
+// While connected, the traffic counters are read every 2 s and liveness.js
+// tells from them whether the path still works; a dead one is noticed about half
+// a minute after the last answer to the user's traffic. What follows depends on
+// who else answers (#plan): the server's own API does -> restart the tunnel
+// there, then enroll again, then move on; only other servers do -> move on at
+// once; nobody does -> it is this machine's network that is gone, so no server
+// is blamed and the client keeps coming back to the one it was on.
+//
 // Rule for every switch: the old tunnel goes down before anything else happens.
 // Probes and enrollments are plain HTTPS requests, and with a full tunnel up
 // they would be routed into it - into a dead one, when the reason for switching
@@ -28,21 +36,42 @@ const { normalizeServerUrl, normalizeEnrollment, isKey } = require('./validate')
 const { DriverError } = require('./drivers/errors');
 const { probeServers, rankByLatency, PROBE_TIMEOUT_MS } = require('./probe');
 const { knownServers, learnServers, createCooldowns } = require('./servers');
+const { createPathWatch, SILENCE_MS } = require('./liveness');
+const network = require('./network');
 
 const POLL_MS = 2000;
 // How long a freshly started tunnel gets to prove that the peer answers. The
 // server's HTTPS port answering says little about its UDP port (one may be
 // filtered while the other is not), so this wait is the real test of a server.
 const CONFIRM_TIMEOUT_MS = 12000;
+// The same for the server that was just in use: it is known to work with this
+// very config, and every second here delays moving on. Long enough for the
+// engine's second attempt, 5 s after the first.
+const RECOVER_CONFIRM_MS = 6000;
 const CONFIRM_STEP_MS = 1000;
-// A healthy session re-keys about every 120 s; silence beyond this means the link is dead.
+// Safety net behind liveness.js. A healthy session re-keys about every 120 s;
+// silence beyond this means the link is dead.
 const STALE_MS = 180000;
-// Grace given to the engine to recover by itself after a network change or wake-up.
-const KICK_GRACE_MS = 20000;
-// When handshakes cannot be observed, liveness is inferred from received bytes;
-// an idle link is poked so that silence is not mistaken for death.
-const POKE_AFTER_MS = 60000;
-const POKE_EVERY_MS = 30000;
+// What a network change or a wake-up leaves of that time at least: enough for a
+// trial (liveness.js) to come to its own verdict first.
+const KICK_GRACE_MS = 45000;
+// A timer that fires this late was not late, the machine was asleep.
+const SLEEP_GAP_MS = 5000;
+// Longer than a reading of the counters can take with every timeout inside it.
+const READING_MAX_MS = 35000;
+// After a restart brought the tunnel back on the same server at once, the next
+// such restart there has to wait: 1 min, then 2 min; beyond that the safety net
+// above acts anyway. Half an hour without one wipes the record.
+const REVIVAL_BASE_MS = 60000;
+const REVIVAL_FORGET_MS = 30 * 60000;
+// The same with several servers. A connection that falls silent within this time
+// of its handshake was of no use; after two rounds of nothing but such ones the
+// client stops hurrying from one server to the next.
+const FLEETING_MS = 15000;
+const FLEETING_ROUNDS = 2;
+// With no server reachable at all, this many cycles try only the server that
+// was in use; after them also others whose tunnel config is at hand.
+const HOLD_CYCLES = 5;
 // Pause before the whole cycle is repeated after every server failed.
 const BACKOFF_BASE_MS = 5000;
 const BACKOFF_MAX_MS = 60000;
@@ -84,6 +113,8 @@ class Controller {
   #promptOnLaunch;
   #random;
   #log;
+  #hasNetwork;
+  #pokeTunnel;
 
   #listeners = new Set();
   #data = null;
@@ -104,15 +135,31 @@ class Controller {
   #pollTimer = null;
   /** Serialises driver calls so that flows never overlap inside the OS. */
   #queue = Promise.resolve();
+  /** Judges the running tunnel by its counters. */
+  #watch = createPathWatch();
+  /** The last sign of life: a handshake or received bytes. */
   #liveAt = 0;
-  #lastRx = 0;
-  #lastPokeAt = 0;
+  /** When the next poll is supposed to run. */
+  #pollDueAt = 0;
+  /** Since when this machine has had no network, or null. */
+  #offlineSince = null;
+  /** The tunnel is up, nothing comes through it, and all there is to do is wait. */
+  #holding = false;
 
   /** The server in use, or the one being tried right now. */
   #activeUrl = null;
   /** url -> { ok, at, latencyMs, name, location }: what the last probe of each server found, and when. */
   #probes = new Map();
   #cooldowns = createCooldowns();
+  /** The server that was in use when the connection broke, until it is given up or connected again. */
+  #keep = null;
+  /** How many more pokes than the first one the current trial has needed. */
+  #insisted = 0;
+  /** Servers whose tunnel came back by a mere restart: active = do not do that again yet. */
+  #revivals = createCooldowns({ baseMs: REVIVAL_BASE_MS, maxMs: STALE_MS });
+  /** When the tunnel in use got its first handshake, and how many before it in a row were of no use. */
+  #linkedAt = 0;
+  #fleeting = 0;
 
   /**
    * @param {object} deps
@@ -124,10 +171,13 @@ class Controller {
    * @param {string} deps.appVersion
    * @param {string} [deps.deviceName]
    * @param {boolean} [deps.promptOnLaunch]   may auto-connect at launch show the one-time OS prompt
+   * @param {() => boolean} [deps.hasNetwork] does this machine have any network besides the tunnel
+   * @param {Function} [deps.pokeTunnel]      sends one small packet through the tunnel (network.js)
    */
   constructor({
     store, driver, createEnrollClient, buildConfig = {}, platform, appVersion,
     deviceName = '', promptOnLaunch = true, random = Math.random, log = () => {},
+    hasNetwork = network.hasNetwork, pokeTunnel = network.pokeTunnel,
   }) {
     this.#store = store;
     this.#driver = driver;
@@ -139,6 +189,8 @@ class Controller {
     this.#promptOnLaunch = promptOnLaunch;
     this.#random = random;
     this.#log = log;
+    this.#hasNetwork = () => hasNetwork();
+    this.#pokeTunnel = pokeTunnel;
     this.#data = store.get();
   }
 
@@ -156,8 +208,9 @@ class Controller {
 
     let running = false;
     try {
-      running = (await this.#exclusive(() => this.#driver.status({ fresh: true }))).running;
+      running = (await this.#drive(this.#epoch, () => this.#driver.status({ fresh: true }))).running;
     } catch (err) {
+      if (err === CANCELLED) return; // the user was quicker
       this.#log('status check failed', err);
     }
     // A tunnel that is already up (started at boot, or left up by a previous
@@ -220,7 +273,9 @@ class Controller {
     if (!this.#fleet()) return;
     if (this.#wantUp && (this.#status === 'connecting' || this.#status === 'connected')) return;
     this.#wantUp = true;
+    this.#fleeting = 0;
     this.#failedCycles = 0;
+    this.#keep = null;
     this.#epoch += 1;
     await this.#establish({ allowPrompt: true });
   }
@@ -230,6 +285,8 @@ class Controller {
     if (!this.#fleet()) return;
     this.#wantUp = false;
     this.#failedCycles = 0;
+    this.#keep = null;
+    this.#holding = false;
     this.#epoch += 1;
     const epoch = this.#epoch;
     this.#clearTimers();
@@ -272,6 +329,8 @@ class Controller {
     const key = cleanKey(enrollKey);
     this.#wantUp = true;
     this.#failedCycles = 0;
+    this.#keep = null;
+    this.#holding = false;
     this.#epoch += 1;
     const epoch = this.#epoch;
     this.#clearTimers();
@@ -279,6 +338,8 @@ class Controller {
     this.#activeUrl = null;
     this.#probes.clear();
     this.#cooldowns.clear();
+    this.#revivals.clear();
+    this.#fleeting = 0;
     this.#save({
       server,
       serverMode: 'auto',
@@ -337,9 +398,8 @@ class Controller {
       this.#clearTimers();
       this.#failedCycles = 0;
       void this.#establish({ allowPrompt: false });
-    } else if (this.#status === 'connected') {
-      this.#liveAt = Math.max(this.#liveAt, Date.now() - STALE_MS + KICK_GRACE_MS);
-      this.#poke(true);
+    } else if ((this.#status === 'connected' || this.#holding) && this.#watch.kick()) {
+      this.#extendLife();
     }
   }
 
@@ -350,71 +410,130 @@ class Controller {
    *
    * @param {object} options
    * @param {boolean} options.allowPrompt
-   * @param {string|null} [options.first]   a server to try before anything is probed: the one
-   *                                        already in use (adopted at launch, or the watchdog's
-   *                                        "same server first" remedies)
-   * @param {boolean} [options.restart]     restart the tunnel on `first` instead of adopting it
+   * @param {string|null} [options.first]    a server to try with its cached enrollment before anything
+   *                                         is probed: the one whose tunnel runs already (adopted at
+   *                                         launch) or ran until a moment ago
+   * @param {boolean} [options.restart]      restart the tunnel on `first` instead of adopting it
+   * @param {string|null} [options.suspect]  the server in use whose path was found dead
    */
-  async #establish({ allowPrompt, first = null, restart = false }) {
+  async #establish({ allowPrompt, first = null, restart = false, suspect = null }) {
     const epoch = this.#epoch;
     this.#clearTimers();
+    this.#holding = false;
+    if (first ?? suspect) this.#keep = first ?? suspect;
     this.#set({ status: 'connecting', error: null });
-    /** @type {Map<string, object>} url -> error description, for servers that failed in this cycle */
-    const failures = new Map();
+    const cycle = {
+      suspect,
+      /** The cached config of this server has been tried in this cycle already. */
+      tried: null,
+      /** Did any server answer anything, i.e. does this machine's network work. */
+      online: false,
+      /** @type {Map<string, object>} url -> error description, for servers that failed in this cycle */
+      failures: new Map(),
+    };
     try {
-      if (first !== null) {
-        if (await this.#attempt(epoch, first, { allowPrompt, restart }, failures)) return;
+      if (first !== null && this.#enrollment(first) !== null) {
+        if (restart) await this.#drive(epoch, () => this.#driver.down({ interactive: allowPrompt }));
+        cycle.tried = first;
+        const step = { url: first, confirmMs: CONFIRM_TIMEOUT_MS, cached: true, renew: false };
+        if (await this.#attempt(epoch, step, allowPrompt, cycle)) return;
       } else {
         await this.#drive(epoch, () => this.#driver.down({ interactive: allowPrompt }));
       }
-      for (const url of await this.#candidates(epoch, failures)) {
-        if (url === first) continue;
-        if (await this.#attempt(epoch, url, { allowPrompt, restart: false }, failures)) return;
+      for (const step of await this.#plan(epoch, cycle)) {
+        if (await this.#attempt(epoch, step, allowPrompt, cycle)) return;
       }
     } catch (err) {
       if (err !== CANCELLED) await this.#halt(epoch, err);
       return;
     }
-    this.#exhausted(failures);
+    this.#exhausted(cycle);
   }
 
   /**
-   * The servers worth trying, best first.
+   * What to try in this cycle, best first. A step is one server together with
+   * the ways to use it: the cached enrollment (`cached`), a new one (`renew`).
    *
-   *   manual   the pinned server, unprobed
+   *   manual   the pinned server
    *   auto     the reachable servers by latency, without those in cooldown -
    *            unless that leaves none, in which case cooldowns are ignored
    *            (the client is never idle with something untried). After them,
    *            as a last resort, servers that did not answer the probe but for
    *            which an enrollment is cached: their tunnel may still work when
    *            only the HTTPS side is blocked. Those respect their cooldown.
+   *
+   * The server the connection broke on (#keep) comes before all others while
+   * its API answers - there is an excellent chance that a restart or a new
+   * enrollment is all it needs. When it is silent and others are not, it is
+   * passed over. When nobody answers, this machine's network is the likely
+   * cause, and it stays the one to try.
    */
-  async #candidates(epoch, failures) {
+  async #plan(epoch, cycle) {
     const known = this.#known();
-    if (this.#mode(known) === 'manual') return [this.#data.selectedServer];
+    const manual = this.#mode(known) === 'manual';
+    const { selectedServer } = this.#data;
+    const keep = known.includes(this.#keep) && (!manual || this.#keep === selectedServer) ? this.#keep : null;
+    if (manual && keep === null) return [{ url: selectedServer, confirmMs: CONFIRM_TIMEOUT_MS, cached: true, renew: true }];
 
     const cooling = new Set(known.filter((url) => this.#cooldowns.active(url)));
-    const results = await this.#probeAll(epoch);
+    const results = await this.#probeAll(epoch, manual ? [selectedServer] : null);
     const reachable = rankByLatency(results).map((result) => result.url);
+    if (reachable.length > 0) cycle.online = true;
     const lastResort = [];
     for (const result of results) {
       if (result.ok) continue;
       const error = describeError(result.error);
       this.#log(`server ${result.url} did not answer the probe (${error.code})`);
-      // A server that already failed in this cycle has its cooldown; one failure, one count.
-      if (!failures.has(result.url)) this.#cooldowns.fail(result.url);
-      failures.set(result.url, error);
+      this.#fail(cycle, result.url, error);
       if (!cooling.has(result.url) && this.#enrollment(result.url) !== null) lastResort.push(result.url);
     }
-    const rested = reachable.filter((url) => !cooling.has(url));
-    return [...(rested.length > 0 ? rested : reachable), ...lastResort];
+    const rested = reachable.filter((url) => url !== keep && !cooling.has(url));
+    const others = rested.length > 0 ? rested : reachable.filter((url) => url !== keep);
+    const steps = others.map((url) => ({ url, confirmMs: CONFIRM_TIMEOUT_MS, cached: true, renew: true }));
+    const spare = lastResort.map((url) => ({ url, confirmMs: CONFIRM_TIMEOUT_MS, cached: true, renew: false }));
+    if (keep === null) return [...steps, ...spare];
+
+    const answers = reachable.includes(keep);
+    // A server that was still sending to this device has not forgotten it, so
+    // with somewhere else to go no time is lost on enrolling again.
+    const remembered = steps.length > 0 && cycle.suspect === keep && this.#watch.sending();
+    const again = { url: keep, confirmMs: RECOVER_CONFIRM_MS, cached: cycle.tried !== keep, renew: answers && !remembered };
+    const elsewhere = spare.filter((step) => step.url !== keep);
+    if (steps.length > 0) {
+      if (!answers) return [...steps, ...spare.filter((step) => step.url !== cycle.tried)];
+      if (cycle.suspect !== keep || !this.#revivals.active(keep)) return [again, ...steps, ...elsewhere];
+      this.#log(`server ${keep} fell silent again right after a restart, moving on`);
+      this.#fail(cycle, keep, describeError(new LinkError()));
+      return [...steps, ...elsewhere];
+    }
+    const stay = again.cached || again.renew ? [again] : [];
+    return cycle.online || this.#failedCycles >= HOLD_CYCLES ? [...stay, ...elsewhere] : stay;
+  }
+
+  /**
+   * Note that a server failed (its first failure in a cycle counts). It is put
+   * aside for a while only when this cycle has shown that the network works:
+   * without one every server looks dead, and none of them is to blame.
+   */
+  #fail(cycle, url, error) {
+    if (cycle.failures.has(url)) return;
+    cycle.failures.set(url, error);
+    if (!cycle.online) {
+      this.#probes.set(url, { name: null, location: null, ...this.#probes.get(url), ok: false, at: Date.now(), latencyMs: null });
+      return;
+    }
+    // A server that named its own pause (429 Retry-After) gets exactly that.
+    this.#cooldowns.fail(url, error.code === 'rate_limited' ? error.retryAfterMs : null);
+    if (url === this.#keep) this.#keep = null;
   }
 
   /** Try one server; resolves true when connected. A server-specific failure is recorded, not thrown. */
-  async #attempt(epoch, url, options, failures) {
+  async #attempt(epoch, step, allowPrompt, cycle) {
+    const { url } = step;
+    let st;
     try {
       this.#log(`trying server ${url}`);
-      await this.#tryServer(epoch, url, options);
+      st = await this.#tryServer(epoch, step, allowPrompt, cycle);
     } catch (err) {
       // Not about this server: the flow was superseded, or the OS part needs
       // the user (a prompt, a missing component). Other servers would not help.
@@ -422,9 +541,8 @@ class Controller {
       const error = describeError(err);
       if (error.code === UNKNOWN.code) this.#log('unexpected failure', err);
       this.#log(`server ${url} failed (${error.code})`);
-      // A server that named its own pause (429 Retry-After) gets exactly that.
-      if (!failures.has(url)) this.#cooldowns.fail(url, error.code === 'rate_limited' ? error.retryAfterMs : null);
-      if (!failures.has(url)) failures.set(url, error);
+      // The server used first gets its probe before it is judged.
+      if (cycle.tried !== url || step.renew) this.#fail(cycle, url, error);
       // Never leave a dead full tunnel up: it would cut the user off the
       // internet, and the next server's requests would be routed into it.
       await this.#drive(epoch, () => this.#driver.down({ interactive: false }));
@@ -435,11 +553,17 @@ class Controller {
     }
     this.#log(`connected through ${url}`);
     this.#failedCycles = 0;
+    this.#keep = null;
     this.#cooldowns.succeed(url);
     this.#connectedSince = Date.now();
     this.#liveAt = Date.now();
-    this.#lastRx = this.#rx;
+    this.#linkedAt = this.#liveAt;
+    this.#offlineSince = null;
+    const { server, awg } = this.#enrollment(url);
+    this.#watch.start(st, { keepaliveSeconds: server.persistentKeepalive, padding: awg.s4 });
     this.#set({ status: 'connected', error: null });
+    // Whether the DNS server answers now decides what its silence means later.
+    void this.#poke();
     this.#schedulePoll(epoch);
     return true;
   }
@@ -448,42 +572,61 @@ class Controller {
    * Bring the tunnel up on one server and wait for its first handshake.
    * Uses the cached enrollment when there is one; if the server then stays
    * silent it may have dropped this peer, so the device enrolls once more and
-   * tries again. Throws when the server cannot be used.
+   * tries again. Resolves the tunnel's status; throws when the server cannot
+   * be used.
    */
-  async #tryServer(epoch, url, { allowPrompt, restart }) {
+  async #tryServer(epoch, { url, confirmMs, cached, renew }, allowPrompt, cycle) {
     const options = { interactive: allowPrompt };
     const privateKey = this.#identity();
     this.#activeUrl = url;
     this.#emit();
 
-    const fresh = this.#enrollment(url) === null;
-    if (fresh) {
-      if (restart) await this.#drive(epoch, () => this.#driver.down(options));
-      await this.#enroll(epoch, url, privateKey);
+    const start = async () => {
+      await this.#install(epoch, url, privateKey, allowPrompt);
+      await this.#drive(epoch, () => this.#driver.up(options));
+      return this.#confirm(epoch, confirmMs);
+    };
+    const enrolled = this.#enrollment(url) !== null;
+    if (enrolled && cached) {
+      const st = await start();
+      if (st !== null) {
+        if (cycle.suspect === url) this.#noteRevival(url);
+        return st;
+      }
+      if (!renew) throw new LinkError();
+      // The tunnel goes down first so that the request is not routed into it.
+      await this.#drive(epoch, () => this.#driver.down(options));
     }
-    await this.#install(epoch, url, privateKey, allowPrompt);
-    if (restart) await this.#drive(epoch, () => this.#driver.down(options));
-    await this.#drive(epoch, () => this.#driver.up(options));
-    if (await this.#confirm(epoch)) return;
-    if (fresh) throw new LinkError();
-
-    // The tunnel goes down first so that the request is not routed into it.
-    await this.#drive(epoch, () => this.#driver.down(options));
     try {
       await this.#enroll(epoch, url, privateKey);
     } catch (err) {
+      if (err !== CANCELLED && Number.isInteger(err?.status)) cycle.online = true;
       // 401: the enroll key no longer opens this server. The peer it issued
-      // earlier may well still be valid, so the cached config stays in use.
-      if (err === CANCELLED || err?.status !== 401) throw err;
+      // earlier may well still be valid, so the cached config is kept for the
+      // next attempt; the trouble is the connection, not the key.
+      if (!enrolled || err?.status !== 401) throw err;
       this.#log(`server ${url} refused a new enrollment (${err.code}); keeping the cached one`);
+      throw new LinkError();
     }
-    await this.#install(epoch, url, privateKey, allowPrompt);
-    await this.#drive(epoch, () => this.#driver.up(options));
-    if (!(await this.#confirm(epoch))) throw new LinkError();
+    cycle.online = true;
+    const st = await start();
+    if (st === null) throw new LinkError();
+    return st;
+  }
+
+  /**
+   * A tunnel judged dead came back by a mere restart, so the server was alive.
+   * That may help once (a path that was cut for one flow only), but restarting
+   * over and over is no cure: the next time has to wait, see #poll and #plan.
+   */
+  #noteRevival(url) {
+    const previous = this.#revivals.failedAt(url);
+    if (previous !== null && Date.now() - previous > REVIVAL_FORGET_MS) this.#revivals.succeed(url);
+    this.#revivals.fail(url);
   }
 
   /** Every server failed: report it and, where that can help, repeat the cycle later. */
-  #exhausted(failures) {
+  #exhausted({ failures, online }) {
     this.#activeUrl = null;
     this.#resetSession();
     const errors = [...failures.values()];
@@ -492,7 +635,10 @@ class Controller {
     // invite key) is reported as what it is; anything else as "all down".
     const same = errors.every((error) => error.code === only.code);
     const error = errors.length <= 1 || (same && !only.retryable) ? only : ALL_DOWN;
-    const retrying = this.#wantUp && error.retryable;
+    // Not a single valid certificate where one was accepted moments ago is what
+    // a Wi-Fi login page looks like: that passes, so the client keeps trying.
+    const loginPage = error.code === 'tls' && !online && this.#keep !== null;
+    const retrying = this.#wantUp && (error.retryable || loginPage);
     this.#set({ status: 'error', error: { code: error.code, message: error.message, retrying } });
     if (!retrying) return;
     // When every server asked for a pause, the shortest of them is honoured.
@@ -543,6 +689,8 @@ class Controller {
       return;
     }
     this.#failedCycles = 0;
+    this.#keep = null;
+    this.#holding = false;
     this.#epoch += 1;
     const epoch = this.#epoch;
     this.#clearTimers();
@@ -669,66 +817,180 @@ class Controller {
     });
   }
 
-  /** Wait until the peer demonstrably answers. Resolves false on timeout. */
-  async #confirm(epoch) {
-    const deadline = Date.now() + CONFIRM_TIMEOUT_MS;
+  /** Wait until the peer demonstrably answers. Resolves the tunnel's status then, null on timeout. */
+  async #confirm(epoch, timeoutMs) {
+    let deadline = Date.now() + timeoutMs;
     for (let round = 0; ; round += 1) {
       const st = await this.#drive(epoch, () => this.#driver.status({ fresh: true }));
       this.#absorb(st);
       const linked = st.handshakeKnown
         ? st.lastHandshake !== null && Date.now() - st.lastHandshake < STALE_MS
         : st.rx > 0;
-      if (st.running && linked) return true;
-      if (Date.now() >= deadline) return false;
-      // The engine handshakes only when there is something to send.
-      if (round === 0) this.#poke(true);
+      if (st.running && linked) return st;
+      if (Date.now() >= deadline) return null;
+      // The engine handshakes only when there is something to send, and one
+      // datagram sent before the routes are in place is lost for good.
+      if (round % 3 === 0) void this.#poke();
+      if (round === 0 && !st.handshakeKnown) this.#askThroughTunnel();
+      const wakeAt = Date.now() + CONFIRM_STEP_MS;
       await this.#sleep(epoch, CONFIRM_STEP_MS);
+      const asleep = Date.now() - wakeAt;
+      if (asleep > SLEEP_GAP_MS) deadline += asleep;
     }
   }
 
+  /** Look at the running tunnel once and act on what is seen; schedules the next look. */
   async #poll(epoch) {
+    const startedAt = Date.now();
+    if (Math.abs(startedAt - this.#pollDueAt) > SLEEP_GAP_MS) this.#wokeUp();
+    const online = this.#checkNetwork();
     let st;
+    let verdict;
     try {
-      st = await this.#drive(epoch, () => this.#driver.status({ fresh: false }));
+      const due = this.#watch.due();
+      st = await this.#drive(epoch, () => this.#driver.status({ fresh: due }));
+      if (Math.abs(Date.now() - startedAt) > READING_MAX_MS) this.#wokeUp();
+      if (st.running) {
+        this.#absorb(st);
+        verdict = this.#watch.observe(st, due);
+        if (verdict === 'suspect') verdict = online ? await this.#beginTrial(epoch) : 'quiet';
+        if (verdict === 'hearsay') this.#insist();
+      }
     } catch (err) {
       if (err === CANCELLED) return;
       this.#log('status poll failed', err);
       this.#schedulePoll(epoch);
       return;
     }
+
+    if (!st.running) {
+      // Something else took the tunnel down; that says nothing about the server.
+      this.#log('tunnel is down, reconnecting');
+      this.#epoch += 1;
+      await this.#establish({ allowPrompt: false, first: this.#activeUrl, restart: true });
+      return;
+    }
+
     const now = Date.now();
-    if (st.running) {
-      if (st.handshakeKnown && st.lastHandshake !== null) this.#liveAt = Math.max(this.#liveAt, st.lastHandshake);
-      else if (!st.handshakeKnown && st.rx > this.#lastRx) this.#liveAt = now;
-      this.#lastRx = st.rx;
-      this.#absorb(st);
-      const quiet = now - this.#liveAt;
-      if (quiet <= STALE_MS) {
-        if (!st.handshakeKnown && quiet > POKE_AFTER_MS) this.#poke(false);
+    if (st.handshakeKnown && st.lastHandshake !== null) this.#liveAt = Math.max(this.#liveAt, st.lastHandshake);
+    if (verdict === 'alive') {
+      this.#liveAt = now;
+      if (this.#holding) {
+        this.#log('the connection is back');
+        this.#holding = false;
+        this.#connectedSince = now;
+        this.#set({ status: 'connected' });
+      }
+    }
+    const gone = !online && now - this.#offlineSince >= SILENCE_MS && this.#watch.silence() >= SILENCE_MS;
+    const stale = now - this.#liveAt > STALE_MS;
+    if (gone || verdict === 'offline') {
+      this.#hold('this machine has no network, waiting for it');
+      // An engine that cannot send although there is a network gets its restart in the end.
+      if (gone || !stale) {
         this.#schedulePoll(epoch);
         return;
       }
     }
-    // The tunnel went away or the peer fell silent. Remedies, in order: restart
-    // the tunnel on the same server, enroll there again, then move on to the
-    // next server (auto mode) or keep retrying this one (manual mode).
-    this.#log(st.running ? 'link is stale, reconnecting' : 'tunnel is down, reconnecting');
+    const fleeting = this.#liveAt - this.#linkedAt < FLEETING_MS;
+    if (!fleeting) this.#fleeting = 0;
+    if (verdict === 'dead' && !stale && (this.#goingRound() || (this.#revivals.active(this.#activeUrl) && !this.#hasAlternative()))) {
+      this.#hold('silent again soon after a restart, giving it some time');
+      verdict = 'quiet';
+    }
+    if ((verdict !== 'dead' && !stale) || !online) {
+      this.#schedulePoll(epoch);
+      return;
+    }
+    this.#log(verdict === 'dead' ? 'nothing comes back through the tunnel, reconnecting' : 'link is stale, reconnecting');
+    if (fleeting) this.#fleeting += 1;
     this.#epoch += 1;
-    await this.#establish({ allowPrompt: false, first: this.#activeUrl, restart: true });
+    await this.#establish({ allowPrompt: false, suspect: this.#activeUrl });
   }
 
-  /** Probe all known servers, remember what they said and learn the servers they advertise. */
-  async #probeAll(epoch) {
+  /** Nothing has come back for a while: send one packet and give the server time to answer. */
+  async #beginTrial(epoch) {
+    const base = await this.#drive(epoch, () => this.#driver.status({ fresh: true }));
+    if (!base.running) return 'quiet'; // the next poll deals with it
+    const trial = this.#watch.open(base);
+    if (trial === null) return 'alive';
+    this.#insisted = 0;
+    void this.#poke().then((sent) => { trial.sent = sent; });
+    // Without the engine's counters only answers from inside the tunnel are
+    // seen, so the server itself is asked for one as well.
+    if (base.peerRx === null || this.#enrollment(this.#activeUrl).peer.dns.length === 0) this.#askThroughTunnel();
+    return 'quiet';
+  }
+
+  /** Data comes in, but the poke was not answered as it used to be: ask every possible witness. */
+  #insist() {
+    this.#insisted += 1;
+    void this.#poke(this.#insisted);
+    if (this.#insisted % 3 === 1) this.#askThroughTunnel();
+  }
+
+  /** Wait with the tunnel up, on the same server; the polls go on and notice when it works again. */
+  #hold(reason) {
+    if (this.#holding) return;
+    this.#log(reason);
+    this.#holding = true;
+    this.#connectedSince = null;
+    this.#set({ status: 'connecting' });
+  }
+
+  /** Is there a network? Notes since when there is none, and reacts to its return. */
+  #checkNetwork() {
+    if (!this.#hasNetwork()) {
+      this.#offlineSince ??= Date.now();
+      return false;
+    }
+    if (this.#offlineSince !== null) {
+      this.#offlineSince = null;
+      if (this.#watch.kick()) this.#extendLife();
+    }
+    return true;
+  }
+
+  /** The time the machine was suspended was not silence: judge the connection from here. */
+  #wokeUp() {
+    this.#log('the machine was asleep, checking the connection');
+    this.#watch.slept();
+    this.#extendLife();
+  }
+
+  /** A server that is known to answer and is not being left alone, other than the one in use. */
+  #hasAlternative() {
+    const known = this.#known();
+    return this.#mode(known) === 'auto'
+      && known.some((url) => url !== this.#activeUrl && this.#probes.get(url)?.ok === true && !this.#cooldowns.active(url));
+  }
+
+  /** Has nothing but useless connections been made lately, the last one moments ago? The pauses are those of #revivals. */
+  #goingRound() {
+    const excess = this.#fleeting - FLEETING_ROUNDS * this.#known().length;
+    return excess >= 0 && Date.now() - this.#linkedAt < Math.min(STALE_MS, REVIVAL_BASE_MS * 2 ** excess);
+  }
+
+  /** After a wake-up or a network change the safety net leaves time for a proper check. */
+  #extendLife() {
+    const now = Date.now();
+    this.#liveAt = Math.min(now, Math.max(this.#liveAt, now - STALE_MS + KICK_GRACE_MS));
+  }
+
+  /** Probe servers, remember what they said and - in a round of all of them - learn those they advertise. */
+  async #probeAll(epoch, only = null) {
     const fetchInfo = (url) => this.#client(url, { retries: 0, timeoutMs: PROBE_TIMEOUT_MS }).info();
-    const before = this.#known();
+    const before = only ?? this.#known();
     let results = await probeServers({ urls: before, fetchInfo });
     if (epoch !== null) this.#check(epoch);
-    this.#learn(results);
-    // Servers heard of for the first time are measured in the same round.
-    const added = this.#known().filter((url) => !before.includes(url));
-    if (added.length > 0) {
-      results = results.concat(await probeServers({ urls: added, fetchInfo }));
-      if (epoch !== null) this.#check(epoch);
+    if (only === null) {
+      this.#learn(results);
+      // Servers heard of for the first time are measured in the same round.
+      const added = this.#known().filter((url) => !before.includes(url));
+      if (added.length > 0) {
+        results = results.concat(await probeServers({ urls: added, fetchInfo }));
+        if (epoch !== null) this.#check(epoch);
+      }
     }
     const known = this.#known();
     results = results.filter((result) => known.includes(result.url));
@@ -759,12 +1021,35 @@ class Controller {
     this.#prune();
   }
 
-  /** Send a little traffic towards the server; the answer itself does not matter. */
-  #poke(force) {
-    const now = Date.now();
-    if (this.#activeUrl === null || (!force && now - this.#lastPokeAt < POKE_EVERY_MS)) return;
-    this.#lastPokeAt = now;
-    this.#client(this.#activeUrl, { retries: 0, timeoutMs: 5000 }).info().catch(() => {});
+  /**
+   * Send one small packet through the tunnel. Resolves whether it went in; an
+   * answer is reported to the watch.
+   * @param {number} [turn]  which of the DNS servers to begin with
+   */
+  #poke(turn = 0) {
+    const { peer } = this.#enrollment(this.#activeUrl);
+    const first = turn % Math.max(1, peer.dns.length);
+    const targets = [...peer.dns.slice(first), ...peer.dns.slice(0, first)];
+    return this.#pokeTunnel({ targets, tunnelAddresses: this.#tunnelAddresses(), onAnswer: this.#witness() }).catch(() => false);
+  }
+
+  /** Ask the server's API through the tunnel, where any HTTP answer is proof. */
+  #askThroughTunnel() {
+    const onAnswer = this.#witness();
+    this.#client(this.#activeUrl, { retries: 0, timeoutMs: 5000, from: this.#tunnelAddresses() }).info()
+      .then(onAnswer, (err) => { if (Number.isInteger(err?.status)) onAnswer(); });
+  }
+
+  /** This device's addresses inside the tunnel that is up now. */
+  #tunnelAddresses() {
+    const { peer } = this.#enrollment(this.#activeUrl);
+    return [peer.address, peer.address6].filter(Boolean).map((cidr) => cidr.split('/')[0]);
+  }
+
+  /** What to call when somebody answers through the tunnel that is up now. */
+  #witness() {
+    const epoch = this.#epoch;
+    return () => { if (epoch === this.#epoch) this.#watch.answered(); };
   }
 
   // ---- helpers ----------------------------------------------------------
@@ -848,11 +1133,19 @@ class Controller {
     if (epoch !== this.#epoch) throw CANCELLED;
   }
 
-  /** Queue a driver call; it is dropped if the flow was superseded in the meantime. */
+  /**
+   * Queue a driver call; it is dropped if the flow was superseded in the
+   * meantime. If that happens while the call runs, its outcome is not for the
+   * flow to act on any more: the user may have disconnected.
+   */
   #drive(epoch, fn) {
-    return this.#exclusive(() => {
+    return this.#exclusive(async () => {
       this.#check(epoch);
-      return fn();
+      try {
+        return await fn();
+      } finally {
+        this.#check(epoch);
+      }
     });
   }
 
@@ -867,10 +1160,13 @@ class Controller {
   }
 
   #schedulePoll(epoch) {
+    // A trial that ends sooner is looked at on time.
+    const delay = Math.min(POLL_MS, this.#watch.dueIn() ?? POLL_MS);
+    this.#pollDueAt = Date.now() + delay;
     this.#pollTimer = setTimeout(() => {
       this.#pollTimer = null;
       void this.#poll(epoch);
-    }, POLL_MS);
+    }, delay);
   }
 
   #clearTimers() {

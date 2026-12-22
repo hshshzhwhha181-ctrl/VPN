@@ -203,6 +203,10 @@ test('netwatch: reports address changes, ignores the tunnel interface', (t) => {
   t.mock.timers.tick(1000);
   assert.equal(changes, 2);
 
+  interfaces = { ...interfaces, veth1a2b: [{ address: 'fe80::1c2d:3eff:fe4f:5a6b', internal: false }] };
+  t.mock.timers.tick(1000);
+  assert.equal(changes, 2, 'a container starting is not a network change');
+
   stop();
   interfaces = {};
   t.mock.timers.tick(5000);

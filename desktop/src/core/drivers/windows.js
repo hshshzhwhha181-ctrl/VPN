@@ -232,12 +232,12 @@ function createWindowsDriver({ resourcesDir, env = process.env, run = defaultRun
      * WireGuard for Windows, allows it for administrators and for the owner of
      * the tunnel's .conf file, and setup makes the user that owner, so this is
      * expected to work unelevated. If it is refused anyway, fall back to what
-     * any user may read: the adapter's byte counters from netsh, with no
-     * handshake information (handshakeKnown false; the controller then judges
-     * liveness by received bytes).
+     * any user may read: the adapter's byte counters from netsh. Those see
+     * user traffic only, and there is no handshake information (handshakeKnown
+     * false, peerRx and peerTx null).
      */
     async status() {
-      const down = { running: false, handshakeKnown: false, lastHandshake: null, rx: 0, tx: 0 };
+      const down = { running: false, handshakeKnown: false, lastHandshake: null, rx: 0, tx: 0, peerRx: null, peerTx: null };
       if ((await serviceState()) !== SERVICE_RUNNING) {
         // The first look at the system also clears away an old WireGuard tunnel.
         await retireLegacy();
@@ -246,12 +246,12 @@ function createWindowsDriver({ resourcesDir, env = process.env, run = defaultRun
       if (!awgRefused) {
         const dump = await run(win.join(engineDir, 'awg.exe'), ['show', TUNNEL, 'dump'], { timeoutMs: 10000 });
         const peer = dump.code === 0 ? parseWgDump(dump.stdout) : null;
-        if (peer) return { running: true, handshakeKnown: true, ...peer };
+        if (peer) return { running: true, handshakeKnown: true, ...peer, peerRx: peer.rx, peerTx: peer.tx };
         awgRefused = true;
       }
       const table = await run(netsh, ['interface', 'ipv4', 'show', 'subinterfaces'], { timeoutMs: 10000 });
       const counters = (table.code === 0 && parseSubinterfaces(table.stdout, TUNNEL)) || { rx: 0, tx: 0 };
-      return { running: true, handshakeKnown: false, lastHandshake: null, ...counters };
+      return { running: true, handshakeKnown: false, lastHandshake: null, ...counters, peerRx: null, peerTx: null };
     },
 
     async remove() {

@@ -5,6 +5,7 @@
 // seconds costs nothing.
 
 const os = require('node:os');
+const { isUsable } = require('../core/network');
 
 /**
  * @param {object} options
@@ -18,7 +19,8 @@ function watchNetwork({ onChange, ignore, intervalMs = 5000, read = os.networkIn
   const fingerprint = () => Object.entries(read())
     .filter(([name]) => name !== ignore)
     .flatMap(([name, addresses]) => (addresses ?? [])
-      .filter((entry) => !entry.internal)
+      // Link-local addresses come and go with virtual adapters (containers).
+      .filter(isUsable)
       .map((entry) => `${name}=${entry.address}`))
     .sort()
     .join(' ');

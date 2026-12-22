@@ -120,6 +120,50 @@ test('install.sh leaves no half-filled .env behind', { skip: !hasBash && 'bash i
   }
 });
 
+test('install.sh restarts a Caddy that was running before, so that it reads the new Caddyfile', { skip: !hasBash && 'bash is not installed' }, () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'strekoza-start-'));
+  // `before` and `after`: the Caddy container around `compose up`.
+  const calls = (before, after) => {
+    const started = runWith(
+      INSTALL,
+      ['start'],
+      `SERVER_DIR=$1 current=$2
+      say() { :; }; die() { exit 1; }; retry() { "$@"; }; wait_healthy() { :; }; wait_site() { :; }; docker() { :; }
+      compose() {
+        case "$1" in
+          ps) printf '%s' "$current" ;;
+          up) current=$NEXT && printf 'up\n' ;;
+          *) printf '%s\n' "$*" ;;
+        esac
+      }
+      NEXT=$3
+      start`,
+      { args: [dir, before, after] },
+    );
+    assert.equal(started.status, 0, started.stderr);
+    return started.stdout;
+  };
+  try {
+    assert.equal(calls('', 'c1'), 'up\n', 'first installation');
+    assert.equal(calls('c1', 'c1'), 'up\nrestart caddy\n', 'update');
+    assert.equal(calls('c1', 'c2'), 'up\n', 'made anew by compose itself');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('Caddy keeps addresses and keys of visitors out of its log', () => {
+  const caddyfile = fs.readFileSync(fileURLToPath(new URL('../Caddyfile', import.meta.url)), 'utf8');
+  const filter = /\tlog \{\n\t\tformat filter \{([^]*?)\n\t\t\}\n/.exec(caddyfile)?.[1] ?? '';
+  for (const field of ['remote_ip', 'client_ip', 'headers']) assert.match(filter, new RegExp(`request>${field} delete\\n`));
+  // The address is also a part of messages such as "write tcp 172.18.0.3:443->203.0.113.50:38520: broken pipe".
+  const [, pattern, replacement] = /error regexp "([^"]+)" "([^"]+)"/.exec(filter);
+  for (const address of ['203.0.113.50:38520', '[2001:db8::1]:38520']) {
+    const message = `writing: write tcp 172.18.0.3:443->${address}: write: broken pipe`;
+    assert.equal(message.replace(new RegExp(pattern), replacement), 'writing: write tcp 172.18.0.3:443->client: write: broken pipe');
+  }
+});
+
 test('bootstrap.sh shows the messages of install.sh on an ASCII console', { skip: !hasBash && 'bash is not installed' }, () => {
   const toAscii = (input) => runWith(BOOTSTRAP, ['to_ascii'], 'to_ascii', { input }).stdout;
 

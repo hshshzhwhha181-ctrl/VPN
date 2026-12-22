@@ -64,6 +64,8 @@ Running as root (containers) needs `--no-sandbox`: `xvfb-run npx electron --no-s
 ```
 src/core/            no Electron imports, unit-tested
   controller.js      state machine: choose a server, enroll, install, connect, watchdog, fail-over
+  liveness.js        judges from the traffic counters whether the running tunnel is dead
+  network.js         is there a network at all; the poke through the tunnel
   probe.js           measures the servers            servers.js known servers, cooldowns
   enroll.js          server API client; validate.js holds the strict response checks
                      (including the AmneziaWG profile rules)
@@ -98,7 +100,7 @@ THIRD-PARTY-NOTICES.md                 licences of what the packages bundle
      system it needs bash, iproute2, nftables or iptables, systemd and a `resolvconf`
      (systemd-resolved's or openresolv); no WireGuard or AmneziaWG package.
 4. The first server whose tunnel completes a handshake within 12 s wins. From then on no
-   prompts: the app starts at login (hidden, in the tray), connects and watches the handshake.
+   prompts: the app starts at login (hidden, in the tray), connects and watches the traffic.
 
 ### Servers and fail-over
 
@@ -109,15 +111,46 @@ developer build it is the one server the user entered plus what it advertises.
 - **Auto** (default): a server that fails rests for 2 min, doubling with every failure in a
   row up to 30 min; a success clears that. When every server has failed the state is `error`
   with code `all_servers_down` and the whole round repeats after 5 s, doubling to 60 s (with
-  several servers all resting, the rests are ignored). While connected, a handshake older than
-  180 s restarts the tunnel on the same server, then enrolls again once, and only then moves on
-  to the next server. A server that works is never left for a faster one; servers are measured
-  again only at start, when a switch is needed, or on `refreshServers()`.
+  several servers all resting, the rests are ignored). A server that works is never left for a
+  faster one; servers are measured again only at start, when the tunnel died, or on
+  `refreshServers()`.
 - **Manual** (`selectServer(url)`): only that server is used; failures are retried with the
   same backoff and never switch. `selectServer(null)` goes back to auto without reconnecting.
 - A `429` with `Retry-After` rests that server for exactly that long; a `401` with a cached
   enrollment keeps using the cached config; a disconnect by the user sticks.
 - During any switch the old tunnel is taken down before the new one comes up.
+
+### Noticing a dead server
+
+- **Suspicion**: nothing received for 10 s although data was sent. A tunnel nobody uses is
+  silent by nature, so there the check is only made once a minute.
+- **Check**: one small DNS query goes into the tunnel. The DNS server need not answer: a living
+  VPN server acknowledges the packet with a keepalive after 10 s at the latest, and if it lost
+  the session, it answers one of the handshakes the engine starts at 15 and 20 s. Any answer
+  within 21 s ends the check. Handshakes and keepalives appear only in the engine's own counters
+  (on Linux `strekoza-helper stats`, not the interface statistics).
+- **What is no answer**: with only the way to the server cut, its own handshake attempts and data
+  repeated by hosts on the internet still come in. The former are recognised by their size. The
+  latter do not count if the DNS server answered earlier on this tunnel and now does not; the
+  client then asks again every 2 s, and the server's API through the tunnel as well.
+- **Verdict "dead"**: the tunnel goes down and all known servers are asked for their info.
+  If the current one does not answer but another does, the client moves on at once. Otherwise
+  the tunnel is restarted (6 s for a handshake), then enrolled again (6 s; skipped when the
+  server was still sending, as it cannot have forgotten the device), then the next server is
+  tried.
+- **It is not the server's fault** when there is no network (the tunnel stays up and the client
+  waits), or when no server answers at all (retried with the backoff above, the current server
+  first). Neither puts a server to rest or changes the choice. Waking up from sleep or changing
+  the network starts the check from the beginning.
+- A server that falls silent again within a minute of a restart that helped is left for another
+  one; if there is none, the restarts are spaced out. So are they when every server falls silent
+  within 15 s of its handshake, after two rounds of that (1 min, 2 min, then 3 min apart).
+- A handshake older than 180 s still leads to a restart, as a safety net.
+
+Time until the user's packets were answered again, measured on Linux with real tunnels between
+network namespaces, with constant user traffic: server gone 36 s, peer revoked 39 s, only UDP to
+the server blocked 38 s (52 s while downloads were running). Without any traffic a dead server
+is found by the once-a-minute check alone: 62 s measured, 90 s at the most.
 
 Started hidden, the app never raises an OS prompt by itself; it waits in the `permission`
 state until the user presses the button. Turning auto-connect off also stops the tunnel from

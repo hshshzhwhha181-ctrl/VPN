@@ -32,10 +32,11 @@ const ENGINE_FILES = ['amneziawg-go', 'awg', 'awg-quick'];
 const BIN_DIRS = ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'];
 // pkexec: 126 = the user dismissed the prompt, 127 = authorisation could not be obtained.
 const PKEXEC_DENIED = new Set([126, 127]);
-// How long a handshake reading is reused. Each reading costs a pkexec round
-// trip (and a line in the system auth log), while liveness only needs a
-// resolution well below the three-minute staleness threshold.
-const HANDSHAKE_TTL_MS = 30000;
+// How long a reading of the engine's own numbers is reused. Each reading costs a
+// pkexec round trip (and a line in the system auth log); the controller asks for
+// a fresh one at the few moments when it matters.
+const ENGINE_TTL_MS = 30000;
+const ENGINE_UNKNOWN = { known: false, lastHandshake: null, rx: null, tx: null };
 
 /**
  * @param {object} options
@@ -48,7 +49,7 @@ function createLinuxDriver({ helperSource, engineSource, root = '', run = defaul
   const installedHelper = root + INSTALLED_HELPER;
   const installedEngine = root + INSTALLED_ENGINE;
   const netDir = `${root}/sys/class/net/${TUNNEL}`;
-  let handshake = { at: -Infinity, known: false, value: null };
+  let engine = { at: -Infinity, ...ENGINE_UNKNOWN };
 
   function findBinary(name) {
     return BIN_DIRS.map((dir) => path.join(root + dir, name)).find((candidate) => fs.existsSync(candidate)) ?? null;
@@ -81,13 +82,15 @@ function createLinuxDriver({ helperSource, engineSource, root = '', run = defaul
     return result.stdout;
   }
 
-  async function readHandshake() {
+  /** "<latest handshake, seconds> <bytes received> <bytes sent>" as the engine reports them. */
+  async function readEngine() {
     try {
-      const [seconds] = (await helper(['stats'], { interactive: false, failure: 'tunnel_failed', timeoutMs: 5000 })).trim().split(/\s+/);
-      if (!/^[0-9]+$/.test(seconds)) return { known: false, value: null };
-      return { known: true, value: seconds === '0' ? null : Number(seconds) * 1000 };
+      const fields = (await helper(['stats'], { interactive: false, failure: 'tunnel_failed', timeoutMs: 5000 })).trim().split(/\s+/);
+      if (fields.length !== 3 || !fields.every((field) => /^[0-9]+$/.test(field))) return ENGINE_UNKNOWN;
+      const [seconds, rx, tx] = fields.map(Number);
+      return { known: true, lastHandshake: seconds === 0 ? null : seconds * 1000, rx, tx };
     } catch {
-      return { known: false, value: null };
+      return ENGINE_UNKNOWN;
     }
   }
 
@@ -172,7 +175,7 @@ function createLinuxDriver({ helperSource, engineSource, root = '', run = defaul
       // The helper restarts the unit (it stays "active" even if its interface
       // was removed behind its back), so skip it when the tunnel is up.
       if (fs.existsSync(netDir)) return;
-      handshake = { at: -Infinity, known: false, value: null };
+      engine = { at: -Infinity, ...ENGINE_UNKNOWN };
       await helper(['up'], { interactive, failure: 'tunnel_failed' });
     },
 
@@ -183,22 +186,26 @@ function createLinuxDriver({ helperSource, engineSource, root = '', run = defaul
 
     /**
      * Byte counters come from sysfs (world-readable; the userspace engine's TUN
-     * device shows up there like any interface). The latest handshake needs
-     * root ("awg show"), so it is read through the helper and cached; when polkit
-     * would have to ask, handshakeKnown is false and the controller falls back
-     * to judging liveness by received bytes.
+     * device shows up there like any interface). That device sees user traffic
+     * only: handshakes and keepalives are in the engine's own counters, which
+     * like the latest handshake need root ("awg show"), so they are read through
+     * the helper and cached. When polkit would have to ask, handshakeKnown is
+     * false, peerRx and peerTx are null, and the controller is left with the
+     * device counters.
      */
     async status({ fresh }) {
-      if (!fs.existsSync(netDir)) return { running: false, handshakeKnown: false, lastHandshake: null, rx: 0, tx: 0 };
-      if (fresh || now() - handshake.at > HANDSHAKE_TTL_MS) {
-        handshake = { at: now(), ...(await readHandshake()) };
+      if (!fs.existsSync(netDir)) {
+        return { running: false, handshakeKnown: false, lastHandshake: null, rx: 0, tx: 0, peerRx: null, peerTx: null };
       }
+      if (fresh || now() - engine.at > ENGINE_TTL_MS) engine = { at: now(), ...(await readEngine()) };
       return {
         running: true,
-        handshakeKnown: handshake.known,
-        lastHandshake: handshake.value,
+        handshakeKnown: engine.known,
+        lastHandshake: engine.lastHandshake,
         rx: readCounter('rx_bytes'),
         tx: readCounter('tx_bytes'),
+        peerRx: engine.rx,
+        peerTx: engine.tx,
       };
     },
 

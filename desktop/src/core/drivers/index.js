@@ -9,7 +9,12 @@
 //   setAutostart(enabled)                  start the tunnel at boot, where the OS part controls that;
 //                                          always a user's request, so it may show an OS prompt
 //   up({ interactive }) / down({ interactive })
-//   status({ fresh }) -> { running, handshakeKnown, lastHandshake, rx, tx }
+//   status({ fresh }) -> { running, handshakeKnown, lastHandshake, rx, tx, peerRx, peerTx }
+//                                          rx/tx: current byte counters for display. peerRx/peerTx: the
+//                                          engine's own count of what it exchanged with the server,
+//                                          handshakes and keepalives included; null when it cannot be
+//                                          read. They and lastHandshake may be up to 30 s old unless
+//                                          `fresh` is asked for, which may cost a process start.
 //   remove()                               undo setup
 //
 // `interactive: false` marks unattended work: a driver must fail with

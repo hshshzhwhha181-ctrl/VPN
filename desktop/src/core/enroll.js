@@ -9,6 +9,7 @@ const https = require('node:https');
 const {
   normalizeEnrollment, normalizeInfo, normalizeServerUrl, isKey, isPlainObject, ValidationError, AWG_GENERATION, AWG_PROTOCOL,
 } = require('./validate');
+const { isOneOf } = require('./network');
 
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_RETRY_AFTER_SECONDS = 3600;
@@ -68,7 +69,7 @@ function parseRetryAfter(header) {
 }
 
 /** One request with a hard deadline and a bounded body. Resolves { status, headers, body }. */
-function requestOnce(url, { method, headers, body, timeoutMs }) {
+function requestOnce(url, { method, headers, body, timeoutMs, from }) {
   return new Promise((resolve, reject) => {
     const transport = url.protocol === 'https:' ? https : http;
     let deadline = null;
@@ -92,6 +93,11 @@ function requestOnce(url, { method, headers, body, timeoutMs }) {
       });
       res.on('error', failWith);
     });
+    if (from !== null) {
+      req.on('socket', (socket) => socket.once('connect', () => {
+        if (!isOneOf(socket.localAddress, from)) req.destroy(new EnrollError('network'));
+      }));
+    }
     deadline = setTimeout(() => req.destroy(new EnrollError('timeout')), timeoutMs);
     req.on('error', failWith);
     req.end(body);
@@ -134,6 +140,8 @@ function errorFromResponse(response) {
  * @param {number} [options.timeoutMs]      per-attempt deadline
  * @param {number} [options.retries]        extra attempts after the first one
  * @param {number} [options.backoffMs]      first retry delay; doubles each time, plus jitter
+ * @param {string[]|null} [options.from]    accept only connections made from one of these addresses
+ *                                          of this machine: the tunnel's, to be sure of the way taken
  */
 function createEnrollClient({
   serverUrl,
@@ -142,6 +150,7 @@ function createEnrollClient({
   timeoutMs = 8000,
   retries = 2,
   backoffMs = 500,
+  from = null,
   wait = sleep,
   random = Math.random,
 }) {
@@ -153,7 +162,7 @@ function createEnrollClient({
     for (let attempt = 0; ; attempt += 1) {
       let error;
       try {
-        const response = await requestOnce(url, { ...options, timeoutMs });
+        const response = await requestOnce(url, { ...options, timeoutMs, from });
         if (response.status === 200) return parseJsonObject(response.body);
         error = errorFromResponse(response);
       } catch (err) {

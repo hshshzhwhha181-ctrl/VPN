@@ -212,23 +212,26 @@ test('helper failures: dismissed prompt and failed unit', async (t) => {
 
 test('status: interface absent', async (t) => {
   const world = setup(t);
-  assert.deepEqual(await world.driver.status({ fresh: true }), { running: false, handshakeKnown: false, lastHandshake: null, rx: 0, tx: 0 });
+  assert.deepEqual(await world.driver.status({ fresh: true }), {
+    running: false, handshakeKnown: false, lastHandshake: null, rx: 0, tx: 0, peerRx: null, peerTx: null,
+  });
   assert.deepEqual(world.calls, []);
 });
 
-test('status: counters from sysfs, handshake through the helper, cached for 30 s', async (t) => {
+test('status: counters from sysfs, handshake and the engine\'s own counters through the helper, cached for 30 s', async (t) => {
   const world = setup(t, { tunnelUp: true });
   world.results.stats = { stdout: '1767225600 111 222\n' };
   assert.deepEqual(await world.driver.status({ fresh: false }), {
-    running: true, handshakeKnown: true, lastHandshake: 1767225600000, rx: 4096, tx: 1024,
+    running: true, handshakeKnown: true, lastHandshake: 1767225600000, rx: 4096, tx: 1024, peerRx: 111, peerTx: 222,
   });
   const statsCalls = () => world.pkexecCalls().filter((args) => args[1] === 'stats').length;
   assert.equal(statsCalls(), 1);
 
   world.clock += 10000;
-  await world.driver.status({ fresh: false });
+  world.results.stats = { stdout: '1767225600 159 314\n' };
+  assert.equal((await world.driver.status({ fresh: false })).peerRx, 111);
   assert.equal(statsCalls(), 1, 'cached');
-  await world.driver.status({ fresh: true });
+  assert.equal((await world.driver.status({ fresh: true })).peerRx, 159);
   assert.equal(statsCalls(), 2, 'fresh bypasses the cache');
   world.clock += 31000;
   await world.driver.status({ fresh: false });
@@ -242,12 +245,15 @@ test('status: no handshake yet, unreadable stats, and no silent authorisation', 
     (({ handshakeKnown, lastHandshake }) => ({ handshakeKnown, lastHandshake }))(await world.driver.status({ fresh: true })),
     { handshakeKnown: true, lastHandshake: null },
   );
-  world.results.stats = { stdout: '' };
-  assert.equal((await world.driver.status({ fresh: true })).handshakeKnown, false);
+  for (const stdout of ['', '1767225600\n', '1767225600 x 1\n']) {
+    world.results.stats = { stdout };
+    const { handshakeKnown, peerRx, peerTx } = await world.driver.status({ fresh: true });
+    assert.deepEqual([handshakeKnown, peerRx, peerTx], [false, null, null], JSON.stringify(stdout));
+  }
 
   world.silent = false;
   const before = world.pkexecCalls().length;
   const st = await world.driver.status({ fresh: true });
-  assert.deepEqual([st.running, st.handshakeKnown, st.rx], [true, false, 4096]);
+  assert.deepEqual([st.running, st.handshakeKnown, st.rx, st.peerRx], [true, false, 4096, null]);
   assert.equal(world.pkexecCalls().length, before, 'no pkexec call that could prompt');
 });

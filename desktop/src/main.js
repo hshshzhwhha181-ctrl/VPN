@@ -12,6 +12,7 @@ const { Controller } = require('./core/controller');
 const { createEnrollClient } = require('./core/enroll');
 const { createStore } = require('./core/store');
 const { createDriver } = require('./core/drivers');
+const { TUNNEL_INTERFACE } = require('./core/network');
 const { parseInvite } = require('./core/invite');
 const { resolvePaths, isFileUrlInside } = require('./shell/paths');
 const { loadBuildConfig } = require('./shell/build-config');
@@ -21,7 +22,6 @@ const { setStartAtLogin, HIDDEN_FLAG } = require('./shell/autostart');
 const { createTray } = require('./shell/tray');
 
 const PROTOCOL = 'strekoza';
-const TUNNEL_INTERFACE = 'strekoza';
 const ASSETS_DIR = path.join(__dirname, 'assets');
 // Statuses in which closing the window keeps the app in the tray.
 const KEEP_IN_TRAY = new Set(['connecting', 'connected', 'disconnecting', 'error']);

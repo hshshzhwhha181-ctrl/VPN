@@ -58,8 +58,14 @@ function createMockDriver({ installed = false, handshakeKnown = true, peerCheck 
     /** 'accept' | 'deny' - outcome of the simulated OS prompt. */
     prompt: 'accept',
     upAt: null,
-    /** What the peer was last seen doing; frozen while peerResponds is false. */
-    seen: { lastHandshake: null, rx: 0 },
+    /** Can the engine send at all; false = this machine has no way out. */
+    canSend: true,
+    /** User traffic flows (and is answered while the peer responds); false = an idle tunnel. */
+    traffic: true,
+    lastHandshake: null,
+    /** What status() reports; reset by up(). Tests may add single packets here. */
+    counters: { rx: 0, tx: 0, peerRx: 0, peerTx: 0 },
+    countedAt: null,
 
     async isEngineInstalled() {
       return driver.engineInstalled;
@@ -94,7 +100,9 @@ function createMockDriver({ installed = false, handshakeKnown = true, peerCheck 
       if (!driver.setUp) throw new DriverError('tunnel_failed');
       driver.running = true;
       driver.upAt = now();
-      driver.seen = { lastHandshake: null, rx: 0 };
+      driver.lastHandshake = null;
+      driver.counters = { rx: 0, tx: 1024, peerRx: 0, peerTx: 1024 };
+      driver.countedAt = driver.upAt;
     },
 
     async down() {
@@ -104,20 +112,32 @@ function createMockDriver({ installed = false, handshakeKnown = true, peerCheck 
     },
 
     async status() {
-      const { handshakeKnown: known } = driver;
-      if (!driver.running) return { running: false, handshakeKnown: known, lastHandshake: null, rx: 0, tx: 0 };
-      const age = now() - driver.upAt;
+      const { handshakeKnown: known, counters } = driver;
+      if (!driver.running) {
+        return { running: false, handshakeKnown: known, lastHandshake: null, rx: 0, tx: 0, peerRx: null, peerTx: null };
+      }
       const responds = peerCheck ? await peerCheck(driver.config) : driver.peerResponds;
+      const seconds = driver.traffic ? (now() - driver.countedAt) / 1000 : 0;
+      driver.countedAt = now();
+      const sent = Math.floor(seconds * 9000);
+      counters.tx += sent;
+      if (driver.canSend) counters.peerTx += sent;
       if (responds) {
+        // The first answer after "up", then the answers to the user's traffic.
+        const received = (driver.lastHandshake === null ? 2048 : 0) + Math.floor(seconds * 48000);
+        counters.rx += received;
+        counters.peerRx += received;
         // A live session re-keys roughly every two minutes.
-        driver.seen = { lastHandshake: now() - (age % 120000), rx: 2048 + Math.floor(age / 1000) * 48000 };
+        driver.lastHandshake = now() - ((now() - driver.upAt) % 120000);
       }
       return {
         running: true,
         handshakeKnown: known,
-        lastHandshake: known ? driver.seen.lastHandshake : null,
-        rx: driver.seen.rx,
-        tx: 1024 + Math.floor(age / 1000) * 9000,
+        lastHandshake: known ? driver.lastHandshake : null,
+        rx: counters.rx,
+        tx: counters.tx,
+        peerRx: known ? counters.peerRx : null,
+        peerTx: known ? counters.peerTx : null,
       };
     },
 
