@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { paddingsOk, validateAwgProfile } from '../src/awg.js';
 import { MockBackend } from '../src/wg/mock.js';
 import { newPublicKey, startApp, tempDir } from './helpers.js';
 
@@ -31,7 +32,12 @@ test('healthz and info', async (t) => {
     endpoint: 'vpn.example.com:51820',
     publicKey: app.store.server.publicKey,
     releasesUrl: 'https://example.com/releases',
+    protocol: 'amneziawg',
+    awg: 1,
+    servers: [],
   });
+  // The profile itself is handed out only to enrolled devices.
+  assert.doesNotMatch(info.text, /"h1"|"s1"|"jc"/);
 
   const wrongMethod = await request('POST', '/api/v1/info');
   assert.equal(wrongMethod.status, 405);
@@ -39,6 +45,20 @@ test('healthz and info', async (t) => {
   const unknown = await request('GET', '/api/v1/nope');
   assert.equal(unknown.status, 404);
   assert.equal(unknown.json.error.code, 'not_found');
+});
+
+test('info lists the servers of the fleet from SERVER_LIST', async (t) => {
+  const { request } = await startApp(t, {
+    SERVER_LIST: 'https://vpn1.example.com, https://vpn2.example.com/,https://vpn1.example.com,http://203.0.113.10',
+  });
+  const info = await request('GET', '/api/v1/info');
+  assert.equal(info.status, 200);
+  assert.deepEqual(info.json.servers, ['https://vpn1.example.com', 'https://vpn2.example.com', 'http://203.0.113.10']);
+  assert.equal(info.json.protocol, 'amneziawg');
+  assert.equal(info.json.awg, 1);
+  const head = await request('HEAD', '/api/v1/info');
+  assert.equal(head.status, 200);
+  assert.equal(head.text, '');
 });
 
 test('endpoint falls back to the Host header when PUBLIC_ENDPOINT is missing', async (t) => {
@@ -71,8 +91,24 @@ test('enroll: happy path, contract shape and idempotency', async (t) => {
       location: 'Хельсинки',
     },
     presharedKey: first.json.presharedKey,
+    awg: first.json.awg,
   });
   assert.equal(Buffer.from(first.json.presharedKey, 'base64').length, 32);
+
+  // The `awg` object: exactly the twelve documented keys, integers as JSON
+  // numbers and headers as JSON strings, valid under the shared rules for
+  // this peer's MTU, equal to the server's stored profile.
+  const { awg } = first.json;
+  assert.deepEqual(Object.keys(awg), ['v', 'jc', 'jmin', 'jmax', 's1', 's2', 's3', 's4', 'h1', 'h2', 'h3', 'h4']);
+  assert.equal(awg.v, 1);
+  for (const key of ['jc', 'jmin', 'jmax', 's1', 's2', 's3', 's4']) assert.ok(Number.isInteger(awg[key]), key);
+  for (const key of ['h1', 'h2', 'h3', 'h4']) assert.equal(typeof awg[key], 'string', key);
+  assert.match(first.text, /"awg":\{"v":1,"jc":\d+,"jmin":\d+,"jmax":\d+,"s1":\d+,"s2":\d+,"s3":\d+,"s4":\d+,"h1":"\d+-\d+","h2":"\d+-\d+","h3":"\d+-\d+","h4":"\d+-\d+"\}/);
+  assert.deepEqual({ ...validateAwgProfile(awg, { mtu: first.json.peer.mtu }) }, awg);
+  assert.ok(paddingsOk(awg));
+  assert.deepEqual(awg, { ...app.store.awg });
+  // The (mock) backend was configured with the same profile.
+  assert.deepEqual({ ...app.backend.awg }, awg);
   assert.deepEqual(app.backend.peers.get(publicKey), {
     publicKey,
     presharedKey: first.json.presharedKey,
@@ -92,6 +128,24 @@ test('enroll: happy path, contract shape and idempotency', async (t) => {
   const other = await enroll(newPublicKey());
   assert.equal(other.json.peer.address, '10.66.0.3/32');
   assert.notEqual(other.json.presharedKey, first.json.presharedKey);
+  // One profile per server: every device gets the same one.
+  assert.deepEqual(other.json.awg, awg);
+});
+
+test('enroll: operator signature packets are added to the profile for clients only', async (t) => {
+  const i1 = '<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001>';
+  const i2 = '<b 0x0102><t><rc 8><rd 4><r 16>';
+  const { enroll, app } = await startApp(t, { AWG_I1: i1, AWG_I2: i2 });
+  const { json } = await enroll(newPublicKey());
+  assert.deepEqual(Object.keys(json.awg), ['v', 'jc', 'jmin', 'jmax', 's1', 's2', 's3', 's4', 'h1', 'h2', 'h3', 'h4', 'i1', 'i2']);
+  assert.equal(json.awg.i1, i1);
+  assert.equal(json.awg.i2, i2);
+  assert.deepEqual({ ...validateAwgProfile(json.awg, { mtu: json.peer.mtu }) }, json.awg);
+  // Neither the state file nor the server interface carries them.
+  assert.equal(app.store.awg.i1, undefined);
+  assert.equal(app.backend.awg.i1, undefined);
+  const { i1: _1, i2: _2, ...base } = json.awg;
+  assert.deepEqual(base, { ...app.store.awg });
 });
 
 test('enroll without IPv6 and without preshared keys', async (t) => {

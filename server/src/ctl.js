@@ -83,9 +83,11 @@ const commands = {
       table([
         ['Сервер:', info.location ? `${info.name}, ${info.location}` : info.name],
         ['Версия:', info.version],
-        ['Адрес WireGuard:', info.endpoint],
+        ['Протокол:', info.protocol === 'amneziawg' ? `AmneziaWG (параметры v${info.awg})` : String(info.protocol)],
+        ['Адрес туннеля:', info.endpoint],
         ['Публичный ключ:', info.publicKey],
         ['Ключ приглашения:', info.enrollKeyRequired ? 'требуется' : 'не требуется'],
+        ['Серверы группы:', info.servers.length > 0 ? info.servers.join(', ') : 'не заданы (SERVER_LIST)'],
       ]),
     );
   },

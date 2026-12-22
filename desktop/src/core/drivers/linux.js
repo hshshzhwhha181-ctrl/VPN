@@ -1,12 +1,15 @@
 'use strict';
 
-// Linux tunnel driver: the official WireGuard tools, run as wg-quick@strekoza
-// under systemd. Everything privileged goes through the root helper script
-// (resources/linux/strekoza-helper):
+// Linux tunnel driver: the AmneziaWG engine that the app ships itself
+// (amneziawg-go, awg, awg-quick - see scripts/build-awg-linux.sh), run as the
+// systemd unit strekoza-awg.service. Nothing from the distribution's WireGuard
+// or AmneziaWG packages is used. Everything privileged goes through the root
+// helper script (resources/linux/strekoza-helper):
 //
 //   first-time setup   pkexec /bin/sh <private copy of the helper> install
-//                      -> one administrator prompt; installs the helper to a
-//                      root-owned path plus a polkit action for it
+//                      -> one administrator prompt; installs the engine, the
+//                      unit and the helper to root-owned paths, plus a polkit
+//                      action for the helper
 //   afterwards         pkexec <installed helper> up|down|write-config|...
 //                      -> no prompt for the active local user
 //
@@ -24,6 +27,8 @@ const { DriverError } = require('./errors');
 const TUNNEL = 'strekoza';
 const POLKIT_ACTION = 'app.strekoza.vpn.helper';
 const INSTALLED_HELPER = '/usr/local/lib/strekoza/strekoza-helper';
+const INSTALLED_ENGINE = '/usr/local/lib/strekoza/bin';
+const ENGINE_FILES = ['amneziawg-go', 'awg', 'awg-quick'];
 const BIN_DIRS = ['/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'];
 // pkexec: 126 = the user dismissed the prompt, 127 = authorisation could not be obtained.
 const PKEXEC_DENIED = new Set([126, 127]);
@@ -35,11 +40,13 @@ const HANDSHAKE_TTL_MS = 30000;
 /**
  * @param {object} options
  * @param {string} options.helperSource  path of the helper shipped with the app
+ * @param {string} options.engineSource  directory with the engine files shipped with the app
  * @param {string} [options.root]        filesystem prefix (tests)
  * @param {Function} [options.run]       process runner (tests)
  */
-function createLinuxDriver({ helperSource, root = '', run = defaultRun, now = () => Date.now() }) {
+function createLinuxDriver({ helperSource, engineSource, root = '', run = defaultRun, now = () => Date.now() }) {
   const installedHelper = root + INSTALLED_HELPER;
+  const installedEngine = root + INSTALLED_ENGINE;
   const netDir = `${root}/sys/class/net/${TUNNEL}`;
   let handshake = { at: -Infinity, known: false, value: null };
 
@@ -85,27 +92,48 @@ function createLinuxDriver({ helperSource, root = '', run = defaultRun, now = ()
   }
 
   return {
+    /** The engine counts as installed once all of its files sit in the root-owned directory. */
     async isEngineInstalled() {
-      return findBinary('wg-quick') !== null;
+      return ENGINE_FILES.every((name) => fs.existsSync(path.join(installedEngine, name)));
     },
 
-    /** True until the installed helper is byte-identical to the one this app version ships. */
+    /**
+     * True until the installed helper and engine are byte-identical to what
+     * this app version ships: an update that brings a new helper or a new
+     * engine asks for the administrator once more.
+     */
     async needsFirstTimeSetup() {
       const installed = readFile(installedHelper);
-      return installed === null || !installed.equals(fs.readFileSync(helperSource));
+      if (installed === null || !installed.equals(fs.readFileSync(helperSource))) return true;
+      return ENGINE_FILES.some((name) => {
+        const shipped = readFile(path.join(engineSource, name));
+        // A run without the built engine (development) keeps whatever is installed.
+        if (shipped === null) return false;
+        const current = readFile(path.join(installedEngine, name));
+        return current === null || !current.equals(shipped);
+      });
     },
 
     /** Privileged first-time setup: exactly one administrator prompt. */
     async setup(configText, { autostart }) {
       if (!fs.existsSync(`${root}/run/systemd/system`)) throw new DriverError('unsupported');
       if (findBinary('pkexec') === null) throw new DriverError('no_polkit');
+      if (!ENGINE_FILES.every((name) => fs.existsSync(path.join(engineSource, name)))) {
+        throw new DriverError('engine_missing', { detail: `the engine is not bundled (${engineSource})` });
+      }
       // The app's files may sit on a mount that root cannot read (an AppImage
-      // is a per-user FUSE mount), so the helper is handed over as a private copy.
+      // is a per-user FUSE mount), so the helper and the engine are handed over
+      // as a private copy: <dir>/strekoza-helper and <dir>/bin/*.
       const dir = fs.mkdtempSync(path.join(process.env.XDG_RUNTIME_DIR || os.tmpdir(), 'strekoza-'));
       const copy = path.join(dir, 'strekoza-helper');
       try {
         fs.copyFileSync(helperSource, copy);
         fs.chmodSync(copy, 0o700);
+        fs.mkdirSync(path.join(dir, 'bin'), { mode: 0o700 });
+        for (const name of ENGINE_FILES) {
+          fs.copyFileSync(path.join(engineSource, name), path.join(dir, 'bin', name));
+          fs.chmodSync(path.join(dir, 'bin', name), 0o700);
+        }
         // The config travels on stdin: argv is visible to every local user.
         const result = await run('pkexec', ['/bin/sh', copy, 'install', autostart ? 'on' : 'off'], {
           input: configText,
@@ -114,7 +142,8 @@ function createLinuxDriver({ helperSource, root = '', run = defaultRun, now = ()
         if (result.code === 0) return;
         const detail = result.stderr.trim();
         if (PKEXEC_DENIED.has(result.code)) throw new DriverError('permission_denied');
-        if (result.code === 20) throw new DriverError('engine_missing', { detail });
+        if (result.code === 20) throw new DriverError('tools_missing', { detail });
+        if (result.code === 24) throw new DriverError('engine_missing', { detail });
         if (result.code === 21) throw new DriverError('dns_unavailable', { detail });
         if (result.code === 22) throw new DriverError('unsupported');
         if (result.code === 23) throw new DriverError('tunnel_failed', { detail });
@@ -140,8 +169,8 @@ function createLinuxDriver({ helperSource, root = '', run = defaultRun, now = ()
     },
 
     async up({ interactive }) {
-      // The helper restarts the unit (a wg-quick unit stays "active" even if its
-      // interface was removed behind its back), so skip it when the tunnel is up.
+      // The helper restarts the unit (it stays "active" even if its interface
+      // was removed behind its back), so skip it when the tunnel is up.
       if (fs.existsSync(netDir)) return;
       handshake = { at: -Infinity, known: false, value: null };
       await helper(['up'], { interactive, failure: 'tunnel_failed' });
@@ -153,8 +182,9 @@ function createLinuxDriver({ helperSource, root = '', run = defaultRun, now = ()
     },
 
     /**
-     * Byte counters come from sysfs (world-readable). The latest handshake needs
-     * root ("wg show"), so it is read through the helper and cached; when polkit
+     * Byte counters come from sysfs (world-readable; the userspace engine's TUN
+     * device shows up there like any interface). The latest handshake needs
+     * root ("awg show"), so it is read through the helper and cached; when polkit
      * would have to ask, handshakeKnown is false and the controller falls back
      * to judging liveness by received bytes.
      */

@@ -274,7 +274,9 @@ body {
   height: calc(var(--power-size) + 2 * var(--ring-gap));
 }
 
-/* Landing pad where the drone waits while the tunnel is down */
+/* Landing pad where the drone waits while the tunnel is down. It is shown
+   only while the drone sits on it or is coming in to land: an empty pad
+   beside the button reads as a stray mark. */
 .stage__pad {
   position: absolute;
   left: -54px;
@@ -283,7 +285,7 @@ body {
   height: 7px;
   border: 1px solid var(--c-line-strong);
   border-top: 0;
-  opacity: .55;
+  opacity: 0;
   transition: opacity var(--t-slow) linear, border-color var(--t-slow) linear;
 }
 
@@ -300,6 +302,7 @@ body {
 }
 
 .app[data-status="disconnected"] .stage__pad,
+.app[data-status="disconnecting"] .stage__pad,
 .app[data-status="error"] .stage__pad {
   opacity: 1;
 }
@@ -735,6 +738,93 @@ body {
   overflow-wrap: anywhere;
 }
 
+/* The server cell is one control: the whole cell opens the server list */
+.tele__cell--server {
+  position: relative;
+}
+
+.tele__mode {
+  color: var(--c-dim);
+}
+
+.tele__pick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 20px;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* Hit area and hover/press surface: the cell itself (60px tall or more) */
+.tele__pick::before {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 8px;
+  bottom: 4px;
+  left: -8px;
+  border: 1px solid transparent;
+  border-radius: var(--r-btn);
+  transition: background-color var(--t-fast) linear, border-color var(--t-fast) linear;
+}
+
+.tele__pick-name {
+  position: relative;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.tele__pick-chevron {
+  position: relative;
+  width: 18px;
+  height: 18px;
+  margin-right: 12px;
+  color: var(--c-blue);
+  stroke-width: 2.25;
+  transition: transform var(--t-base) var(--ease-out);
+}
+
+.tele__pick.is-single .tele__pick-chevron {
+  display: none;
+}
+
+@media (hover: hover) {
+  .tele__pick:hover::before {
+    border-color: rgba(var(--rgb-blue), .35);
+    background: rgba(var(--rgb-blue), .08);
+  }
+
+  .tele__pick:hover .tele__pick-chevron {
+    transform: translateX(3px);
+  }
+}
+
+.tele__pick:active::before {
+  border-color: rgba(var(--rgb-blue), .6);
+  background: rgba(var(--rgb-blue), .18);
+  transition-duration: var(--t-press);
+}
+
+/* The ring goes around the cell surface, not around the bare text */
+.tele__pick:focus {
+  outline: none;
+}
+
+.tele__pick:focus::before {
+  outline: var(--focus-ring);
+  outline-offset: -1px;
+}
+
+.tele__pick:focus:not(:focus-visible)::before {
+  outline: none;
+}
+
 .tele__auto {
   border-top: 1px solid var(--c-line);
   min-height: 52px;
@@ -767,19 +857,6 @@ body {
 .settings {
   -webkit-user-select: none;
   user-select: none;
-}
-
-.settings__head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--sp-4);
-  margin-bottom: 4px;
-}
-
-.settings__head .btn {
-  --btn-h: 44px;
-  margin-right: -6px;
 }
 
 .settings__auto {
@@ -833,6 +910,259 @@ body {
   border-radius: var(--r-btn);
   background: rgba(var(--rgb-red), .1);
   color: var(--c-red-soft);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+/* ---- Servers sheet ------------------------------------------------------- */
+
+.servers {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Rows bleed 10px to each side so the selected surface has air around the text */
+.servers__list {
+  display: grid;
+  margin: 6px -10px 0;
+}
+
+.servers__list.is-refreshing .srv__side {
+  opacity: .4;
+}
+
+.srv {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 62px;
+  padding: 10px;
+  border-radius: var(--r-btn);
+  color: var(--c-text);
+  font: inherit;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+  transition: background-color var(--t-fast) linear, transform var(--t-base) var(--ease-spring);
+}
+
+/* Hairline between rows; it steps aside next to the selected surface */
+.srv + .srv::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 10px;
+  left: 10px;
+  height: 1px;
+  background: var(--c-line-soft);
+}
+
+.srv[aria-checked="true"]::before,
+.srv[aria-checked="true"] + .srv::before {
+  display: none;
+}
+
+@media (hover: hover) {
+  .srv:hover {
+    background: rgba(var(--rgb-white), .05);
+  }
+}
+
+.srv:active {
+  background: rgba(var(--rgb-blue), .16);
+  transform: scale(.99);
+  transition-duration: var(--t-press);
+}
+
+.srv[aria-checked="true"] {
+  background: rgba(var(--rgb-blue), .1);
+  box-shadow: inset 0 0 0 1px rgba(var(--rgb-blue), .42);
+}
+
+.srv:focus {
+  outline-offset: -2px;
+}
+
+/* Radio mark: an empty ring, or the brand blue disc with a black tick */
+.srv__mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1.5px solid var(--c-line-strong);
+  border-radius: 50%;
+  transition: background-color var(--t-fast) linear, border-color var(--t-fast) linear, box-shadow var(--t-base) var(--ease-out);
+}
+
+.srv__mark .icon {
+  width: 14px;
+  height: 14px;
+  color: var(--c-on-accent);
+  stroke-width: 3.2;
+  opacity: 0;
+  transform: scale(.4);
+  transition: opacity var(--t-fast) linear, transform var(--t-base) var(--ease-spring);
+}
+
+.srv[aria-checked="true"] .srv__mark {
+  border-color: transparent;
+  background: var(--c-blue);
+  box-shadow: var(--hilite-top), 0 0 16px -3px rgba(var(--rgb-blue), .9);
+}
+
+.srv[aria-checked="true"] .srv__mark .icon {
+  opacity: 1;
+  transform: none;
+}
+
+.srv__body {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.srv__name {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.srv__meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  color: var(--c-muted);
+  font-size: 13px;
+  line-height: 1.3;
+}
+
+/* State dot: active = blue with a ping, available = neutral, down = red, unknown = dim ring */
+.srv__dot {
+  position: relative;
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1px solid var(--c-dim);
+  border-radius: 50%;
+  color: var(--c-blue);
+  opacity: .7;
+}
+
+.srv[data-status="available"] .srv__dot {
+  border-color: transparent;
+  background: var(--c-muted);
+  opacity: 1;
+}
+
+.srv[data-status="down"] .srv__dot {
+  border-color: transparent;
+  background: var(--c-red);
+  box-shadow: 0 0 8px rgba(var(--rgb-red), .8);
+  opacity: 1;
+}
+
+.srv[data-status="active"] .srv__dot {
+  border-color: transparent;
+  background: var(--c-blue);
+  box-shadow: 0 0 8px var(--c-blue);
+  opacity: 1;
+}
+
+.srv[data-status="active"] .srv__dot::after {
+  content: "";
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  bottom: -2px;
+  left: -2px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  opacity: 0;
+  animation: sz-ping 2.4s var(--ease-out) infinite;
+}
+
+.srv[data-status="down"] .srv__name {
+  color: var(--c-muted);
+}
+
+.srv--auto .srv__dot {
+  display: none;
+}
+
+/* Latency: a three-bar signal glyph and the figure in ms */
+.srv__side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  transition: opacity var(--t-base) linear;
+}
+
+.srv--auto .srv__side {
+  color: var(--c-blue);
+}
+
+.srv--auto .srv__side .icon {
+  width: 20px;
+  height: 20px;
+}
+
+.srv__signal {
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+
+.srv__signal i {
+  width: 3px;
+  border-radius: 1px;
+  background: var(--c-line-strong);
+}
+
+.srv__signal i:nth-child(1) { height: 4px; }
+.srv__signal i:nth-child(2) { height: 8px; }
+.srv__signal i:nth-child(3) { height: 12px; }
+
+.srv__signal[data-level="3"] i,
+.srv__signal[data-level="2"] i:nth-child(-n + 2) {
+  background: var(--c-blue);
+}
+
+.srv__signal[data-level="1"] i:nth-child(1) {
+  background: var(--c-red);
+}
+
+.srv__ping {
+  min-width: 50px;
+  font-family: var(--font-display);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.srv__ping-unit {
+  margin-left: 3px;
+  color: var(--c-muted);
+  font-family: var(--font-body);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.servers__refresh {
+  margin-top: 14px;
+}
+
+.servers__note {
+  margin-top: 12px;
+  color: var(--c-muted);
   font-size: 13px;
   line-height: 1.45;
 }

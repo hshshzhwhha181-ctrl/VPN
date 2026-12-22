@@ -151,6 +151,14 @@ function registerIpc() {
       case 'setServer':
         background(controller.setServer(...request.args), 'setServer');
         return undefined;
+      case 'selectServer':
+        // An unknown server is refused right here (selectServer throws); the
+        // switch itself is followed through state pushes like any connect.
+        background(controller.selectServer(...request.args), 'selectServer');
+        return undefined;
+      case 'refreshServers':
+        await controller.refreshServers();
+        return undefined;
       case 'openExternal':
         await shell.openExternal(...request.args);
         return undefined;
@@ -206,15 +214,17 @@ function createController() {
   const encryption = process.platform === 'win32' && safeStorage.isEncryptionAvailable()
     ? { encrypt: (text) => safeStorage.encryptString(text), decrypt: (data) => safeStorage.decryptString(data) }
     : {};
+  // Development runs may take the baked-in servers from another file.
+  const buildConfig = loadBuildConfig((!app.isPackaged && process.env.STREKOZA_BUILD_CONFIG) || undefined);
   return new Controller({
-    store: createStore({ dir: app.getPath('userData'), ...encryption }),
+    store: createStore({ dir: app.getPath('userData'), legacyServerUrl: buildConfig.serverUrls?.[0] ?? null, ...encryption }),
     driver: createDriver({
       platform: process.platform,
       resourcesDir: paths.driverResources,
       override: app.isPackaged ? undefined : process.env.STREKOZA_DRIVER,
     }),
     createEnrollClient,
-    buildConfig: loadBuildConfig(),
+    buildConfig,
     platform: process.platform === 'win32' ? 'windows' : 'linux',
     appVersion: app.getVersion(),
     deviceName: os.hostname(),
@@ -261,6 +271,13 @@ async function main() {
         connect: () => background(controller.connect(), 'connect'),
         disconnect: () => background(controller.disconnect(), 'disconnect'),
         setAutoConnect: (enabled) => background(controller.setAutoConnect(enabled), 'setAutoConnect'),
+        selectServer: (url) => {
+          try {
+            background(controller.selectServer(url), 'selectServer');
+          } catch (err) {
+            log('server choice refused', err);
+          }
+        },
         open: showWindow,
         quit: () => void quitFromTray(),
       },
@@ -295,6 +312,9 @@ async function main() {
   powerMonitor.on('resume', () => controller.kick());
   watchNetwork({ onChange: () => controller.kick(), ignore: TUNNEL_INTERFACE });
 
+  if (!app.isPackaged && process.env.STREKOZA_STATE_LOG) {
+    require('./shell/smoke').logStates({ controller, file: process.env.STREKOZA_STATE_LOG });
+  }
   if (!app.isPackaged && process.env.STREKOZA_SMOKE_OUT) {
     require('./shell/smoke').runSmoke({ app, win, controller, outPrefix: process.env.STREKOZA_SMOKE_OUT });
   }

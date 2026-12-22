@@ -1,4 +1,4 @@
-# Strekoza VPN: WireGuard server with the enroll API ("vpn") behind Caddy,
+# Strekoza VPN: AmneziaWG server with the enroll API ("vpn") behind Caddy,
 # which terminates HTTPS automatically when DOMAIN is set in .env.
 #
 #   cp .env.example .env    # or simply run ./install.sh
@@ -28,7 +28,8 @@ services:
     cap_add:
       - NET_ADMIN
     devices:
-      # For wireguard-go, used when the host kernel has no WireGuard module.
+      # For amneziawg-go, the userspace engine used when the host kernel has
+      # no amneziawg module (install.sh --kernel-module adds one).
       - /dev/net/tun:/dev/net/tun
     sysctls:
       net.ipv4.ip_forward: "1"

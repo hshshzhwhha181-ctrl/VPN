@@ -7,11 +7,12 @@ import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import app.strekoza.vpn.core.BakedConfig
 import app.strekoza.vpn.core.ConsentRequiredException
 import app.strekoza.vpn.core.EnrollClient
 import app.strekoza.vpn.core.Enrollment
 import app.strekoza.vpn.core.ErrorCode
-import app.strekoza.vpn.core.Invite
+import app.strekoza.vpn.core.InfoClient
 import app.strekoza.vpn.core.ServerRef
 import app.strekoza.vpn.core.TunnelConfig
 import app.strekoza.vpn.core.TunnelStats
@@ -19,13 +20,6 @@ import app.strekoza.vpn.core.VpnEngine
 import app.strekoza.vpn.core.VpnError
 import app.strekoza.vpn.core.VpnFailure
 import app.strekoza.vpn.core.VpnPlatform
-import com.wireguard.android.backend.BackendException
-import com.wireguard.android.backend.GoBackend
-import com.wireguard.android.backend.Tunnel
-import com.wireguard.config.BadConfigException
-import com.wireguard.crypto.Key
-import com.wireguard.crypto.KeyFormatException
-import com.wireguard.crypto.KeyPair
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -33,12 +27,16 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-
-/** Client configuration baked in at build time (see app/build.gradle.kts); blank means "not set". */
-data class BakedConfig(val serverUrl: String, val enrollKey: String, val serverPublicKey: String)
+import org.amnezia.awg.backend.BackendException
+import org.amnezia.awg.backend.GoBackend
+import org.amnezia.awg.backend.Tunnel
+import org.amnezia.awg.config.BadConfigException
+import org.amnezia.awg.crypto.Key
+import org.amnezia.awg.crypto.KeyFormatException
+import org.amnezia.awg.crypto.KeyPair
 
 /**
- * The process-wide owner of the VPN on Android: the WireGuard [GoBackend], the single "strekoza"
+ * The process-wide owner of the VPN on Android: the AmneziaWG [GoBackend], the single "strekoza"
  * tunnel, the stored settings and secrets. One instance lives for the whole process (created by
  * [StrekozaApp]).
  *
@@ -53,6 +51,7 @@ class VpnController(context: Context, baked: BakedConfig) : VpnPlatform {
     private val network = NetworkWatcher(this.context) { engine.onNetworkChanged() }
     private val backend = lazy { GoBackend(this.context) }
     private val enrollClient = EnrollClient()
+    private val infoClient = InfoClient()
 
     private val tunnel = object : Tunnel {
         override fun getName(): String = TunnelConfig.TUNNEL_NAME
@@ -72,8 +71,9 @@ class VpnController(context: Context, baked: BakedConfig) : VpnPlatform {
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Default.limitedParallelism(1)),
         platform = this,
         enroller = { request -> enrollClient.enroll(request) },
-        bakedServer = Invite.parse(baked.serverUrl)?.copy(enrollKey = Invite.normalizeEnrollKey(baked.enrollKey)),
-        pinnedServerKey = baked.serverPublicKey.ifBlank { null },
+        prober = infoClient,
+        bakedServers = baked.servers(),
+        pinnedServerKeys = baked.pinnedKeys(),
     )
 
     init {
@@ -86,6 +86,9 @@ class VpnController(context: Context, baked: BakedConfig) : VpnPlatform {
     override var userDisconnected: Boolean by prefs::userDisconnected
     override var consentPrompted: Boolean by prefs::consentPrompted
     override var customServer: ServerRef? by prefs::customServer
+    override var learnedServers: List<String> by prefs::learnedServers
+    override var pinnedServer: String? by prefs::pinnedServer
+    override var lastServer: String? by prefs::lastServer
 
     override fun readSecret(name: String): String? = secrets.read(name)
 
@@ -124,16 +127,16 @@ class VpnController(context: Context, baked: BakedConfig) : VpnPlatform {
         false
     }
 
-    // ---- WireGuard backend --------------------------------------------------------------------
+    // ---- AmneziaWG backend --------------------------------------------------------------------
 
     override suspend fun tunnelUp(identity: KeyPair, enrollment: Enrollment) {
+        // Parameters the library refuses are reported as a final BAD_RESPONSE; the engine then
+        // forgets the stored enrollment they came from.
         val config = try {
             TunnelConfig.build(identity, enrollment)
         } catch (e: BadConfigException) {
-            secrets.remove(VpnEngine.SECRET_ENROLLMENT)
             throw VpnFailure(ErrorCode.BAD_RESPONSE, retryable = false, cause = e)
         } catch (e: KeyFormatException) {
-            secrets.remove(VpnEngine.SECRET_ENROLLMENT)
             throw VpnFailure(ErrorCode.BAD_RESPONSE, retryable = false, cause = e)
         }
         try {
@@ -151,7 +154,7 @@ class VpnController(context: Context, baked: BakedConfig) : VpnPlatform {
         } catch (e: SecurityException) {
             throw VpnFailure(ErrorCode.BACKGROUND_START, retryable = false, cause = e)
         } catch (e: LinkageError) {
-            // The native WireGuard library could not be loaded on this device.
+            // The native AmneziaWG library could not be loaded on this device.
             throw VpnFailure(ErrorCode.TUNNEL, retryable = false, cause = e)
         }
     }

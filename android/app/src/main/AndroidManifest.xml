@@ -12,7 +12,7 @@
          it at runtime: the service works without it, the notification is just not displayed. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- allowBackup=false and the extraction rules keep the device's WireGuard identity out of
+    <!-- allowBackup=false and the extraction rules keep the device's tunnel identity out of
          cloud backups and device-to-device transfers; a restored copy could not be decrypted
          anyway, because the wrapping key never leaves this device's keystore. -->
     <application
@@ -81,8 +81,9 @@
             android:foregroundServiceType="systemExempted"
             tools:ignore="ForegroundServicePermission" />
 
-        <!-- The VPN service itself (com.wireguard.android.backend.GoBackend$VpnService, guarded by
-             BIND_VPN_SERVICE) is declared by the WireGuard tunnel library's manifest. -->
+        <!-- The VPN service itself (org.amnezia.awg.backend.GoBackend$VpnService, guarded by
+             BIND_VPN_SERVICE and not exported) is declared by the manifest of the AmneziaWG
+             tunnel library and merged in from its AAR. -->
     </application>
 
 </manifest>

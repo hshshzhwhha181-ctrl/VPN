@@ -1,0 +1,36 @@
+{
+ "version": 1,
+ "server": {
+  "privateKey": "4GnygI6TFLla027KZ0NUuAXtYT/LEb2Xw9AZOwhcz2U=",
+  "publicKey": "uQILfgC+3FdZZTikCqOeOZX8VzLhfMl5Fq1qFve89zE="
+ },
+ "peers": [
+  {
+   "publicKey": "Dvvyhek3P1go1T2ivSLUStXyxZoQBIsHXoFrha9rJXQ=",
+   "address": "10.66.0.2/32",
+   "presharedKey": "XpviF/ohAjjYGglBkfDq7JlNF4MsHvFXqQckxSS56xs=",
+   "deviceName": "Pixel 8",
+   "platform": "android",
+   "createdAt": 1765000000000,
+   "lastSeenAt": 1766000000000
+  },
+  {
+   "publicKey": "xexqINKUh0JVItOweM70A9eKRqK3qC58pu9RGb/QtFA=",
+   "address": "10.66.0.3/32",
+   "presharedKey": null,
+   "deviceName": null,
+   "platform": "windows",
+   "createdAt": 1765100000000,
+   "lastSeenAt": 1765100000000
+  },
+  {
+   "publicKey": "j/3E4CvMqz4aeBTGvcsljhp3DejHzrw+An67t9k/110=",
+   "address": "10.66.0.7/32",
+   "presharedKey": "lELJ6iIDzmjVz50p84l0MQHHTUCLg6TIuwWfZ5bZNe0=",
+   "deviceName": "Ноутбук",
+   "platform": "linux",
+   "createdAt": 1765200000000,
+   "lastSeenAt": 1766300000000
+  }
+ ]
+}

@@ -1,7 +1,7 @@
 {
   "name": "strekoza-vpn-server",
   "version": "1.0.0",
-  "description": "Strekoza VPN server: enroll API, WireGuard peer management and static site",
+  "description": "Strekoza VPN server: enroll API, AmneziaWG peer management and static site",
   "private": true,
   "type": "module",
   "engines": {

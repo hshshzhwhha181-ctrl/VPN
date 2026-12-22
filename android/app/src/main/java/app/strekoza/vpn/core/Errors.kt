@@ -21,6 +21,21 @@ enum class ErrorCode(val code: String) {
     BACKGROUND_START("background_start"),
     INVALID_SERVER("invalid_server"),
     VPN_UNAVAILABLE("vpn_unavailable"),
+    /** The server speaks a newer generation of the tunnel parameters than this build knows. */
+    UPDATE_REQUIRED("update_required"),
+    /** Automatic server selection ran out of servers to try. */
+    ALL_SERVERS_DOWN("all_servers_down");
+
+    /**
+     * Whether a failure with this code says something about the server it happened with. Such a
+     * failure makes automatic selection move on to the next server; the others are problems of
+     * this device (the VPN service could not start, for example) that no other server would fix.
+     */
+    val blamesServer: Boolean
+        get() = when (this) {
+            TUNNEL, BACKGROUND_START, INVALID_SERVER, VPN_UNAVAILABLE, ALL_SERVERS_DOWN -> false
+            else -> true
+        }
 }
 
 /**

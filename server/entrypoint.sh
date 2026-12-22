@@ -1,9 +1,10 @@
 #!/bin/sh
-# Container entrypoint: prepares the WireGuard interface and the firewall,
+# Container entrypoint: prepares the AmneziaWG interface and the firewall,
 # runs the API server and removes everything it created on exit.
 #
-# The interface key and the peers are applied by the Node process from the
-# state file; this script only does the system-level plumbing.
+# The interface key, the obfuscation profile and the peers are applied by the
+# Node process from the state file; this script only does the system-level
+# plumbing.
 set -eu
 
 cd "$(dirname "$0")"
@@ -34,6 +35,9 @@ ADDR4=$(conf ADDR4)
 SUBNET6=$(conf SUBNET6)
 ADDR6=$(conf ADDR6)
 BLOCK_LAN=${BLOCK_LAN:-true}
+# auto: the kernel module when the host has it, otherwise amneziawg-go;
+# userspace: always amneziawg-go; kernel: fail without the module.
+AWG_ENGINE=${AWG_ENGINE:-auto}
 
 FWD_CHAIN=STREKOZA-FWD
 NAT_CHAIN=STREKOZA-NAT
@@ -63,21 +67,24 @@ create_interface() {
     return
   fi
   OWN_IFACE=1
-  if ip link add dev "$IFACE" type wireguard 2>/dev/null; then
-    log info "using kernel WireGuard"
-    return
+  if [ "$AWG_ENGINE" != userspace ]; then
+    if ip link add dev "$IFACE" type amneziawg 2>/dev/null; then
+      log info "using the amneziawg kernel module"
+      return
+    fi
+    [ "$AWG_ENGINE" != kernel ] || fatal "AWG_ENGINE=kernel, but the host has no amneziawg kernel module"
   fi
-  command -v wireguard-go >/dev/null 2>&1 || fatal "kernel WireGuard is unavailable and wireguard-go is not installed"
-  [ -c /dev/net/tun ] || fatal "kernel WireGuard is unavailable and /dev/net/tun is missing"
-  log info "kernel WireGuard is unavailable, using wireguard-go"
+  command -v amneziawg-go >/dev/null 2>&1 || fatal "no amneziawg kernel module and amneziawg-go is not installed"
+  [ -c /dev/net/tun ] || fatal "no amneziawg kernel module and /dev/net/tun is missing"
+  log info "using amneziawg-go (userspace engine)"
   # Foreground mode keeps it our child, so its exit can be noticed below.
-  WG_PROCESS_FOREGROUND=1 LOG_LEVEL=error wireguard-go -f "$IFACE" &
+  WG_PROCESS_FOREGROUND=1 LOG_LEVEL=error amneziawg-go -f "$IFACE" &
   WGGO_PID=$!
   attempts=0
-  until wg show "$IFACE" >/dev/null 2>&1; do
+  until awg show "$IFACE" >/dev/null 2>&1; do
     attempts=$((attempts + 1))
     if [ "$attempts" -gt 50 ] || ! kill -0 "$WGGO_PID" 2>/dev/null; then
-      fatal "wireguard-go failed to create $IFACE"
+      fatal "amneziawg-go failed to create $IFACE"
     fi
     sleep 0.1
   done
@@ -175,6 +182,12 @@ enable_forwarding() {
 trap cleanup EXIT
 trap stop TERM INT
 
+case "$AWG_ENGINE" in
+  auto | kernel | userspace) ;;
+  *) fatal "AWG_ENGINE: expected auto, kernel or userspace" ;;
+esac
+command -v awg >/dev/null 2>&1 || fatal "the awg tool is not installed"
+
 IPT4=$(pick_iptables iptables) || { unset IPT4; fatal "iptables does not work here: the container needs the NET_ADMIN capability"; }
 
 create_interface
@@ -214,11 +227,11 @@ log info "network ready"
 node src/index.js &
 NODE_PID=$!
 
-# Watch the server; if wireguard-go dies underneath it, stop the server so
+# Watch the server; if amneziawg-go dies underneath it, stop the server so
 # that the container restarts with a fresh interface.
 while [ "$STOPPING" = 0 ] && kill -0 "$NODE_PID" 2>/dev/null; do
   if [ -n "$WGGO_PID" ] && ! kill -0 "$WGGO_PID" 2>/dev/null; then
-    log error "wireguard-go exited unexpectedly"
+    log error "amneziawg-go exited unexpectedly"
     WGGO_FAILED=1
     stop
     break

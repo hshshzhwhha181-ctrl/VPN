@@ -26,22 +26,44 @@ fun setting(name: String): String? =
 fun buildConfigString(value: String?): String =
     "\"" + (value ?: "").replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
-// Baked-in client configuration. All three are optional; an empty server URL produces a
+/** The comma-separated values of [listName] followed by the single value of its alias [singleName], without duplicates. */
+fun settingList(listName: String, singleName: String): List<String> =
+    (setting(listName).orEmpty().split(',') + setting(singleName).orEmpty()).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+// Baked-in client configuration. All of it is optional; without a server URL the result is a
 // developer build that starts in the "setup" state and asks for a server address.
-val vpnServerUrl = setting("VPN_SERVER_URL")?.also {
-    if (!Regex("^https?://[^\\s/?#@]+/?$").matches(it)) {
-        throw GradleException("VPN_SERVER_URL must look like https://host[:port], got: $it")
+//   VPN_SERVER_URLS     base URLs of every server of the fleet, comma-separated (VPN_SERVER_URL: one more)
+//   VPN_ENROLL_KEY      the enroll key the fleet shares
+//   VPN_SERVER_PUBKEYS  server public keys the client accepts, comma-separated (VPN_SERVER_PUBKEY: one more)
+val vpnServerUrls = settingList("VPN_SERVER_URLS", "VPN_SERVER_URL").map { it.trimEnd('/') }.distinct().also { urls ->
+    urls.forEach {
+        if (!Regex("^https?://[^\\s/?#@,]+$").matches(it)) {
+            throw GradleException("VPN_SERVER_URLS entries must look like https://host[:port], got: $it")
+        }
     }
+    if (urls.size > 16) throw GradleException("VPN_SERVER_URLS: at most 16 servers, got ${urls.size}")
 }
 val vpnEnrollKey = setting("VPN_ENROLL_KEY")?.also {
     if (!Regex("^[\\x21-\\x7E]{1,256}$").matches(it)) {
         throw GradleException("VPN_ENROLL_KEY must be 1-256 printable ASCII characters without spaces")
     }
 }
-val vpnServerPubkey = setting("VPN_SERVER_PUBKEY")?.also {
+val vpnServerPubkeys = settingList("VPN_SERVER_PUBKEYS", "VPN_SERVER_PUBKEY").onEach {
     if (!Regex("^[A-Za-z0-9+/]{43}=$").matches(it)) {
-        throw GradleException("VPN_SERVER_PUBKEY must be a base64 WireGuard public key (44 characters)")
+        throw GradleException("VPN_SERVER_PUBKEYS entries must be base64 server public keys (44 characters), got: $it")
     }
+}
+
+// The AmneziaWG tunnel library has no official Maven artifact. It is built from pinned upstream
+// commits by scripts/build-awg-tunnel.sh and consumed as a file; nothing is downloaded prebuilt.
+val awgTunnelVersion: String = providers.gradleProperty("strekoza.awgTunnelVersion").get()
+val awgTunnelAar: File = rootProject.file("libs/awg-tunnel-$awgTunnelVersion.aar")
+if (!awgTunnelAar.isFile) {
+    throw GradleException(
+        "The AmneziaWG tunnel library is missing: $awgTunnelAar\n" +
+            "Build it once from the pinned upstream sources (needs the Android SDK; takes a few minutes):\n" +
+            "    ${rootProject.file("scripts/build-awg-tunnel.sh")}"
+    )
 }
 
 val releaseKeystore = setting("ANDROID_KEYSTORE_FILE")
@@ -57,9 +79,9 @@ android {
         versionCode = providers.gradleProperty("strekoza.versionCode").get().toInt()
         versionName = providers.gradleProperty("strekoza.versionName").get()
 
-        buildConfigField("String", "VPN_SERVER_URL", buildConfigString(vpnServerUrl))
+        buildConfigField("String", "VPN_SERVER_URLS", buildConfigString(vpnServerUrls.joinToString(",")))
         buildConfigField("String", "VPN_ENROLL_KEY", buildConfigString(vpnEnrollKey))
-        buildConfigField("String", "VPN_SERVER_PUBKEY", buildConfigString(vpnServerPubkey))
+        buildConfigField("String", "VPN_SERVER_PUBKEYS", buildConfigString(vpnServerPubkeys.joinToString(",")))
     }
 
     signingConfigs {
@@ -88,7 +110,7 @@ android {
     }
 
     compileOptions {
-        // The WireGuard tunnel library uses java.time, streams and records on minSdk 24.
+        // The AmneziaWG tunnel library uses java.time, streams and records on minSdk 24.
         isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -105,8 +127,9 @@ android {
 
     packaging {
         jniLibs {
-            // The tunnel AAR also ships the root-only wg / wg-quick command line tools. This app
-            // only uses the userspace GoBackend (libwg-go.so), so they are left out of the APK.
+            // The tunnel AAR also ships the root-only awg / awg-quick command line tools (as
+            // libwg.so / libwg-quick.so). This app only uses the userspace GoBackend
+            // (libwg-go.so), so they are left out of the APK.
             excludes += setOf("**/libwg.so", "**/libwg-quick.so")
         }
         resources {
@@ -197,7 +220,10 @@ tasks.withType<Test>().configureEach {
 dependencies {
     coreLibraryDesugaring(libs.desugar)
 
-    implementation(libs.wireguard.tunnel)
+    implementation(files(awgTunnelAar))
+    // A file dependency carries no POM: these are what the tunnel library itself depends on.
+    implementation(libs.androidx.annotation)
+    implementation(libs.androidx.collection)
     implementation(libs.androidx.core)
     implementation(libs.androidx.activity)
     implementation(libs.androidx.webkit)

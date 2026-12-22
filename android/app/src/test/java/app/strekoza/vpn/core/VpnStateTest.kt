@@ -137,7 +137,10 @@ class VpnStateTest {
         val json = idle.on(Event.SessionStarted, Event.Enrolled(Fixtures.enrollment()), Event.Traffic(1, 2, 3_000), Event.Connected(4_000))
             .toJson("1.2.3")
         assertEquals(
-            setOf("status", "error", "autoConnect", "connectedSince", "rxBytes", "txBytes", "lastHandshake", "server", "assignedIp", "appVersion", "platform"),
+            setOf(
+                "status", "error", "autoConnect", "connectedSince", "rxBytes", "txBytes", "lastHandshake", "server", "assignedIp",
+                "appVersion", "platform", "servers", "serverMode",
+            ),
             json.keys().asSequence().toSet(),
         )
         assertEquals("connected", json.getString("status"))
@@ -153,6 +156,67 @@ class VpnStateTest {
         val server = json.getJSONObject("server")
         assertEquals(setOf("url", "name", "location", "endpoint"), server.keys().asSequence().toSet())
         assertEquals(url, server.getString("url"))
+        assertEquals("auto", json.getString("serverMode"))
+        assertEquals(0, json.getJSONArray("servers").length())
+    }
+
+    @Test
+    fun serverListJsonMatchesTheContract() {
+        val entries = listOf(
+            ServerEntry(url, "Стрекоза", "Амстердам", 42, ServerStatus.ACTIVE),
+            ServerEntry("https://b.example.com", null, null, null, ServerStatus.UNKNOWN),
+            ServerEntry("https://c.example.com", "C", null, 7, ServerStatus.AVAILABLE),
+            ServerEntry("https://d.example.com", null, "Хельсинки", null, ServerStatus.DOWN),
+        )
+        val json = idle.on(Event.Servers(entries, ServerMode.MANUAL)).toJson("1.0.0")
+        assertEquals("manual", json.getString("serverMode"))
+        val servers = json.getJSONArray("servers")
+        assertEquals(4, servers.length())
+        for (index in 0 until servers.length()) {
+            val entry = servers.getJSONObject(index)
+            assertEquals(setOf("url", "name", "location", "latencyMs", "status"), entry.keys().asSequence().toSet())
+            assertEquals(entries[index].url, entry.getString("url"))
+        }
+        assertEquals(listOf("active", "unknown", "available", "down"), (0 until 4).map { servers.getJSONObject(it).getString("status") })
+        assertEquals(42L, servers.getJSONObject(0).getLong("latencyMs"))
+        assertEquals("Амстердам", servers.getJSONObject(0).getString("location"))
+        // Unknown values are explicit nulls, never missing keys.
+        for (key in listOf("name", "location", "latencyMs")) assertTrue(key, servers.getJSONObject(1).isNull(key))
+        assertEquals(listOf("active", "available", "down", "unknown"), ServerStatus.entries.map { it.wire })
+        assertEquals(listOf("auto", "manual"), ServerMode.entries.map { it.wire })
+    }
+
+    @Test
+    fun errorCarriesWhetherTheClientKeepsTrying() {
+        val retrying = idle.on(Event.SessionStarted, Event.Failed(VpnError("all_servers_down", "Сейчас ни один сервер не отвечает.", retrying = true)))
+        val json = retrying.toJson("1.0.0").getJSONObject("error")
+        assertEquals(setOf("code", "message", "retrying"), json.keys().asSequence().toSet())
+        assertEquals(true, json.getBoolean("retrying"))
+        assertEquals("all_servers_down", json.getString("code"))
+        assertEquals(false, idle.on(Event.Failed(error)).toJson("1.0.0").getJSONObject("error").getBoolean("retrying"))
+    }
+
+    @Test
+    fun activeServerAndServerListEvents() {
+        val enrolled = idle.on(Event.SessionStarted, Event.Enrolled(Fixtures.enrollment()))
+        assertEquals("10.66.0.7", enrolled.assignedIp)
+        // The same server described again keeps the address; another server drops it.
+        assertEquals("10.66.0.7", enrolled.on(Event.ActiveServer(ServerInfo(url, "Стрекоза", "Амстердам", null))).assignedIp)
+        val other = enrolled.on(Event.ActiveServer(ServerInfo("https://b.example.com", "B", null, null)))
+        assertNull(other.assignedIp)
+        assertEquals("https://b.example.com", other.server.url)
+        assertEquals(Status.CONNECTING, other.status)
+
+        // Neither means anything before a server is configured.
+        val setup = VpnState(status = Status.SETUP)
+        assertSame(setup, setup.on(Event.ActiveServer(ServerInfo(url))))
+        assertSame(setup, setup.on(Event.Servers(listOf(ServerEntry(url)), ServerMode.MANUAL)))
+
+        // Changing the root server empties the list until the engine publishes the new one.
+        val listed = idle.on(Event.Servers(listOf(ServerEntry(url)), ServerMode.MANUAL))
+        val changed = listed.on(Event.ServerChanged("https://other.example.com"))
+        assertEquals(emptyList<ServerEntry>(), changed.servers)
+        assertEquals(ServerMode.AUTO, changed.serverMode)
     }
 
     @Test

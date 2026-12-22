@@ -131,4 +131,30 @@ class InviteTest {
     fun displayHost() {
         assertEquals("vpn.example.com:8443", ServerRef("https://vpn.example.com:8443", null).displayHost)
     }
+
+    @Test
+    fun originsAsServersAdvertiseThem() {
+        assertEquals("https://vpn.example.com", Invite.parseOrigin("https://vpn.example.com"))
+        assertEquals("https://vpn.example.com", Invite.parseOrigin("  https://VPN.Example.com/  "))
+        assertEquals("https://vpn.example.com:8443", Invite.parseOrigin("https://vpn.example.com:8443"))
+        assertEquals("http://203.0.113.5:8080", Invite.parseOrigin("http://203.0.113.5:8080/"))
+        assertEquals("https://[2001:db8::1]:8443", Invite.parseOrigin("https://[2001:db8::1]:8443"))
+    }
+
+    @Test
+    fun originsAreNothingButSchemeHostAndPort() {
+        val bad = listOf(
+            "", " ", "vpn.example.com", "vpn.example.com:8443", "//vpn.example.com", "ftp://vpn.example.com", "strekoza://connect?server=https://vpn.example.com",
+            "https://vpn.example.com/path", "https://vpn.example.com//", "https://vpn.example.com/?a=1", "https://vpn.example.com?a=1",
+            "https://vpn.example.com/#k=key", "https://vpn.example.com#k=key", "https://user@vpn.example.com", "https://user:pw@vpn.example.com",
+            "https://vpn.example.com\nhttps://evil.example.com", "https://vpn.example.com\u0000", "https://", "https:///", "https://vpn example.com",
+            "https://vpn.example.com:0", "https://vpn.example.com:99999", "https://" + "a".repeat(5_000) + ".example.com",
+        )
+        for (input in bad) assertNull(input, Invite.parseOrigin(input))
+        // What it returns is stable: parsing the result gives the result.
+        for (input in listOf("https://VPN.example.com/", "http://10.0.2.2:8080")) {
+            val origin = Invite.parseOrigin(input)!!
+            assertEquals(origin, Invite.parseOrigin(origin))
+        }
+    }
 }

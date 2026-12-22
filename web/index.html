@@ -6,7 +6,7 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#000000">
   <title>Стрекоза VPN — скачали и защищены</title>
-  <meta name="description" content="VPN на WireGuard, который подключается сам: скачайте приложение для Android, Windows или Linux — без регистрации и настроек.">
+  <meta name="description" content="VPN на AmneziaWG — это WireGuard с маскировкой трафика. Подключается сам: скачайте приложение для Android, Windows или Linux — без регистрации и настроек.">
   <link rel="icon" href="shared/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="shared/fonts.css">
   <link rel="stylesheet" href="shared/tokens.css">
@@ -56,7 +56,7 @@
             </a>
             <a class="btn btn--tint-blue btn--lg" href="#download">Другие устройства</a>
           </div>
-          <p class="hero__meta" id="hero-meta">Android, Windows и Linux. iPhone и Mac — через WireGuard.</p>
+          <p class="hero__meta" id="hero-meta">Android, Windows и Linux. iPhone и Mac — через приложение AmneziaWG.</p>
         </div>
 
         <div class="hero__stage" id="stage">
@@ -98,7 +98,7 @@
       <dl class="container facts__grid">
         <div class="facts__cell">
           <dt>Протокол</dt>
-          <dd>WireGuard</dd>
+          <dd>AmneziaWG</dd>
         </div>
         <div class="facts__cell">
           <dt>Шифрование</dt>
@@ -131,19 +131,19 @@
             <span class="steps__beacon" aria-hidden="true"></span>
             <span class="steps__num" aria-hidden="true">01</span>
             <h3 class="h3">Скачайте</h3>
-            <p>Установщик для Android, Windows или Linux. Адрес сервера уже внутри приложения.</p>
+            <p>Установщик для Android, Windows или Linux. Если адрес сервера не вшит в сборку, приложение один раз спросит ссылку.</p>
           </li>
           <li class="steps__item">
             <span class="steps__beacon" aria-hidden="true"></span>
             <span class="steps__num" aria-hidden="true">02</span>
             <h3 class="h3">Откройте</h3>
-            <p>Система один раз спросит разрешение на VPN. Это единственный вопрос.</p>
+            <p>Система один раз спросит разрешение на VPN, на компьютере — права администратора.</p>
           </li>
           <li class="steps__item">
             <span class="steps__beacon" aria-hidden="true"></span>
             <span class="steps__num" aria-hidden="true">03</span>
             <h3 class="h3">Готово</h3>
-            <p>Приложение само создаёт ключ, получает адрес у сервера и поднимает туннель. Дальше подключается при каждом запуске и после смены сети.</p>
+            <p>Приложение само создаёт ключ, получает адрес у сервера и поднимает туннель. Дальше подключается при каждом запуске и после смены сети. Если серверов несколько, берёт самый быстрый и само переходит на другой, когда тот перестаёт отвечать.</p>
           </li>
         </ol>
 
@@ -182,7 +182,7 @@
             <span class="hangar__icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#sz-monitor"></use></svg></span>
             <div class="hangar__info">
               <h3 class="h3 hangar__name">Windows <span class="chip chip--blue hangar__yours" hidden><span class="chip__dot"></span>Ваше устройство</span></h3>
-              <p class="hangar__note">Windows 10 и 11, 64 бита. Установщик сам добавит WireGuard и один раз попросит права администратора.</p>
+              <p class="hangar__note">Windows 10 и 11, 64 бита. Установщик сам добавит движок AmneziaWG и один раз попросит права администратора.</p>
             </div>
             <div class="hangar__actions" data-actions>
               <span class="btn btn--ghost" aria-disabled="true">Скоро</span>
@@ -198,11 +198,11 @@
               <span class="btn btn--ghost" aria-disabled="true">Скоро</span>
             </div>
           </li>
-          <li class="hangar__row" id="download-wireguard" data-platform="wireguard">
+          <li class="hangar__row" id="download-amneziawg" data-platform="amneziawg">
             <span class="hangar__icon hangar__icon--red" aria-hidden="true"><svg class="icon" focusable="false"><use href="#sz-qr"></use></svg></span>
             <div class="hangar__info">
               <h3 class="h3 hangar__name">iPhone, iPad, Mac, роутер <span class="chip chip--blue hangar__yours" hidden><span class="chip__dot"></span>Ваше устройство</span></h3>
-              <p class="hangar__note">Через официальное приложение WireGuard. Страница создаст конфигурацию и QR-код прямо в браузере.</p>
+              <p class="hangar__note">Через приложение AmneziaWG: обычный WireGuard не подойдёт. Страница создаст конфигурацию и QR-код прямо в браузере.</p>
             </div>
             <div class="hangar__actions">
               <a class="btn btn--tint-red" href="./setup/" data-setup-link>
@@ -240,7 +240,7 @@
             <ul class="ledger__list">
               <li>Публичный ключ устройства и адрес, выданный ему в туннеле.</li>
               <li>Название устройства и платформу, которые сообщило приложение, и время, когда оно выходило на связь.</li>
-              <li>Ваш текущий IP-адрес и объём трафика: это счётчики WireGuard, без истории.</li>
+              <li>Ваш текущий IP-адрес и объём трафика: это счётчики туннеля, без истории.</li>
             </ul>
           </div>
           <div class="ledger__col ledger__col--blind">
@@ -259,14 +259,14 @@
   <footer class="footer">
     <div class="container footer__row">
       <div>
-        <p class="footer__note">Стрекоза VPN — клиент и сервер на WireGuard. Сервер хранит только список подключённых устройств и не записывает трафик. Рекламы и аккаунтов нет.</p>
+        <p class="footer__note">Стрекоза VPN — клиент и сервер на AmneziaWG: это WireGuard с маскировкой трафика. Маскировка снижает риск блокировки по сигнатуре, но не гарантирует доступ у любого оператора. Сервер хранит только список подключённых устройств и не записывает трафик. Рекламы и аккаунтов нет.</p>
       </div>
       <nav class="footer__links" aria-label="Служебные страницы">
         <a href="./setup/" data-setup-link>Ручная настройка</a>
         <a href="./app/">Демо приложения</a>
         <a href="./admin/">Панель владельца</a>
       </nav>
-      <p class="footer__legal">WireGuard — зарегистрированный товарный знак Джейсона А. Доненфельда.</p>
+      <p class="footer__legal">WireGuard — зарегистрированный товарный знак Джейсона А. Доненфельда. AmneziaWG — сторонний проект; Стрекоза VPN с ним не связана.</p>
     </div>
   </footer>
 

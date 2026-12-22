@@ -1,9 +1,9 @@
-// Run: node --test web/assets/test/site.test.js
+// Run: node --test "tests/web/**/*.test.js"
 'use strict';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const Site = require('../site.js');
+const Site = require('../../../web/assets/site.js');
 
 const NBSP = '\u00a0';
 

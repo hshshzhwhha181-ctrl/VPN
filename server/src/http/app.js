@@ -2,6 +2,7 @@
 
 import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
+import { AWG_PROTOCOL } from '../awg.js';
 import { isEndpointHost } from '../config.js';
 import { isUsablePublicKey } from '../keys.js';
 import { PoolExhaustedError } from '../peers.js';
@@ -19,13 +20,15 @@ const COMMON_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
 };
-// The site is self-contained: same-origin resources plus inline styles/scripts.
-// Its pages may frame each other (the landing page can embed the app demo),
-// but no other origin may frame them.
+// The site is self-contained: same-origin resources only. No page carries an
+// inline script or an inline event handler, so scripts are limited to files
+// of this origin; inline styles stay allowed.
+// Its pages may frame each other (the landing page embeds the app demo), but
+// no other origin may frame them.
 const SITE_HEADERS = {
   'X-Frame-Options': 'SAMEORIGIN',
   'Content-Security-Policy':
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
     "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; " +
     "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'",
 };
@@ -34,7 +37,7 @@ const API_HEADERS = {
   'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
 };
 
-export function createHttpServer({ config, store, peers, log, version, now = Date.now }) {
+export function createHttpServer({ config, store, peers, awg, log, version, now = Date.now }) {
   const enrollLimiter = new RateLimiter({ perMinute: config.rateLimitPerMin, now });
   const adminFailureLimiter = new RateLimiter({ perMinute: ADMIN_FAILURES_PER_MIN, now });
 
@@ -84,6 +87,12 @@ export function createHttpServer({ config, store, peers, log, version, now = Dat
         endpoint: endpointFor(req),
         publicKey: store.server.publicKey,
         releasesUrl: config.releasesUrl,
+        // Lets a client tell before enrolling whether it can speak to this
+        // server: the tunnel protocol and the generation of its parameters.
+        protocol: AWG_PROTOCOL,
+        awg: awg.v,
+        // Every server of the fleet, for automatic failover in the clients.
+        servers: config.serverList,
       });
     }
     if (rawPath === '/api/v1/enroll') {
@@ -152,6 +161,7 @@ export function createHttpServer({ config, store, peers, log, version, now = Dat
         location: config.serverLocation,
       },
       presharedKey: peer.presharedKey,
+      awg,
     });
   }
 

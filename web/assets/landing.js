@@ -38,7 +38,7 @@
   var APPS = { android: 'Android', windows: 'Windows', linux: 'Linux' };
   var platform = Site.detectPlatform();
   var hasApp = APPS.hasOwnProperty(platform);
-  var viaWireGuard = platform === 'ios' || platform === 'macos';
+  var viaAmneziaWG = platform === 'ios' || platform === 'macos';
   // Read once: in-page anchors replace the fragment later.
   var inviteKey = Site.inviteKey(global.location.hash);
   var setupHref = Site.pageHref('./setup/') + (inviteKey ? '#k=' + encodeURIComponent(inviteKey) : '');
@@ -71,18 +71,18 @@
   }
 
   (function markOwnDevice() {
-    var row = byId('download-' + (viaWireGuard ? 'wireguard' : platform));
+    var row = byId('download-' + (viaAmneziaWG ? 'amneziawg' : platform));
     if (row) {
       row.classList.add('is-yours');
       row.querySelector('.hangar__yours').hidden = false;
     }
     if (hasApp) {
       setCta('Скачать для ' + APPS[platform], '#download-' + platform);
-    } else if (viaWireGuard) {
-      setCta('Настроить через WireGuard', setupHref, { icon: 'qr' });
+    } else if (viaAmneziaWG) {
+      setCta('Настроить через AmneziaWG', setupHref, { icon: 'qr' });
       heroMeta.textContent = platform === 'ios' ?
-        'На iPhone и iPad — через официальное приложение WireGuard: страница покажет QR-код.' :
-        'На Mac — через официальное приложение WireGuard: страница создаст файл конфигурации.';
+        'На iPhone и iPad — через приложение AmneziaWG: страница покажет QR-код.' :
+        'На Mac — через приложение AmneziaWG: страница создаст файл конфигурации.';
     }
   })();
 

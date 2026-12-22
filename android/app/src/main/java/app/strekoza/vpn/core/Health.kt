@@ -1,13 +1,13 @@
 package app.strekoza.vpn.core
 
 /**
- * Judges tunnel health from the age of the last WireGuard handshake.
+ * Judges tunnel health from the age of the last handshake.
  *
- * A healthy peer with a persistent keepalive re-handshakes about every two minutes, and WireGuard
- * itself rejects a session after 180 s, so an older handshake means no traffic is flowing. The
- * verdict only escalates to [Health.STALLED] after the tunnel has been observed unhealthy for
- * [graceMs] of *awake* time: right after the tunnel comes up, or after the device wakes from deep
- * sleep, the handshake is legitimately missing or old for a few seconds.
+ * AmneziaWG keeps WireGuard's timers: a healthy peer with a persistent keepalive re-handshakes
+ * about every two minutes and a session is rejected after 180 s, so an older handshake means no
+ * traffic is flowing. The verdict only escalates to [Health.STALLED] after the tunnel has been
+ * observed unhealthy for [graceMs] of *awake* time: right after the tunnel comes up, or after the
+ * device wakes from deep sleep, the handshake is legitimately missing or old for a few seconds.
  */
 class HandshakeMonitor(
     private val staleAfterMs: Long = 180_000,
@@ -38,7 +38,7 @@ class HandshakeMonitor(
 }
 
 /**
- * Session traffic totals. wireguard-go counts from zero every time the tunnel is (re)started,
+ * Session traffic totals. amneziawg-go counts from zero every time the tunnel is (re)started,
  * while the UI shows totals for the whole session, so restarts are folded into a running base.
  */
 class TrafficCounter {

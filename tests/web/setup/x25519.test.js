@@ -1,10 +1,10 @@
-// Run: node --test web/setup/test/*.test.js
+// Run: node --test "tests/web/**/*.test.js"
 'use strict';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const nodeCrypto = require('node:crypto');
-const X25519 = require('../x25519.js');
+const X25519 = require('../../../web/setup/x25519.js');
 
 const hex = (text) => Uint8Array.from(Buffer.from(text, 'hex'));
 const toHex = (bytes) => Buffer.from(bytes).toString('hex');

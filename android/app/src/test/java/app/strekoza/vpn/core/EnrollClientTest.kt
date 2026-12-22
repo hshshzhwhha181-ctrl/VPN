@@ -48,7 +48,7 @@ class EnrollClientTest {
         ServerRef("http://127.0.0.1:${server.port}", enrollKey),
         deviceKey,
         "Pixel 8 \"Стрекоза\"",
-        pin,
+        setOfNotNull(pin),
     )
 
     private fun failure(request: EnrollClient.Request = request()): VpnFailure = try {
@@ -178,8 +178,26 @@ class EnrollClientTest {
     }
 
     @Test
+    fun responseWithoutObfuscationIsNeverAccepted() {
+        respond = { Response(200, Fixtures.response(root = { remove("awg") })) }
+        assertEquals(ErrorCode.BAD_RESPONSE, failure().code)
+        respond = { Response(200, Fixtures.response(awg = { put("h2", "7\nendpoint=203.0.113.9:1") })) }
+        assertEquals(ErrorCode.BAD_RESPONSE, failure().code)
+    }
+
+    @Test
+    fun newerParameterGenerationIsFinalAndAsksForAnUpdate() {
+        respond = { Response(200, Fixtures.response(awg = { put("v", 2) })) }
+        val failure = failure()
+        assertEquals(ErrorCode.UPDATE_REQUIRED, failure.code)
+        assertEquals("update_required", failure.code.code)
+        assertFalse(failure.retryable)
+        assertEquals("not hammered: one request", 1, hits.get())
+    }
+
+    @Test
     fun pinnedServerKeyMismatchIsFinal() {
-        val pin = com.wireguard.crypto.KeyPair().publicKey.toBase64()
+        val pin = org.amnezia.awg.crypto.KeyPair().publicKey.toBase64()
         val failure = failure(request(pin = pin))
         assertEquals(ErrorCode.SERVER_KEY_MISMATCH, failure.code)
         assertFalse(failure.retryable)

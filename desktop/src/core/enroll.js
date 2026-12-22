@@ -6,7 +6,9 @@
 
 const http = require('node:http');
 const https = require('node:https');
-const { normalizeEnrollment, normalizeInfo, normalizeServerUrl, isKey, isPlainObject, ValidationError } = require('./validate');
+const {
+  normalizeEnrollment, normalizeInfo, normalizeServerUrl, isKey, isPlainObject, ValidationError, AWG_GENERATION, AWG_PROTOCOL,
+} = require('./validate');
 
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_RETRY_AFTER_SECONDS = 3600;
@@ -18,6 +20,8 @@ const ERRORS = {
   tls: ['Не удалось проверить сертификат сервера.', false],
   bad_response: ['Сервер прислал некорректный ответ.', true],
   pin_mismatch: ['Ключ сервера не совпадает с ожидаемым. Подключение отменено.', false],
+  update_required: ['Эта версия приложения устарела. Обновите приложение, чтобы подключиться.', false],
+  unsupported_server: ['Этот сервер не поддерживает защищённый протокол приложения.', false],
   bad_request: ['Сервер отклонил запрос этого устройства.', false],
   invalid_public_key: ['Сервер отклонил ключ этого устройства.', false],
   enroll_key_required: ['Для этого сервера нужна ссылка-приглашение с ключом.', false],
@@ -33,14 +37,24 @@ const TLS_ERROR_CODES = new Set([
   'ERR_TLS_CERT_ALTNAME_INVALID', 'CERT_NOT_YET_VALID',
 ]);
 
+// Codes that describe this client's own findings; a server cannot claim them.
+const LOCAL_CODES = new Set(['network', 'timeout', 'tls', 'bad_response', 'pin_mismatch', 'update_required', 'unsupported_server']);
+
 class EnrollError extends Error {
-  constructor(code, { retryAfterMs = null, cause } = {}) {
+  /**
+   * @param {string} code
+   * @param {object} [details]
+   * @param {number|null} [details.retryAfterMs]  the server's Retry-After, if any
+   * @param {number|null} [details.status]        HTTP status of the refusal, if there was a response
+   */
+  constructor(code, { retryAfterMs = null, status = null, cause } = {}) {
     const [message, retryable] = ERRORS[code];
     super(message, { cause });
     this.name = 'EnrollError';
     this.code = code;
     this.retryable = retryable;
     this.retryAfterMs = retryAfterMs;
+    this.status = status;
   }
 }
 
@@ -106,17 +120,17 @@ function errorFromResponse(response) {
     // Not JSON: classified by HTTP status below.
   }
   if (response.status === 429) code = 'rate_limited';
-  if (!Object.hasOwn(ERRORS, code) || ['network', 'timeout', 'tls', 'bad_response', 'pin_mismatch'].includes(code)) {
+  if (!Object.hasOwn(ERRORS, code) || LOCAL_CODES.has(code)) {
     code = response.status >= 500 ? 'internal' : 'bad_response';
   }
-  return new EnrollError(code, { retryAfterMs: parseRetryAfter(response.headers['retry-after']) });
+  return new EnrollError(code, { retryAfterMs: parseRetryAfter(response.headers['retry-after']), status: response.status });
 }
 
 /**
  * @param {object} options
  * @param {string} options.serverUrl        base URL, http(s)
  * @param {string|null} [options.enrollKey] sent as X-Enroll-Key when set
- * @param {string|null} [options.pinnedPublicKey] expected server WireGuard public key
+ * @param {string[]} [options.pinnedPublicKeys] accepted server public keys; empty = no pinning
  * @param {number} [options.timeoutMs]      per-attempt deadline
  * @param {number} [options.retries]        extra attempts after the first one
  * @param {number} [options.backoffMs]      first retry delay; doubles each time, plus jitter
@@ -124,7 +138,7 @@ function errorFromResponse(response) {
 function createEnrollClient({
   serverUrl,
   enrollKey = null,
-  pinnedPublicKey = null,
+  pinnedPublicKeys = [],
   timeoutMs = 8000,
   retries = 2,
   backoffMs = 500,
@@ -132,7 +146,7 @@ function createEnrollClient({
   random = Math.random,
 }) {
   const base = normalizeServerUrl(serverUrl);
-  if (pinnedPublicKey !== null && !isKey(pinnedPublicKey)) throw new ValidationError('invalid pinned key');
+  if (!Array.isArray(pinnedPublicKeys) || !pinnedPublicKeys.every(isKey)) throw new ValidationError('invalid pinned key');
 
   async function call(path, options) {
     const url = new URL(path, base);
@@ -154,21 +168,26 @@ function createEnrollClient({
   }
 
   function checkPin(publicKey) {
-    if (pinnedPublicKey !== null && publicKey !== pinnedPublicKey) throw new EnrollError('pin_mismatch');
+    if (pinnedPublicKeys.length > 0 && !pinnedPublicKeys.includes(publicKey)) throw new EnrollError('pin_mismatch');
   }
 
   function validated(normalize, body) {
     try {
       return normalize(body);
     } catch (cause) {
-      throw new EnrollError('bad_response', { cause });
+      throw new EnrollError(cause?.code === 'update_required' ? 'update_required' : 'bad_response', { cause });
     }
   }
 
   return {
-    /** GET /api/v1/info */
+    /**
+     * GET /api/v1/info. Resolves only for a server this client can use: one
+     * that speaks AmneziaWG with a parameter generation known here.
+     */
     async info() {
       const info = validated(normalizeInfo, await call('/api/v1/info', { method: 'GET', headers: { accept: 'application/json' } }));
+      if (info.protocol !== AWG_PROTOCOL) throw new EnrollError('unsupported_server');
+      if (info.awg !== AWG_GENERATION) throw new EnrollError(info.awg !== null && info.awg > AWG_GENERATION ? 'update_required' : 'unsupported_server');
       checkPin(info.publicKey);
       return info;
     },

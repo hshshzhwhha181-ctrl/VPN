@@ -14,17 +14,23 @@ usage() {
   revoke <ключ>    отключить устройство по публичному ключу
   info             сведения о сервере
   invite           показать ссылку-приглашение
-  summary          адрес сайта, приглашение, токен администратора
-                   и значения для сборки приложений
+  summary          адрес сайта, приглашение, токен администратора,
+                   значения для сборки приложений и команда для
+                   подключения следующего сервера
+  servers          показать список серверов группы (SERVER_LIST)
+  servers set АДРЕС1,АДРЕС2,…
+                   задать список серверов и перезапустить сервер
+  servers clear    очистить список (сервер один)
   rotate-key       сменить ключ приглашения
 USAGE
 }
 
 summary() {
-  local key pubkey
+  local key pubkey urls next_key
   key=$(env_get ENROLL_KEY)
   pubkey=$(server_public_key) || true
   [ -n "$pubkey" ] || die "сервер не отвечает. Проверьте: docker compose ps"
+  urls=$(fleet_urls)
 
   say "Сайт:                 $(site_url)"
   say "Ссылка-приглашение:   $(invite_link)"
@@ -34,15 +40,89 @@ summary() {
   say "Токен администратора: $(env_get ADMIN_TOKEN)"
   say ""
   say "Значения для сборки приложений (переменные CI):"
-  say "  VPN_SERVER_URL=$(site_url)"
+  say "  VPN_SERVER_URLS=$urls"
   say "  VPN_ENROLL_KEY=$key"
-  say "  VPN_SERVER_PUBKEY=$pubkey"
+  say "  VPN_SERVER_PUBKEYS=$pubkey"
+  say "Если серверов несколько: в VPN_SERVER_URLS добавьте адреса остальных"
+  say "серверов через запятую, в VPN_SERVER_PUBKEYS — их публичные ключи через"
+  say "запятую (у каждого сервера ключ свой, его показывает strekozactl summary"
+  say "на том сервере). VPN_ENROLL_KEY у всех серверов один."
   if [ -z "$(env_get DOMAIN)" ]; then
     say ""
     say "Внимание: домен не задан, сайт и регистрация устройств работают по"
-    say "незашифрованному HTTP. Обязательно укажите VPN_SERVER_PUBKEY при сборке"
+    say "незашифрованному HTTP. Обязательно укажите VPN_SERVER_PUBKEYS при сборке"
     say "приложений — тогда подменить сервер по дороге не получится."
   fi
+
+  if [ -n "$key" ]; then
+    next_key="--enroll-key $key"
+  else
+    next_key="--no-enroll-key"
+  fi
+  say ""
+  say "Добавить ещё один сервер. На новом сервере, в каталоге server/, выполните:"
+  say "  sudo ./install.sh $next_key --servers $urls"
+  say "Он возьмёт тот же ключ приглашения и сам допишет себя в список серверов."
+  if [ "$urls" != "$(site_url)" ]; then
+    say ""
+    say "Чтобы приложения узнавали обо всех серверах, список должен быть одинаковым"
+    say "на каждом из них. На остальных серверах группы выполните:"
+    say "  strekozactl servers set $urls"
+  fi
+}
+
+servers_show() {
+  local list
+  list=$(env_get SERVER_LIST)
+  if [ -z "$list" ]; then
+    say "Список серверов не задан: приложения знают только этот сервер."
+    say "Задать: strekozactl servers set АДРЕС1,АДРЕС2,…"
+    return
+  fi
+  say "Серверы группы (SERVER_LIST):"
+  say "  ${list//,/$'\n'  }"
+}
+
+# Writes SERVER_LIST and restarts the server; a value the server refuses is
+# rolled back, so a typo never leaves the server down.
+servers_apply() {
+  local list=$1 previous
+  previous=$(env_get SERVER_LIST)
+  env_set SERVER_LIST "$list"
+  say "Перезапускаю сервер…"
+  compose up -d vpn
+  if ! wait_healthy; then
+    env_set SERVER_LIST "$previous"
+    compose up -d vpn || true
+    die "сервер не запустился с новым списком, прежний список возвращён. Журнал: docker compose logs vpn"
+  fi
+}
+
+servers() {
+  local list
+  case "${1:-}" in
+    "")
+      servers_show
+      ;;
+    set)
+      [ -n "${2:-}" ] || die "укажите адреса через запятую: strekozactl servers set https://vpn1.example.com,https://vpn2.example.com"
+      list=$(normalize_server_list "$2") || exit 1
+      [ -n "$list" ] || die "список пуст. Чтобы очистить его: strekozactl servers clear"
+      servers_apply "$list"
+      servers_show
+      say ""
+      say "Приложения узнают о новых серверах при следующем запуске. Задайте тот же"
+      say "список на остальных серверах группы."
+      ;;
+    clear)
+      servers_apply ""
+      say "Список серверов очищен."
+      ;;
+    *)
+      usage >&2
+      exit 2
+      ;;
+  esac
 }
 
 rotate_key() {
@@ -56,6 +136,11 @@ rotate_key() {
   say "Уже подключённые устройства останутся в списке, но приложения со старым"
   say "ключом больше не смогут зарегистрироваться. Пересоберите их с"
   say "VPN_ENROLL_KEY=$(env_get ENROLL_KEY)"
+  if [ -n "$(env_get SERVER_LIST)" ]; then
+    say ""
+    say "Ключ у всех серверов группы должен совпадать. На каждом из остальных"
+    say "серверов выполните: sudo ./install.sh --enroll-key $(env_get ENROLL_KEY)"
+  fi
 }
 
 [ -f "$ENV_FILE" ] || die "не найден $ENV_FILE. Сначала запустите install.sh"
@@ -69,6 +154,10 @@ case "${1:-}" in
     ;;
   summary)
     summary
+    ;;
+  servers)
+    shift
+    servers "$@"
     ;;
   rotate-key)
     rotate_key

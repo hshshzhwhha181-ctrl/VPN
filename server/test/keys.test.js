@@ -11,13 +11,17 @@ import {
 
 const hexToKey = (hex) => Buffer.from(hex, 'hex').toString('base64');
 
-function hasWg() {
-  try {
-    execFileSync('wg', ['--version'], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
+// `awg` and stock `wg` derive keys identically; either one will do.
+function keyTool() {
+  for (const tool of ['awg', 'wg']) {
+    try {
+      execFileSync(tool, ['--version'], { stdio: 'ignore' });
+      return tool;
+    } catch {
+      // Not installed.
+    }
   }
+  return null;
 }
 
 test('public key derivation matches the RFC 7748 X25519 vectors', () => {
@@ -72,10 +76,11 @@ test('key validation rejects everything that is not a 32-byte base64 key', () =>
   assert.throws(() => publicKeyFromPrivate('nope'), TypeError);
 });
 
-test('derivation agrees with `wg pubkey`', { skip: !hasWg() && 'wg tool is not installed' }, () => {
+test('derivation agrees with `awg pubkey` / `wg pubkey`', { skip: keyTool() === null && 'neither awg nor wg is installed' }, () => {
+  const tool = keyTool();
   for (let i = 0; i < 5; i += 1) {
     const privateKey = generatePrivateKey();
-    const expected = execFileSync('wg', ['pubkey'], { input: `${privateKey}\n` }).toString().trim();
+    const expected = execFileSync(tool, ['pubkey'], { input: `${privateKey}\n` }).toString().trim();
     assert.equal(publicKeyFromPrivate(privateKey), expected);
   }
 });

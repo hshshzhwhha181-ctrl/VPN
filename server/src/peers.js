@@ -1,5 +1,5 @@
 // Peer registry: enroll, revoke, expiry. Every mutation runs under one mutex,
-// so address allocation, the WireGuard interface and the state file never
+// so address allocation, the tunnel interface and the state file never
 // disagree and two concurrent enrolls can never receive the same address.
 
 import { generatePresharedKey } from './keys.js';
@@ -30,7 +30,7 @@ export class PeerService {
   }
 
   // Validates stored addresses against the configured pool and makes the
-  // WireGuard interface match the state file.
+  // tunnel interface match the state file.
   async init() {
     for (const peer of this.#store.peers.values()) {
       const offset = this.#config.pool.offsetOf(peer.address);
@@ -46,6 +46,7 @@ export class PeerService {
     await this.#backend.sync({
       privateKey: this.#store.server.privateKey,
       listenPort: this.#config.wgPort,
+      awg: this.#store.awg,
       peers: [...this.#store.peers.values()].map((peer) => this.#wgPeer(peer)),
     });
   }
@@ -123,7 +124,7 @@ export class PeerService {
       if (this.#config.peerTtlDays === 0) return 0;
       const deadline = this.#now() - this.#config.peerTtlDays * DAY_MS;
       const stats = await this.#backend.stats();
-      // WireGuard forgets handshake times when the interface is recreated, so
+      // The engine forgets handshake times when the interface is recreated, so
       // they are folded into lastSeenAt: a restart must not make devices that
       // were in use look silent.
       let refreshed = false;

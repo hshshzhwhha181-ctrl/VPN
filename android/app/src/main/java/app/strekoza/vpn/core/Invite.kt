@@ -27,6 +27,20 @@ object Invite {
         return if (text.startsWith("$DEEP_LINK_SCHEME://", ignoreCase = true)) parseDeepLink(text) else parseUrl(text)
     }
 
+    /**
+     * A server address as servers advertise them to each other and as they are baked into a
+     * build: `http(s)://host[:port]` and nothing else - no credentials, path, query or fragment.
+     * Returns the normalised origin, or null.
+     */
+    fun parseOrigin(input: String): String? {
+        val text = input.trim()
+        val schemeEnd = text.indexOf("://")
+        if (schemeEnd < 0 || text.length > MAX_INPUT || text.any { it.isISOControl() }) return null
+        val afterAuthority = text.substring(schemeEnd + 3).dropWhile { it != '/' && it != '?' && it != '#' }
+        if (afterAuthority != "" && afterAuthority != "/") return null
+        return parseUrl(text)?.url
+    }
+
     /** Validates an enroll key on its own; it ends up in an HTTP header, so the charset is tight. */
     fun normalizeEnrollKey(key: String?): String? = key?.trim()?.takeIf { ENROLL_KEY.matches(it) }
 

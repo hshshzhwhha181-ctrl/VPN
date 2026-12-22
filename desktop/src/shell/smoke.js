@@ -67,4 +67,27 @@ function runSmoke({ app, win, controller, outPrefix }) {
   });
 }
 
-module.exports = { runSmoke };
+/**
+ * Development-only: with STREKOZA_STATE_LOG=<file> every change of status,
+ * server or server list is appended to that file as one JSON line, so a script
+ * can follow server selection and failover from outside.
+ */
+function logStates({ controller, file }) {
+  let last = null;
+  const write = (state) => {
+    const line = JSON.stringify({
+      status: state.status,
+      error: state.error,
+      server: state.server.url,
+      serverMode: state.serverMode,
+      servers: state.servers,
+    });
+    if (line === last) return;
+    last = line;
+    fs.appendFileSync(file, `${JSON.stringify({ at: Date.now(), ...JSON.parse(line) })}\n`);
+  };
+  controller.onState(write);
+  write(controller.getState());
+}
+
+module.exports = { runSmoke, logStates };

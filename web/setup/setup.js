@@ -4,7 +4,9 @@
  * x25519.js, qr.js, wgconf.js from this folder.
  *
  * Flow: keypair in the browser -> POST ../api/v1/enroll with the public key
- * -> config text -> QR code, .conf download, copy. The keypair and the
+ * -> AmneziaWG config text -> QR code, .conf download, copy. Nothing is shown
+ * unless the answer passes WgConf.validateEnrollment, including its "awg"
+ * obfuscation profile: a config without it could never connect. The keypair and the
  * server's answer are kept in sessionStorage only, so a reload shows the same
  * config instead of taking another address; the private key is never sent.
  */
@@ -19,7 +21,10 @@
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var STORE_KEY = 'strekoza.setup.v1';
   var QR_BORDER = 4;
-  var DEVICE_NAMES = { ios: 'iPhone', macos: 'Mac', other: 'Роутер' };
+  var QR_MAX_M_VERSION = 20;     // above this the symbol is drawn at level L to keep modules large
+  var QR_NOTE = 'Наведите камеру из приложения AmneziaWG. Обычный WireGuard этот код не примет.';
+  var QR_TOO_LONG = 'Конфигурация не помещается в QR-код. Скачайте файл .conf и импортируйте его в AmneziaWG.';
+  var DEVICE_NAMES = { ios: 'iPhone', macos: 'Mac', android: 'Android', windows: 'Windows', other: 'Роутер' };
   var HEADER_SAFE = /^[\x21-\x7e]{1,256}$/;   // what may travel in X-Enroll-Key
   var OPENED_AS_FILE = global.location.protocol === 'file:';
 
@@ -41,6 +46,7 @@
     status: byId('status'),
     result: byId('result'),
     qr: byId('qr'),
+    qrNote: byId('qr-note'),
     outServer: byId('out-server'),
     outEndpoint: byId('out-endpoint'),
     outAddress: byId('out-address'),
@@ -204,6 +210,8 @@
     payload_too_large: ['Запрос слишком большой', 'Сократите название устройства и попробуйте ещё раз.'],
     internal: ['Ошибка на сервере', 'Попробуйте через минуту. Ключ сохранён, новый адрес не займётся.'],
     invalid_response: ['Сервер прислал некорректные данные', 'Конфигурация не создана. Сообщите владельцу сервера.'],
+    awg_missing: ['Сервер не прислал параметры маскировки', 'Конфигурация не создана: без них подключение не заработает. Сообщите владельцу — серверу нужно обновление.'],
+    update_required: ['Нужна новая версия страницы', 'Сервер прислал параметры маскировки, которых эта страница не знает. Обновите страницу; если не поможет, напишите владельцу сервера.'],
     bad_response: ['Непонятный ответ', 'Похоже, по этому адресу нет сервера Стрекозы или он обновляется.'],
     no_random: ['Браузер не может создать ключ', 'В нём нет безопасного генератора случайных чисел. Обновите браузер.'],
     opened_as_file: ['Страница открыта как файл', 'Без сервера адрес не получить. Откройте её по адресу сервера Стрекозы.']
@@ -241,8 +249,49 @@
 
   /* ---- Result ------------------------------------------------------------------ */
 
+  // Level M for ordinary configs. A long one (I1..I5, a long host name) is drawn
+  // at level L, which needs fewer modules; null when even that does not fit.
+  function encodeQr(text) {
+    try {
+      var medium = Strekoza.QR.encode(text, { ecc: 'M' });
+      if (medium.version <= QR_MAX_M_VERSION) {
+        return medium;
+      }
+    } catch (error) {
+      // too long for level M
+    }
+    try {
+      return Strekoza.QR.encode(text, { ecc: 'L' });
+    } catch (error) {
+      return null;
+    }
+  }
+
+  // On a low-density screen a module is only about 3 px wide. Scaled to a
+  // fraction (3.13 px) some modules come out a pixel wider than others, which
+  // decoders handle badly, so the code is snapped to whole device pixels there.
+  // Dense screens keep the fluid size: more pixels matter more than evenness.
+  function fitQr() {
+    var svg = el.qr.firstChild;
+    if (!svg || el.result.hidden) {
+      return;
+    }
+    var side = svg.viewBox.baseVal.width;
+    var box = global.getComputedStyle(el.qr);
+    var room = el.qr.clientWidth - parseFloat(box.paddingLeft) - parseFloat(box.paddingRight);
+    var ratio = global.devicePixelRatio || 1;
+    var perModule = room * ratio / side;
+    svg.style.width = perModule >= 2 && perModule < 4 ? (Math.floor(perModule) * side / ratio) + 'px' : '';
+  }
+
   function drawQr(text) {
-    var qr = Strekoza.QR.encode(text, { ecc: 'M' });
+    var qr = encodeQr(text);
+    el.qr.textContent = '';
+    el.qr.hidden = !qr;
+    el.qrNote.textContent = qr ? QR_NOTE : QR_TOO_LONG;
+    if (!qr) {
+      return;
+    }
     var side = qr.size + QR_BORDER * 2;
     var svg = doc.createElementNS(SVG_NS, 'svg');
     svg.setAttribute('viewBox', '0 0 ' + side + ' ' + side);
@@ -257,7 +306,6 @@
     modules.setAttribute('fill', '#000');
     svg.appendChild(background);
     svg.appendChild(modules);
-    el.qr.textContent = '';
     el.qr.appendChild(svg);
   }
 
@@ -287,6 +335,7 @@
 
     el.form.hidden = true;
     el.result.hidden = false;
+    fitQr();
     setTrace('all');
     setScene('done');
     if (moveFocus) {
@@ -377,7 +426,8 @@
       try {
         enrollment = WgConf.validateEnrollment(response);
       } catch (error) {
-        throw localError('invalid_response');
+        // 'awg_missing' and 'update_required' have their own wording
+        throw localError(ERRORS.hasOwnProperty(error.message) ? error.message : 'invalid_response');
       }
       // The raw answer is stored and validated again when it is read back.
       writeStore({ identity: identity, response: response, device: device, deviceName: deviceName });
@@ -419,11 +469,12 @@
   el.reset.addEventListener('click', resetAll);
 
   global.addEventListener('resize', applyScene);
+  global.addEventListener('resize', fitQr);
   Strekoza.Motion.onChange(applyScene);
 
   (function boot() {
     var platform = Site.detectPlatform();
-    selectDevice(platform === 'macos' ? 'macos' : 'ios');
+    selectDevice({ ios: 'ios', macos: 'macos', android: 'android', windows: 'windows', linux: 'other' }[platform] || 'ios');
     applyScene();
 
     var saved = readStore();
@@ -438,8 +489,10 @@
             deviceName: typeof saved.deviceName === 'string' ? saved.deviceName.slice(0, 64) : ''
           }, false);
         } catch (error) {
-          identity = null;
-          writeStore(null);
+          // The saved answer is not usable (for example, made before the server
+          // switched to AmneziaWG). The key stays: enrolling again with it
+          // returns the same address instead of taking a new one.
+          writeStore({ identity: identity });
         }
       }
     }

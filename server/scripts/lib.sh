@@ -91,6 +91,47 @@ invite_link() {
   fi
 }
 
+# Normalises a comma-separated list of server base URLs the way the server
+# itself does (SERVER_LIST): lower-case origins without a trailing slash or a
+# default port, no duplicates, at most 16. Prints the result; on bad input
+# explains the problem on stderr and returns 1.
+normalize_server_list() {
+  local label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
+  local pattern="^https?://(${label}(\\.${label})*|\\[[0-9a-f:]+\\])(:[0-9]{1,5})?\$"
+  local entry result="" count=0 entries=()
+  IFS=',' read -r -a entries <<<"$1"
+  for entry in "${entries[@]}"; do
+    entry=${entry#"${entry%%[![:space:]]*}"}
+    entry=${entry%"${entry##*[![:space:]]}"}
+    [ -n "$entry" ] || continue
+    entry=${entry%/}
+    entry=${entry,,}
+    if ! [[ $entry =~ $pattern ]]; then
+      printf 'Ошибка: «%s» не похоже на адрес сервера. Нужен адрес вида https://vpn.example.com — без пути, параметров, логина и пароля.\n' "$entry" >&2
+      return 1
+    fi
+    case "$entry" in
+      https://*:443) entry=${entry%:443} ;;
+      http://*:80) entry=${entry%:80} ;;
+    esac
+    case ",$result," in
+      *",$entry,"*) continue ;;
+    esac
+    result=${result:+$result,}$entry
+    count=$((count + 1))
+  done
+  if [ "$count" -gt 16 ]; then
+    printf 'Ошибка: в списке серверов может быть не больше 16 адресов, указано %s.\n' "$count" >&2
+    return 1
+  fi
+  printf '%s' "$result"
+}
+
+# This server first, then the rest of SERVER_LIST: the value for VPN_SERVER_URLS.
+fleet_urls() {
+  normalize_server_list "$(site_url),$(env_get SERVER_LIST)" 2>/dev/null || site_url
+}
+
 server_public_key() {
   in_vpn wget -q -O - http://127.0.0.1:8080/api/v1/info | sed -n 's/.*"publicKey":"\([^"]*\)".*/\1/p'
 }

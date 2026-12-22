@@ -1,15 +1,15 @@
-// Run: node --test web/setup/test/*.test.js
+// Run: node --test "tests/web/**/*.test.js"
 // The round-trip tests decode our symbols with the independent decoder `jsqr`.
 // It is not a dependency of the repo: install it anywhere and point NODE_PATH
-// at it (NODE_PATH=/some/dir/node_modules node --test web/setup/test/*.test.js).
+// at it (NODE_PATH=/some/dir/node_modules node --test "tests/web/**/*.test.js").
 // Without it those tests are reported as skipped.
 'use strict';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const nodeCrypto = require('node:crypto');
-const QR = require('../qr.js');
-const WgConf = require('../wgconf.js');
+const QR = require('../../../web/setup/qr.js');
+const WgConf = require('../../../web/setup/wgconf.js');
 
 let jsQR = null;
 try {
@@ -73,17 +73,50 @@ function decodeWithZxing(qr) {
   return new zxing.QRCodeReader().decode(bitmap).getText();
 }
 
+const AWG = {
+  v: 1, jc: 4, jmin: 24, jmax: 87, s1: 123, s2: 22, s3: 40, s4: 12,
+  h1: '722277631-946167158', h2: '1678580771-1828181429', h3: '1459572522-1563351361', h4: '119074661-286572083'
+};
+
 const sampleConfig = WgConf.build('OLUAoQyr1fVI3aZ6t7n0wGq1EyqpuE6Qgktc0Yl3fGs=', {
   address: '10.66.0.214/32',
   address6: 'fd66:6666:6666::d6/128',
   dns: ['1.1.1.1', '1.0.0.1'],
   mtu: 1280,
+  awg: AWG,
   serverPublicKey: 'hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=',
   endpoint: 'vpn.example.com:51820',
   allowedIPs: ['0.0.0.0/0', '::/0'],
   persistentKeepalive: 25,
   presharedKey: '3p7bfXt9wbTTW2HC7OQ1Nz+DQ8hbeGdNrfx+FG+IK08='
 });
+
+// The longest config a server can cause without I1..I5: every number at its
+// widest, a full-length IPv6 address, four DNS servers, a preshared key.
+function widestConfig(host) {
+  return WgConf.build('OLUAoQyr1fVI3aZ6t7n0wGq1EyqpuE6Qgktc0Yl3fGs=', WgConf.validateEnrollment({
+    peer: {
+      address: '100.127.255.254/32',
+      address6: 'fd66:6666:6666:ffff:ffff:ffff:ffff:fffe/128',
+      dns: ['1.1.1.1', '1.0.0.1', '2606:4700:4700::1111', '2606:4700:4700::1001'],
+      mtu: 1280
+    },
+    server: {
+      publicKey: 'hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=',
+      endpoint: host + ':51820',
+      allowedIPs: ['0.0.0.0/0', '::/0'],
+      persistentKeepalive: 25,
+      name: 'Стрекоза',
+      location: ''
+    },
+    presharedKey: '3p7bfXt9wbTTW2HC7OQ1Nz+DQ8hbeGdNrfx+FG+IK08=',
+    awg: {
+      v: 1, jc: 16, jmin: 1000, jmax: 1280, s1: 150, s2: 149, s3: 64, s4: 32,
+      h1: '1000000000-1999999999', h2: '2000000000-2999999999', h3: '3000000000-3999999999', h4: '4000000000-4294967295'
+    }
+  }));
+}
+const LONGEST_HOST = ('a'.repeat(62) + '.').repeat(3) + 'a'.repeat(61) + '.io';   // 254 characters
 
 test('picks the smallest version and rejects oversized input', () => {
   assert.equal(QR.encode('a', { ecc: 'L' }).version, 1);
@@ -134,7 +167,7 @@ test('toPath covers exactly the dark modules', () => {
   assert.equal(path.replace(/M\d+ \d+h\d+v1h-\d+z/g, ''), '');
 });
 
-test('a WireGuard config decodes back to the exact text', { skip: decoderMissing }, () => {
+test('an AmneziaWG config decodes back to the exact text', { skip: decoderMissing }, () => {
   for (const ecc of ['M', 'L']) {
     const qr = QR.encode(sampleConfig, { ecc });
     const result = decode(qr);
@@ -142,6 +175,45 @@ test('a WireGuard config decodes back to the exact text', { skip: decoderMissing
     assert.equal(result.data, sampleConfig);
     assert.equal(result.version, qr.version);
   }
+});
+
+test('capacity: the longest config without I-packets fits the level the page draws', () => {
+  // The page draws level M up to version 20 and level L above (setup.js, encodeQr)
+  const usual = widestConfig('vpn-gateway-01.long-company-name.example');
+  assert.ok(Buffer.byteLength(usual) > 600 && Buffer.byteLength(usual) <= 666, 'length ' + Buffer.byteLength(usual));
+  assert.ok(QR.encode(usual, { ecc: 'M' }).version <= 20);
+
+  const longest = widestConfig(LONGEST_HOST);
+  assert.ok(Buffer.byteLength(longest) < 858, 'length ' + Buffer.byteLength(longest));
+  assert.ok(QR.encode(longest, { ecc: 'M' }).version > 20);
+  assert.ok(QR.encode(longest, { ecc: 'L' }).version <= 20);
+});
+
+test('the longest configs decode back to the exact text', { skip: decoderMissing }, () => {
+  for (const [text, ecc] of [[widestConfig('vpn-gateway-01.long-company-name.example'), 'M'], [widestConfig(LONGEST_HOST), 'L']]) {
+    const result = decode(QR.encode(text, { ecc }));
+    assert.ok(result, 'decoder found the symbol');
+    assert.equal(result.data, text);
+  }
+});
+
+test('a config with a signature packet decodes back', { skip: decoderMissing }, () => {
+  const text = WgConf.build('OLUAoQyr1fVI3aZ6t7n0wGq1EyqpuE6Qgktc0Yl3fGs=', {
+    address: '10.66.0.214/32',
+    address6: 'fd66:6666:6666::d6/128',
+    dns: ['1.1.1.1', '1.0.0.1'],
+    mtu: 1280,
+    awg: Object.assign({}, AWG, { i1: '<b 0x858000010001000000000669636c6f756403636f6d0000010001><r 16><t>' }),
+    serverPublicKey: 'hSDwCYkwp1R0i33ctD73Wg2/Og0mOBr066SpjqqbTmo=',
+    endpoint: 'vpn.example.com:51820',
+    allowedIPs: ['0.0.0.0/0', '::/0'],
+    persistentKeepalive: 25,
+    presharedKey: '3p7bfXt9wbTTW2HC7OQ1Nz+DQ8hbeGdNrfx+FG+IK08='
+  });
+  assert.match(text, /\nI1 = <b 0x8580/);
+  const result = decode(QR.encode(text, { ecc: 'M' }));
+  assert.ok(result, 'decoder found the symbol');
+  assert.equal(result.data, text);
 });
 
 test('every version 1-40 at levels L and M decodes back', { skip: decoderMissing }, () => {

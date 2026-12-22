@@ -9,6 +9,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { parseRequest, IpcError } = require('../src/shell/ipc');
 const { normalizeBuildConfig, loadBuildConfig } = require('../src/shell/build-config');
+const { STATUS_TEXT, statusLabel, serverMenu, menuKey } = require('../src/shell/tray');
 const { desktopEntry } = require('../src/shell/autostart');
 const { watchNetwork } = require('../src/shell/netwatch');
 const { resolvePaths, isFileUrlInside } = require('../src/shell/paths');
@@ -27,6 +28,10 @@ test('ipc: accepts exactly the contract methods with well-formed payloads', () =
   );
   assert.deepEqual(parseRequest('setServer', { url: 'http://10.0.0.5:8080', enrollKey: null }).args, ['http://10.0.0.5:8080', null]);
   assert.deepEqual(parseRequest('openExternal', { url: 'https://example.com/a?b=1' }).args, ['https://example.com/a?b=1']);
+  assert.deepEqual(parseRequest('refreshServers'), { method: 'refreshServers', args: [] });
+  assert.deepEqual(parseRequest('selectServer', { url: null }), { method: 'selectServer', args: [null] });
+  assert.deepEqual(parseRequest('selectServer', { url: 'https://B.example.com/' }), { method: 'selectServer', args: ['https://b.example.com'] });
+  assert.deepEqual(parseRequest('selectServer', { url: 'http://127.0.0.1:18201' }).args, ['http://127.0.0.1:18201']);
 });
 
 test('ipc: rejects everything else with a Russian message', () => {
@@ -38,6 +43,10 @@ test('ipc: rejects everything else with a Russian message', () => {
     ['openExternal'], ['openExternal', { url: 'file:///etc/passwd' }], ['openExternal', { url: 'javascript:alert(1)' }],
     ['openExternal', { url: 'strekoza://connect?server=x' }], ['openExternal', { url: 'C:\\Windows\\System32\\calc.exe' }],
     ['openExternal', { url: 'https://example.com/\nfoo' }], ['openExternal', { url: 7 }], ['openExternal', 'https://example.com'],
+    ['selectServer'], ['selectServer', {}], ['selectServer', null], ['selectServer', 'https://b.example.com'], ['selectServer', { url: undefined }],
+    ['selectServer', { url: '' }], ['selectServer', { url: 'auto' }], ['selectServer', { url: 'b.example.com' }], ['selectServer', { url: 7 }],
+    ['selectServer', { url: 'file:///etc/passwd' }], ['selectServer', { url: 'https://u:p@b.example.com' }], ['selectServer', { url: 'https://b.example.com\n' }],
+    ['selectServer', { url: ['https://b.example.com'] }],
   ];
   for (const [method, payload] of bad) {
     assert.throws(() => parseRequest(method, payload), (err) => err instanceof IpcError && /[А-Яа-я]/.test(err.message), JSON.stringify([method, payload]));
@@ -47,13 +56,40 @@ test('ipc: rejects everything else with a Russian message', () => {
 test('build config: validates and normalises the baked-in values', () => {
   const key = generateKeyPair().publicKey;
   assert.deepEqual(normalizeBuildConfig({ serverUrl: 'vpn.example.com', enrollKey: 'K', serverPublicKey: key }), {
-    serverUrl: 'https://vpn.example.com', enrollKey: 'K', serverPublicKey: key,
+    serverUrls: ['https://vpn.example.com'], enrollKey: 'K', serverPublicKeys: [key],
   });
-  assert.deepEqual(normalizeBuildConfig({ serverUrl: 'https://vpn.example.com' }), { serverUrl: 'https://vpn.example.com', enrollKey: null, serverPublicKey: null });
+  assert.deepEqual(normalizeBuildConfig({ serverUrl: 'https://vpn.example.com' }), { serverUrls: ['https://vpn.example.com'], enrollKey: null, serverPublicKeys: [] });
   assert.deepEqual(normalizeBuildConfig({}), {}, 'no server: developer build');
   assert.deepEqual(normalizeBuildConfig({ enrollKey: 'K' }), {});
   assert.throws(() => normalizeBuildConfig({ serverUrl: 'ftp://x' }));
   assert.throws(() => normalizeBuildConfig({ serverUrl: 'https://vpn.example.com', serverPublicKey: 'short' }));
+});
+
+test('build config: server and key lists; the single-value names are aliases that come second', () => {
+  const [k1, k2, k3] = [1, 2, 3].map(() => generateKeyPair().publicKey);
+  assert.deepEqual(
+    normalizeBuildConfig({
+      serverUrls: ' a.example.com, https://b.example.com:8443/ ,,http://10.0.0.5:8080',
+      serverUrl: 'https://c.example.com, a.example.com',
+      enrollKey: 'K',
+      serverPublicKeys: `${k1}, ${k2}`,
+      serverPublicKey: `${k3},${k1}`,
+    }),
+    {
+      serverUrls: ['https://a.example.com', 'https://b.example.com:8443', 'http://10.0.0.5:8080', 'https://c.example.com'],
+      enrollKey: 'K',
+      serverPublicKeys: [k1, k2, k3],
+    },
+  );
+  // The written file holds arrays; they are accepted as they are.
+  assert.deepEqual(normalizeBuildConfig({ serverUrls: ['https://a.example.com', 'b.example.com'], serverPublicKeys: [k1] }), {
+    serverUrls: ['https://a.example.com', 'https://b.example.com'], enrollKey: null, serverPublicKeys: [k1],
+  });
+  const many = Array.from({ length: 17 }, (_, i) => `https://s${i}.example.com`);
+  assert.throws(() => normalizeBuildConfig({ serverUrls: many }), /16/);
+  assert.equal(normalizeBuildConfig({ serverUrls: many.slice(0, 16) }).serverUrls.length, 16);
+  assert.throws(() => normalizeBuildConfig({ serverUrls: 'https://a.example.com, ftp://b.example.com' }));
+  assert.throws(() => normalizeBuildConfig({ serverUrls: 'https://a.example.com', serverPublicKeys: `${k1},short` }));
 });
 
 test('build config: a missing file means "no server baked in"', (t) => {
@@ -72,13 +108,69 @@ test('write-build-config script: writes the file from the environment, removes i
   const key = generateKeyPair().publicKey;
 
   assert.equal(run({ VPN_SERVER_URL: 'vpn.example.com:8443', VPN_ENROLL_KEY: 'INVITE', VPN_SERVER_PUBKEY: key }).status, 0);
-  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { serverUrl: 'https://vpn.example.com:8443', enrollKey: 'INVITE', serverPublicKey: key });
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), { serverUrls: ['https://vpn.example.com:8443'], enrollKey: 'INVITE', serverPublicKeys: [key] });
+
+  const key2 = generateKeyPair().publicKey;
+  const several = run({
+    VPN_SERVER_URLS: 'https://a.example.com,https://b.example.com', VPN_SERVER_URL: 'https://c.example.com',
+    VPN_ENROLL_KEY: 'INVITE', VPN_SERVER_PUBKEYS: `${key},${key2}`,
+  });
+  assert.equal(several.status, 0, several.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')), {
+    serverUrls: ['https://a.example.com', 'https://b.example.com', 'https://c.example.com'], enrollKey: 'INVITE', serverPublicKeys: [key, key2],
+  });
+  assert.deepEqual(loadBuildConfig(out), JSON.parse(fs.readFileSync(out, 'utf8')), 'the app reads back what the script wrote');
+  assert.equal(run({ VPN_SERVER_URLS: 'https://a.example.com,ftp://b.example.com' }).status, 1);
 
   const invalid = run({ VPN_SERVER_URL: 'https://vpn.example.com', VPN_SERVER_PUBKEY: 'nope' });
   assert.equal(invalid.status, 1);
 
   assert.equal(run({}).status, 0);
   assert.equal(fs.existsSync(out), false);
+});
+
+test('tray: the status line names the server while it is in use', () => {
+  const server = { url: 'https://a.example.com', name: 'Стрекоза', location: 'Амстердам' };
+  assert.equal(statusLabel({ status: 'connected', server }), 'Стрекоза VPN: подключено — Стрекоза — Амстердам');
+  assert.equal(statusLabel({ status: 'connecting', server: { ...server, location: '' } }), 'Стрекоза VPN: подключение… — Стрекоза');
+  assert.equal(statusLabel({ status: 'connected', server: { url: 'https://a.example.com:8443', name: null, location: null } }), 'Стрекоза VPN: подключено — a.example.com:8443');
+  assert.equal(statusLabel({ status: 'disconnected', server }), 'Стрекоза VPN: отключено');
+  assert.equal(statusLabel({ status: 'error', server }), 'Стрекоза VPN: ошибка');
+  assert.equal(statusLabel({ status: 'setup', server: null }), 'Стрекоза VPN: нужен адрес сервера');
+  for (const status of Object.keys(STATUS_TEXT)) assert.doesNotMatch(statusLabel({ status, server }), /undefined/);
+});
+
+test('tray: the "Сервер" submenu appears with more than one server and reflects the mode', () => {
+  const a = { url: 'https://a.example.com', name: 'Альфа', location: 'Амстердам', latencyMs: 20, status: 'active' };
+  const b = { url: 'https://b.example.com', name: 'Бета', location: null, latencyMs: null, status: 'down' };
+  const c = { url: 'https://c.example.com', name: null, location: null, latencyMs: null, status: 'unknown' };
+  assert.equal(serverMenu({ servers: [], serverMode: 'auto', server: null }, () => {}), null);
+  assert.equal(serverMenu({ servers: [a], serverMode: 'auto', server: a }, () => {}), null, 'nothing to choose from');
+  assert.equal(serverMenu({ serverMode: 'auto', server: null }, () => {}), null);
+
+  const picked = [];
+  const auto = serverMenu({ servers: [a, b, c], serverMode: 'auto', server: a }, (url) => picked.push(url));
+  assert.equal(auto.label, 'Сервер');
+  assert.deepEqual(auto.submenu.map((item) => item.label ?? item.type), ['Авто', 'separator', 'Альфа — Амстердам', 'Бета (недоступен)', 'c.example.com']);
+  assert.deepEqual(auto.submenu.filter((item) => item.type === 'radio').map((item) => item.checked), [true, false, false, false]);
+  auto.submenu[0].click();
+  auto.submenu[3].click();
+  assert.deepEqual(picked, [null, 'https://b.example.com']);
+
+  const manual = serverMenu({ servers: [a, b, c], serverMode: 'manual', server: b }, () => {});
+  assert.deepEqual(manual.submenu.filter((item) => item.type === 'radio').map((item) => item.checked), [false, false, true, false]);
+});
+
+test('tray: the menu is rebuilt only when something it shows changes', () => {
+  const a = { url: 'https://a.example.com', name: 'Альфа', location: '', latencyMs: 20, status: 'active' };
+  const b = { url: 'https://b.example.com', name: 'Бета', location: '', latencyMs: 35, status: 'available' };
+  const state = { status: 'connected', autoConnect: true, serverMode: 'auto', server: a, servers: [a, b], stats: { rxBytes: 1 } };
+  const key = menuKey(state);
+  assert.equal(menuKey({ ...state, stats: { rxBytes: 999 }, servers: [{ ...a, latencyMs: 21 }, { ...b, latencyMs: 80 }] }), key, 'traffic and latency are not in the menu');
+  assert.notEqual(menuKey({ ...state, serverMode: 'manual' }), key);
+  assert.notEqual(menuKey({ ...state, servers: [a, { ...b, status: 'down' }] }), key);
+  assert.notEqual(menuKey({ ...state, server: b }), key);
+  assert.notEqual(menuKey({ ...state, status: 'connecting' }), key);
 });
 
 test('autostart: desktop entry starts the app hidden and survives odd paths', () => {

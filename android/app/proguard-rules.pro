@@ -4,9 +4,11 @@
     @android.webkit.JavascriptInterface <methods>;
 }
 
-# The WireGuard tunnel library ships no consumer rules. Its native library (libwg-go.so) binds to
-# GoBackend's native methods by their JNI names, so the class and method names must stay intact.
--keepclasseswithmembernames class com.wireguard.android.backend.GoBackend {
+# The AmneziaWG tunnel library ships no consumer rules. Its native library (libwg-go.so) binds to
+# the native methods by their JNI names (Java_org_amnezia_awg_GoBackend_awgTurnOn and friends), so
+# that class and its method names must stay intact. Note the package: the natives live in
+# org.amnezia.awg.GoBackend, not in the org.amnezia.awg.backend.GoBackend the app talks to.
+-keepclasseswithmembernames class org.amnezia.awg.GoBackend {
     native <methods>;
 }
 

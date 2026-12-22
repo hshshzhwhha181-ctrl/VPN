@@ -24,6 +24,9 @@ extraResources:
       - "!test/**"
   - from: ../web/shared
     to: web/shared
+  # Licences of the bundled third-party programs.
+  - from: THIRD-PARTY-NOTICES.md
+    to: THIRD-PARTY-NOTICES.md
 
 # Switch off the ways of turning the packaged binary into a general-purpose
 # Node.js runtime, and make it load its code from the packaged archive only.
@@ -47,11 +50,11 @@ win:
   extraResources:
     - from: resources/windows
       to: windows
-    # Fetched and hash-checked by scripts/fetch-wireguard-msi.js.
+    # Fetched and hash-checked by scripts/fetch-amneziawg-msi.js.
     - from: resources/vendor
       to: vendor
       filter:
-        - wireguard-amd64-*.msi
+        - amneziawg-amd64-*.msi
 
 nsis:
   oneClick: true
@@ -71,7 +74,7 @@ linux:
   icon: build/icon.png
   category: Network
   synopsis: Strekoza VPN client
-  description: WireGuard-based VPN client that connects by itself.
+  description: VPN client that connects by itself. Uses the AmneziaWG protocol.
   artifactName: strekoza-vpn-${version}.${ext}
   desktop:
     entry:
@@ -81,11 +84,17 @@ linux:
   extraResources:
     - from: resources/linux
       to: linux
+    # The tunnel engine (amneziawg-go, awg, awg-quick) with its licence texts,
+    # built by scripts/build-awg-linux.sh for the architecture being packaged.
+    - from: resources/vendor/linux/${arch}
+      to: vendor/linux/${arch}
 
 deb:
   # Setting "depends" replaces electron-builder's default list, so it is repeated
-  # here with the two packages the tunnel needs: the WireGuard tools and pkexec
-  # (called policykit-1 on older Debian/Ubuntu releases).
+  # here with what the tunnel needs. The engine itself is bundled; from the
+  # system it uses ip (iproute2), a packet filter for the route-everything rule,
+  # and pkexec (called policykit-1 on older Debian/Ubuntu releases) to ask for
+  # the administrator once. No WireGuard or AmneziaWG package is required.
   depends:
     - libgtk-3-0
     - libnotify4
@@ -96,6 +105,7 @@ deb:
     - libatspi2.0-0
     - libuuid1
     - libsecret-1-0
-    - wireguard-tools
+    - iproute2
+    - nftables | iptables
     - pkexec | policykit-1
   afterRemove: build/linux/after-remove.tpl

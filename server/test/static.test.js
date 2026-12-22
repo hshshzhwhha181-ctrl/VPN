@@ -51,6 +51,8 @@ test('static files: index, MIME types, cache and security headers', async (t) =>
   assert.equal(home.headers['x-frame-options'], 'SAMEORIGIN');
   const csp = home.headers['content-security-policy'];
   assert.match(csp, /default-src 'self'/);
+  // Scripts only from files of this origin: no inline script may ever run.
+  assert.match(csp, /(^|; )script-src 'self'(;|$)/);
   assert.match(csp, /object-src 'none'/);
   assert.match(csp, /frame-ancestors 'self'/);
   assert.doesNotMatch(csp, /https?:|\*/);

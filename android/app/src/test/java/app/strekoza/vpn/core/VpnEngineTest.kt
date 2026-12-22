@@ -1,16 +1,14 @@
 package app.strekoza.vpn.core
 
-import com.wireguard.crypto.Key
-import com.wireguard.crypto.KeyPair
-import kotlinx.coroutines.CancellationException
+import org.amnezia.awg.crypto.Key
+import org.amnezia.awg.crypto.KeyPair
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -26,97 +24,18 @@ import org.junit.Test
 @OptIn(ExperimentalCoroutinesApi::class)
 class VpnEngineTest {
 
-    /** A scriptable device + server. [ops] records what the engine did, in order. */
-    private class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPlatform, Enroller {
-        override var autoConnect = true
-        override var userDisconnected = false
-        override var consentPrompted = false
-        override var customServer: ServerRef? = null
-        override var online = true
-        override val deviceName = "Test Phone"
-
-        val secrets = HashMap<String, String>()
-        val ops = ArrayList<String>()
-        val requests = ArrayList<EnrollClient.Request>()
-
-        var consent = true
-        var tunnelIsUp = false
-        var upFailure: Exception? = null
-        var rx = 0L
-        var tx = 0L
-
-        /** While true the "server" completes a handshake [handshakeDelayMs] after the tunnel comes up and keeps it fresh. */
-        var serverAlive = true
-        var handshakeDelayMs = 300L
-        var enrollDelayMs = 50L
-        var enrollFailure: VpnFailure? = null
-        var onEnrolled: () -> Unit = {}
-        var failOnCancel = false
-
-        private var upAt = 0L
-        private var lastHandshake: Long? = null
-
-        override fun readSecret(name: String): String? = secrets[name]
-        override fun writeSecret(name: String, value: String) { secrets[name] = value }
-        override fun removeSecret(name: String) { secrets.remove(name) }
-        override fun hasVpnConsent(): Boolean = consent
-        override fun uptimeMs(): Long = scheduler.currentTime
-        override fun wallMs(): Long = WALL_EPOCH + scheduler.currentTime
-        override fun errorText(code: ErrorCode) = VpnError(code.code, "текст: ${code.code}")
-        override fun log(message: String, cause: Throwable?) = Unit
-
-        override suspend fun tunnelUp(identity: KeyPair, enrollment: Enrollment) {
-            ops += "up"
-            upFailure?.let { throw it }
-            if (!consent) throw ConsentRequiredException()
-            TunnelConfig.build(identity, enrollment)
-            tunnelIsUp = true
-            upAt = uptimeMs()
-            lastHandshake = null
-            rx = 0
-            tx = 0
-        }
-
-        override suspend fun tunnelDown() {
-            if (tunnelIsUp) ops += "down"
-            tunnelIsUp = false
-        }
-
-        override suspend fun tunnelStats(serverKey: Key): TunnelStats? {
-            if (!tunnelIsUp) return null
-            if (serverAlive && online && uptimeMs() - upAt >= handshakeDelayMs) lastHandshake = wallMs()
-            return TunnelStats(rx, tx, lastHandshake)
-        }
-
-        override suspend fun enroll(request: EnrollClient.Request): Enrollment {
-            ops += "enroll"
-            requests += request
-            check(!tunnelIsUp) { "enrolled through a live tunnel" }
-            try {
-                delay(enrollDelayMs)
-            } catch (e: CancellationException) {
-                // A blocking HTTP call aborted by cancellation reports its own I/O error.
-                if (failOnCancel) throw VpnFailure(ErrorCode.NETWORK, retryable = true) else throw e
-            }
-            enrollFailure?.let { throw it }
-            onEnrolled()
-            return EnrollResponse.parse(Fixtures.response(), request.server.url, request.pinnedServerKey, request.publicKey)
-        }
-
-        /** The process died: the tunnel is gone, persistent storage stays. */
-        fun processRestarted() {
-            tunnelIsUp = false
-            ops.clear()
-            requests.clear()
-        }
-    }
-
     private val baked = ServerRef(Fixtures.SERVER_URL, "invite-key")
 
-    private fun TestScope.world() = FakeWorld(testScheduler)
+    private val worlds = ArrayList<FakeWorld>()
+
+    private fun TestScope.world() = FakeWorld(testScheduler).also { worlds += it }
 
     private fun TestScope.engine(world: FakeWorld, server: ServerRef? = baked, pin: String? = null) =
-        VpnEngine(backgroundScope, world, world, server, pin).also { runCurrent() }
+        VpnEngine(backgroundScope, world, world, world, listOfNotNull(server), setOfNotNull(pin)).also { runCurrent() }
+
+    /** Whatever a test was about: nothing was ever sent into a tunnel, and no tunnel was started over another. */
+    @After
+    fun nothingWentThroughADeadTunnel() = worlds.forEach { it.assertNoViolations() }
 
     private fun TestScope.settle(ms: Long = 1_000) {
         advanceTimeBy(ms)
@@ -146,7 +65,7 @@ class VpnEngineTest {
         assertEquals(Status.PERMISSION, engine.status)
         assertTrue("the UI is told to open the consent dialog", engine.takeConsentRequest())
         assertFalse("only once", engine.takeConsentRequest())
-        assertEquals("nothing is sent anywhere before the user consents", emptyList<String>(), world.ops)
+        assertEquals("nothing is sent anywhere before the user consents", emptyList<String>(), world.log)
 
         engine.onConsentDialogShown()
         world.consent = true
@@ -166,7 +85,11 @@ class VpnEngineTest {
         assertEquals("Test Phone", request.deviceName)
         val identity = KeyPair(Key.fromBase64(world.secrets.getValue(VpnEngine.SECRET_IDENTITY)))
         assertEquals("only the public half of the device key is sent", identity.publicKey.toBase64(), request.publicKey)
-        assertTrue(world.secrets.containsKey(VpnEngine.SECRET_ENROLLMENT))
+        assertTrue(world.secrets.containsKey(EnrollmentStore.SECRET))
+
+        // A build with one server still describes it as a (one-entry) server list.
+        assertEquals(ServerMode.AUTO, state.serverMode)
+        assertEquals(listOf(ServerEntry(Fixtures.SERVER_URL, "Стрекоза", "Амстердам", 20, ServerStatus.ACTIVE)), state.servers)
     }
 
     @Test
@@ -244,9 +167,15 @@ class VpnEngineTest {
         val world = world()
         val engine = engine(world, server = null)
         assertEquals(Status.SETUP, engine.status)
+        assertEquals(emptyList<ServerEntry>(), engine.state.value.servers)
         engine.autoStart()
+        engine.setUiVisible(true)
+        engine.refreshServers()
+        engine.selectServer("https://vpn.example.com")
         settle()
         assertEquals(Status.SETUP, engine.status)
+        assertEquals(emptyList<String>(), world.log)
+        assertNull(world.pinnedServer)
 
         engine.setServer("not a server!", "")
         settle(10)
@@ -259,6 +188,7 @@ class VpnEngineTest {
         assertEquals(ServerRef("https://vpn.example.com", "abc"), world.customServer)
         assertEquals("abc", world.requests.single().server.enrollKey)
         assertNull(engine.state.value.error)
+        assertEquals(listOf("https://vpn.example.com"), engine.state.value.servers.map { it.url })
     }
 
     @Test
@@ -279,7 +209,7 @@ class VpnEngineTest {
     fun switchingServersDropsTheOldTunnelAndEnrollment() = runTest {
         val world = world()
         val engine = connectedEngine(world)
-        world.ops.clear()
+        world.clearHistory()
 
         engine.useServer(ServerRef("https://other.example.com", null))
         settle()
@@ -288,6 +218,9 @@ class VpnEngineTest {
         assertEquals("https://other.example.com", world.requests.last().server.url)
         assertEquals("https://other.example.com", engine.state.value.server.url)
         assertFalse(world.userDisconnected)
+        // Nothing of the old server is kept: not its enrollment, not its place in the list.
+        assertFalse(world.secrets.getValue(EnrollmentStore.SECRET).contains(Fixtures.SERVER_URL))
+        assertEquals(listOf("https://other.example.com"), engine.state.value.servers.map { it.url })
     }
 
     // ---- Disconnecting --------------------------------------------------------------------------
@@ -355,27 +288,30 @@ class VpnEngineTest {
         val world = world().apply { serverAlive = false }
         val engine = engine(world)
         engine.autoStart()
-        settle(14_000)
+        // Every start of the tunnel gets 12 s to produce a handshake.
+        settle(11_000)
         assertEquals(Status.CONNECTING, engine.status)
         settle(2_000)
         assertEquals(Status.ERROR, engine.status)
         assertEquals("no_handshake", engine.state.value.error?.code)
+        assertEquals("the UI is told that the client keeps trying", true, engine.state.value.error?.retrying)
         assertEquals(listOf("enroll", "up", "down"), world.ops)
         assertFalse("no traffic is blackholed while waiting to retry", world.tunnelIsUp)
 
-        // First retry after 2 s. The server confirmed the enrollment seconds ago, so it is reused.
-        settle(2_100)
+        // First retry after 5 s. The server confirmed the enrollment seconds ago, so it is reused.
+        settle(4_500)
         assertEquals(Status.CONNECTING, engine.status)
         assertEquals(listOf("enroll", "up", "down", "up"), world.ops)
-        settle(16_000)
+        settle(12_000)
         assertEquals(Status.ERROR, engine.status)
 
-        // Second retry only after 4 s.
-        settle(2_500)
+        // Second retry only after 10 s.
+        settle(8_000)
         assertEquals(Status.ERROR, engine.status)
         world.serverAlive = true
-        settle(2_000)
+        settle(3_000)
         assertEquals(Status.CONNECTED, engine.status)
+        assertNull(engine.state.value.error)
     }
 
     @Test
@@ -389,11 +325,11 @@ class VpnEngineTest {
 
         val engine = engine(world)
         engine.autoStart()
-        settle(14_000)
+        settle(11_000)
         assertEquals(Status.CONNECTING, engine.status)
         assertEquals(listOf("up"), world.ops)
-        settle(3_000)
-        // FakeWorld.enroll() itself asserts the tunnel was down when the request went out.
+        settle(2_000)
+        // FakeWorld notes a violation if the tunnel was up when the request went out.
         assertEquals(listOf("up", "down", "enroll", "up"), world.ops)
         assertEquals(Status.CONNECTED, engine.status)
     }
@@ -406,6 +342,7 @@ class VpnEngineTest {
         settle(600_000)
         assertEquals(Status.ERROR, engine.status)
         assertEquals("enroll_key_invalid", engine.state.value.error?.code)
+        assertEquals(false, engine.state.value.error?.retrying)
         assertEquals("текст: enroll_key_invalid", engine.state.value.error?.message)
         assertEquals(1, world.requests.size)
 
@@ -418,11 +355,12 @@ class VpnEngineTest {
     @Test
     fun transientErrorsBackOffUpToOneMinute() = runTest {
         val world = world().apply { enrollFailure = VpnFailure(ErrorCode.SERVER_ERROR, retryable = true); enrollDelayMs = 0 }
+        world.server(Fixtures.SERVER_URL).latencyMs = 0
         val engine = engine(world)
         engine.autoStart()
         runCurrent()
-        // Attempts at 0, +2, +4, +8, +16, +32, then every 60 s.
-        val expectedAt = listOf(0L, 2_000, 6_000, 14_000, 30_000, 62_000, 122_000, 182_000)
+        // Attempts at 0, +5, +10, +20, +40, then every 60 s.
+        val expectedAt = listOf(0L, 5_000, 15_000, 35_000, 75_000, 135_000, 195_000, 255_000)
         for ((index, at) in expectedAt.withIndex()) {
             advanceTimeBy(at - testScheduler.currentTime)
             runCurrent()
@@ -431,6 +369,9 @@ class VpnEngineTest {
             assertEquals("no extra attempt right after ${at} ms", index + 1, world.requests.size)
         }
         assertEquals(Status.ERROR, engine.status)
+        assertEquals("server_error", engine.state.value.error?.code)
+        assertEquals(true, engine.state.value.error?.retrying)
+        assertFalse(world.tunnelIsUp)
     }
 
     @Test
@@ -522,11 +463,11 @@ class VpnEngineTest {
     // ---- Watching a live tunnel -----------------------------------------------------------------
 
     @Test
-    fun deadTunnelIsRestartedThenReenrolledAndStaysUpBetweenAttempts() = runTest {
+    fun deadTunnelIsRestartedThenReenrolledThenRetriedWithBackoff() = runTest {
         val world = world()
         val engine = connectedEngine(world)
         val firstConnectedSince = engine.state.value.connectedSince
-        world.ops.clear()
+        world.clearHistory()
 
         // The server goes silent. Handshakes age past 180 s, plus the grace period.
         world.serverAlive = false
@@ -537,34 +478,76 @@ class VpnEngineTest {
         assertNull(engine.state.value.connectedSince)
         assertEquals("first aid is a plain restart", listOf("down", "up"), world.ops)
 
-        // Still dead: enroll again. The server is unreachable, so the old parameters are kept
-        // and the tunnel goes back up - traffic must not leak around a VPN that was connected.
+        // Still dead 12 s later: the tunnel goes down and the server is asked again. It is not
+        // reachable over HTTPS either, so this server is given up on for now. It is the only
+        // one, so its failure is what the user sees, together with "still trying".
         world.enrollFailure = VpnFailure(ErrorCode.NETWORK, retryable = true)
-        settle(20_000)
+        settle(3_000)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("network", engine.state.value.error?.code)
+        assertEquals(true, engine.state.value.error?.retrying)
+        // The request went out with the tunnel down (FakeWorld notes a violation otherwise), and
+        // the tunnel is back up for the pause: traffic must not leak around a VPN that was connected.
         assertEquals(listOf("down", "up", "down", "enroll", "up"), world.ops)
-        assertEquals(Status.CONNECTING, engine.status)
         assertTrue(world.tunnelIsUp)
 
-        // Attempts keep coming, spaced out, never faster than the cap allows.
-        val before = world.requests.size
+        // Attempts keep coming, spaced out, never faster than the cap allows; each begins by
+        // taking the held tunnel down and measuring the server directly.
+        val before = world.probes.size
         settle(300_000)
-        val attempts = world.requests.size - before
-        assertTrue("attempts in 5 minutes: $attempts", attempts in 4..7)
-        assertEquals(Status.CONNECTING, engine.status)
+        val attempts = world.probes.size - before
+        assertTrue("attempts in 5 minutes: $attempts", attempts in 4..8)
+        assertTrue(world.tunnelIsUp)
 
         // The server returns: connected again without any user action.
         world.enrollFailure = null
         world.serverAlive = true
-        settle(61_000)
+        settle(75_000)
         assertEquals(Status.CONNECTED, engine.status)
+        assertNull(engine.state.value.error)
         assertNotEquals(firstConnectedSince, engine.state.value.connectedSince)
+    }
+
+    @Test
+    fun revokingTheHeldTunnelDuringARetryPauseEndsTheSession() = runTest {
+        val world = world()
+        val engine = connectedEngine(world)
+        world.serverAlive = false
+        world.enrollFailure = VpnFailure(ErrorCode.NETWORK, retryable = true)
+        // Dead server -> restart -> re-enroll fails -> error. Step to the second pause, the
+        // first one long enough (10 s) to tell a revocation from the echo of our own restart.
+        for (expected in listOf(Status.ERROR, Status.CONNECTING, Status.ERROR)) {
+            var waited = 0
+            while (engine.status != expected && waited < 400_000) {
+                settle(100)
+                waited += 100
+            }
+            assertEquals(expected, engine.status)
+        }
+        assertTrue("held up during the pause", world.tunnelIsUp)
+        world.clearHistory()
+
+        // The user switches the VPN off in the system settings (or another VPN app takes over).
+        settle(6_000)
+        assertEquals(Status.ERROR, engine.status)
+        world.tunnelIsUp = false
+        engine.onTunnelRevoked()
+        settle(100)
+        assertEquals(Status.DISCONNECTED, engine.status)
+        assertNull(engine.state.value.error)
+        assertTrue(world.userDisconnected)
+        world.enrollFailure = null
+        world.serverAlive = true
+        settle(600_000)
+        assertEquals("the app does not fight it", emptyList<String>(), world.log)
+        assertEquals(Status.DISCONNECTED, engine.status)
     }
 
     @Test
     fun withoutAnyNetworkTheTunnelIsLeftAloneAndRecoversByItself() = runTest {
         val world = world()
         val engine = connectedEngine(world)
-        world.ops.clear()
+        world.clearHistory()
 
         world.online = false
         engine.onNetworkChanged()
@@ -585,7 +568,7 @@ class VpnEngineTest {
         val world = world()
         val engine = connectedEngine(world)
         engine.setUiVisible(true)
-        world.ops.clear()
+        world.clearHistory()
 
         // New network, and nothing arrives through the tunnel any more.
         world.serverAlive = false
@@ -606,7 +589,7 @@ class VpnEngineTest {
         val world = world()
         val engine = connectedEngine(world)
         engine.setUiVisible(true)
-        world.ops.clear()
+        world.clearHistory()
 
         engine.onNetworkChanged()
         settle(5_000)
@@ -658,9 +641,9 @@ class VpnEngineTest {
         assertEquals(200L, engine.state.value.txBytes)
         assertNotNull(engine.state.value.lastHandshake)
 
-        // Dead for a while -> restart (the fake, like wireguard-go, counts from zero again).
+        // Dead for a while -> restart (the fake, like amneziawg-go, counts from zero again).
         world.serverAlive = false
-        settle(220_000)
+        settle(205_000)
         world.serverAlive = true
         world.rx = 50
         world.tx = 5
@@ -712,17 +695,18 @@ class VpnEngineTest {
         val engine = engine(world, pin = pin)
         engine.autoStart()
         settle()
-        assertEquals(pin, world.requests.single().pinnedServerKey)
+        assertEquals(setOf(pin), world.requests.single().pinnedServerKeys)
         world.processRestarted()
 
-        // A build pinned to another server key does not trust the stored enrollment.
+        // A build pinned to another server key does not trust the stored enrollment, and the
+        // server's answer to a new request is refused for the same reason.
         val otherPin = KeyPair().publicKey.toBase64()
-        world.enrollFailure = VpnFailure(ErrorCode.SERVER_KEY_MISMATCH, retryable = false)
         val pinned = engine(world, pin = otherPin)
         pinned.autoStart()
         settle()
         assertEquals(listOf("enroll"), world.ops)
         assertEquals("server_key_mismatch", pinned.state.value.error?.code)
+        assertEquals(false, pinned.state.value.error?.retrying)
         assertFalse(world.tunnelIsUp)
     }
 
@@ -776,9 +760,5 @@ class VpnEngineTest {
         engine.onNetworkChanged()
         settle()
         assertEquals(Status.CONNECTED, engine.status)
-    }
-
-    private companion object {
-        const val WALL_EPOCH = 1_800_000_000_000L
     }
 }

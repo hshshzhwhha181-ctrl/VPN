@@ -1,15 +1,18 @@
-// In-memory WireGuard backend for tests and demos: same interface as the
-// kernel backend, no system calls.
+// In-memory backend for tests and demos: same interface as the kernel
+// backend, no system calls. Enrollments still carry the real, generated
+// AmneziaWG profile of the state file, so clients can be developed against it.
 
 export class MockBackend {
   peers = new Map();
   privateKey = null;
   listenPort = null;
+  awg = null;
   #stats = new Map();
 
-  async sync({ privateKey, listenPort, peers }) {
+  async sync({ privateKey, listenPort, awg, peers }) {
     this.privateKey = privateKey;
     this.listenPort = listenPort;
+    this.awg = awg;
     this.peers = new Map(peers.map((peer) => [peer.publicKey, peer]));
   }
 

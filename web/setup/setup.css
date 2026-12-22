@@ -102,10 +102,19 @@
   margin-bottom: 8px;
 }
 
+/* Five devices: three in the first row, two wider ones in the second */
 .seg__row {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: var(--sp-2);
+}
+
+.seg__item {
+  grid-column: span 2;
+}
+
+.seg__item:nth-child(n + 4) {
+  grid-column: span 3;
 }
 
 .seg__item {
@@ -251,6 +260,7 @@
 .result__code {
   display: grid;
   gap: var(--sp-3);
+  align-content: start;      /* a taller neighbour column must not stretch the white box */
   justify-items: center;
   min-width: 0;
 }
@@ -268,10 +278,12 @@
     30px 0 70px -34px rgba(var(--rgb-red), .8);
 }
 
+/* setup.js may give the SVG a pixel-exact width; the rest of the box stays white */
 .qr svg {
   display: block;
   width: 100%;
   height: auto;
+  margin: 0 auto;
 }
 
 .result__code-note {
@@ -361,7 +373,7 @@
 
 @media (min-width: 720px) {
   .result__top {
-    grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+    grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
     column-gap: var(--sp-8);
     padding: var(--sp-8);
   }
@@ -428,6 +440,13 @@ ol.guide__steps {
   font-weight: 600;
   line-height: 24px;
   text-align: center;
+}
+
+.guide__note {
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
 }
 
 .result__reset {

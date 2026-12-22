@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#000000">
   <meta name="referrer" content="no-referrer">
   <title>Ручная настройка — Стрекоза VPN</title>
-  <meta name="description" content="Конфигурация и QR-код для официального приложения WireGuard на iPhone, Mac и роутере. Ключ создаётся в браузере.">
+  <meta name="description" content="Конфигурация и QR-код для приложения AmneziaWG на iPhone, Mac, Android и Windows. Ключ создаётся в браузере.">
   <link rel="icon" href="../shared/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="../shared/fonts.css">
   <link rel="stylesheet" href="../shared/tokens.css">
@@ -35,9 +35,9 @@
     <div class="container">
       <header class="page__head setup__head">
         <div class="setup__flight" id="flight" aria-hidden="true"></div>
-        <p class="eyebrow">iPhone, Mac, роутер</p>
+        <p class="eyebrow">Настройка через AmneziaWG</p>
         <h1 class="h1 page__title"><span>Свой ключ.</span> <span>Один QR-код.</span></h1>
-        <p class="lead">Страница создаст ключ прямо в браузере, получит у сервера адрес и соберёт конфигурацию для официального приложения WireGuard.</p>
+        <p class="lead">Страница создаст ключ прямо в браузере, получит у сервера адрес и соберёт конфигурацию для приложения AmneziaWG.</p>
       </header>
 
       <div class="setup__grid">
@@ -53,6 +53,14 @@
                 <label class="seg__item">
                   <input type="radio" name="device" value="macos">
                   <span><svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-monitor"></use></svg>Mac</span>
+                </label>
+                <label class="seg__item">
+                  <input type="radio" name="device" value="android">
+                  <span><svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-phone"></use></svg>Android</span>
+                </label>
+                <label class="seg__item">
+                  <input type="radio" name="device" value="windows">
+                  <span><svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-monitor"></use></svg>Windows</span>
                 </label>
                 <label class="seg__item">
                   <input type="radio" name="device" value="other">
@@ -73,6 +81,12 @@
               <p class="field__hint" id="invite-hint">Он стоит в конце ссылки-приглашения, после «#k=».</p>
               <p class="field__error" id="invite-error" role="alert"></p>
             </div>
+
+            <p class="notice setup__app">
+              <svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-info"></use></svg>
+              <span><span class="notice__title">Нужно приложение AmneziaWG</span>
+                <span class="notice__text">Сервер маскирует трафик, поэтому обычное приложение WireGuard с ним не соединится. Приложение называется «AmneziaWG»: оно есть в App Store и в Google Play.</span></span>
+            </p>
 
             <div class="notice notice--error" id="form-error" role="alert" hidden>
               <svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-alert"></use></svg>
@@ -97,8 +111,8 @@
           <section class="result" id="result" aria-labelledby="result-title" tabindex="-1" hidden>
             <div class="panel panel--edge result__top">
               <div class="result__code">
-                <div class="qr" id="qr" role="img" aria-label="QR-код с конфигурацией WireGuard"></div>
-                <p class="result__code-note">Наведите камеру из приложения WireGuard.</p>
+                <div class="qr" id="qr" role="img" aria-label="QR-код с конфигурацией AmneziaWG"></div>
+                <p class="result__code-note" id="qr-note">Наведите камеру из приложения AmneziaWG. Обычный WireGuard этот код не примет.</p>
               </div>
 
               <div class="result__side">
@@ -106,6 +120,7 @@
                 <h2 class="h2" id="result-title">Конфигурация готова.</h2>
                 <dl class="kv">
                   <div class="kv__row"><dt class="kv__key">Сервер</dt><dd class="kv__value" id="out-server"></dd></div>
+                  <div class="kv__row"><dt class="kv__key">Протокол</dt><dd class="kv__value">AmneziaWG</dd></div>
                   <div class="kv__row"><dt class="kv__key">Точка входа</dt><dd class="kv__value mono" id="out-endpoint"></dd></div>
                   <div class="kv__row"><dt class="kv__key">Адрес в туннеле</dt><dd class="kv__value mono" id="out-address"></dd></div>
                   <div class="kv__row"><dt class="kv__key">Устройство</dt><dd class="kv__value" id="out-device"></dd></div>
@@ -137,9 +152,9 @@
               <section class="guide" data-guide="ios" aria-labelledby="guide-ios">
                 <h3 class="h3" id="guide-ios">iPhone и iPad</h3>
                 <ol class="guide__steps">
-                  <li>Установите приложение WireGuard из App Store.</li>
-                  <li>Откройте эту страницу на другом экране. В WireGuard нажмите «+», затем «Создать из QR-кода» (Create from QR code) и наведите камеру на код.</li>
-                  <li>Страница открыта на самом iPhone? Скачайте файл, в WireGuard нажмите «+» и «Создать из файла или архива» (Create from file or archive).</li>
+                  <li>Установите приложение AmneziaWG из App Store. Обычный WireGuard не подойдёт.</li>
+                  <li>Откройте эту страницу на другом экране. В AmneziaWG нажмите «+», затем «Создать из QR-кода» и наведите камеру на код.</li>
+                  <li>Страница открыта на самом iPhone? Скачайте файл, в AmneziaWG нажмите «+» и «Создать из файла или архива».</li>
                   <li>Назовите туннель strekoza и разрешите добавить конфигурацию VPN.</li>
                   <li>Включите туннель переключателем.</li>
                 </ol>
@@ -147,20 +162,42 @@
               <section class="guide" data-guide="macos" aria-labelledby="guide-macos">
                 <h3 class="h3" id="guide-macos">Mac</h3>
                 <ol class="guide__steps">
-                  <li>Установите WireGuard из Mac App Store.</li>
+                  <li>Установите AmneziaWG из Mac App Store. Обычный WireGuard не подойдёт.</li>
                   <li>Нажмите «Скачать .conf» — в загрузках появится файл strekoza.conf.</li>
-                  <li>В WireGuard выберите «Импорт туннелей из файла» (Import tunnel(s) from file) и укажите этот файл.</li>
-                  <li>Разрешите добавить конфигурацию VPN и нажмите «Активировать» (Activate).</li>
+                  <li>В AmneziaWG выберите «Импорт туннелей из файла» и укажите этот файл.</li>
+                  <li>Разрешите добавить конфигурацию VPN и включите туннель.</li>
                   <li>Удалите файл из загрузок: ключ уже сохранён в приложении.</li>
                 </ol>
+              </section>
+              <section class="guide" data-guide="android" aria-labelledby="guide-android">
+                <h3 class="h3" id="guide-android">Android</h3>
+                <ol class="guide__steps">
+                  <li>Установите приложение AmneziaWG из Google Play. Обычный WireGuard не подойдёт.</li>
+                  <li>Откройте эту страницу на другом экране. В AmneziaWG нажмите «+», затем «Сканировать QR-код» и наведите камеру на код.</li>
+                  <li>Страница открыта на самом телефоне? Скачайте файл, в AmneziaWG нажмите «+» и «Импорт из файла или архива».</li>
+                  <li>Включите туннель переключателем и разрешите VPN-подключение.</li>
+                </ol>
+                <p class="guide__note">Проще — <a href="../#download-android">приложение «Стрекоза VPN» для Android</a>: оно настраивается само.</p>
+              </section>
+              <section class="guide" data-guide="windows" aria-labelledby="guide-windows">
+                <h3 class="h3" id="guide-windows">Windows</h3>
+                <ol class="guide__steps">
+                  <li>Установите AmneziaWG для Windows. Установщик выложен на GitHub, на странице релизов проекта amneziawg-windows-client.</li>
+                  <li>Нажмите «Скачать .conf» — в загрузках появится файл strekoza.conf.</li>
+                  <li>В AmneziaWG нажмите «Импорт туннелей из файла» и укажите этот файл.</li>
+                  <li>Нажмите «Подключить».</li>
+                  <li>Удалите файл из загрузок: ключ уже сохранён в приложении.</li>
+                </ol>
+                <p class="guide__note">Проще — <a href="../#download-windows">приложение «Стрекоза VPN» для Windows</a>: оно настраивается само.</p>
               </section>
               <section class="guide" data-guide="other" aria-labelledby="guide-other">
                 <h3 class="h3" id="guide-other">Роутер и другие устройства</h3>
                 <ol class="guide__steps">
-                  <li>Скачайте strekoza.conf.</li>
-                  <li>Откройте в настройках роутера раздел WireGuard и импортируйте файл. Пункт называется по-разному: «Загрузить из файла», «Import configuration».</li>
+                  <li>Убедитесь, что устройство поддерживает AmneziaWG версии 2.0: в настройках туннеля есть поля S3, S4 и H1–H4. Обычный WireGuard и AmneziaWG первых версий не подойдут.</li>
+                  <li>Скачайте strekoza.conf и импортируйте его в разделе AmneziaWG. Пункт называется по-разному: «Загрузить из файла», «Import configuration».</li>
                   <li>Включите подключение и проверьте, что появилось рукопожатие (handshake).</li>
                 </ol>
+                <p class="guide__note">Linux без приложения: установите amneziawg-tools и выполните <span class="mono">sudo awg-quick up /путь/к/strekoza.conf</span>.</p>
               </section>
             </div>
 
@@ -180,17 +217,17 @@
             <li class="trace__step" data-trace="key">
               <span class="trace__mark" aria-hidden="true"></span>
               <span class="trace__title">Ключ создаётся в браузере</span>
-              <span class="trace__text">Пара X25519, как у команды wg genkey. Приватная половина остаётся на этой странице.</span>
+              <span class="trace__text">Пара X25519, как у команды awg genkey. Приватная половина остаётся на этой странице.</span>
             </li>
             <li class="trace__step" data-trace="enroll">
               <span class="trace__mark" aria-hidden="true"></span>
               <span class="trace__title">Сервер получает публичный ключ</span>
-              <span class="trace__text">И отвечает адресом в туннеле. <span id="aside-server"></span></span>
+              <span class="trace__text">И отвечает адресом в туннеле и параметрами маскировки. <span id="aside-server"></span></span>
             </li>
             <li class="trace__step" data-trace="config">
               <span class="trace__mark" aria-hidden="true"></span>
               <span class="trace__title">Конфигурация собирается здесь</span>
-              <span class="trace__text">Текст для WireGuard, QR-код и файл strekoza.conf появляются без участия сервера.</span>
+              <span class="trace__text">Текст для AmneziaWG, QR-код и файл strekoza.conf появляются без участия сервера.</span>
             </li>
           </ol>
         </aside>
@@ -206,7 +243,7 @@
         <a href="../app/">Демо приложения</a>
         <a href="../admin/">Панель владельца</a>
       </nav>
-      <p class="footer__legal">WireGuard — зарегистрированный товарный знак Джейсона А. Доненфельда.</p>
+      <p class="footer__legal">WireGuard — зарегистрированный товарный знак Джейсона А. Доненфельда. AmneziaWG — сторонний проект; Стрекоза VPN с ним не связана.</p>
     </div>
   </footer>
 

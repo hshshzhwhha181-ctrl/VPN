@@ -82,9 +82,14 @@
                 </span>
               </dd>
             </div>
-            <div class="tele__cell">
-              <dt class="eyebrow">Сервер</dt>
-              <dd class="tele__value" id="server-name">—</dd>
+            <div class="tele__cell tele__cell--server">
+              <dt class="eyebrow">Сервер<span class="tele__mode" id="server-mode"></span></dt>
+              <dd class="tele__value">
+                <button class="tele__pick" id="open-servers" type="button" aria-haspopup="dialog" aria-label="Выбрать сервер">
+                  <span class="tele__pick-name" id="server-name">—</span>
+                  <svg class="icon tele__pick-chevron" aria-hidden="true" focusable="false"><use href="#sz-chevron-right"></use></svg>
+                </button>
+              </dd>
             </div>
             <div class="tele__cell">
               <dt class="eyebrow">IP в туннеле</dt>
@@ -125,7 +130,7 @@
   <div class="scrim" id="scrim"></div>
   <section class="sheet settings" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1">
     <div class="sheet__handle"></div>
-    <header class="settings__head">
+    <header class="sheet__head">
       <h2 class="sheet__title" id="sheet-title">Настройки</h2>
       <button class="btn btn--ghost btn--icon" id="close-settings" type="button" aria-label="Закрыть">
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-close"></use></svg>
@@ -151,7 +156,7 @@
     <div class="settings__actions">
       <button class="btn btn--ghost" id="change-server" type="button">
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-server"></use></svg>
-        Сменить сервер
+        Ввести адрес сервера
       </button>
       <button class="btn btn--tint-blue" id="open-site" type="button">
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-external"></use></svg>
@@ -164,6 +169,24 @@
       <span>Сервер не ведёт журнал трафика. Хранятся только ключ устройства и время последнего подключения.</span>
     </p>
     <p class="settings__demo" id="demo-note" hidden>Это демонстрация в браузере: соединение не настоящее. Защита работает только в установленном приложении.</p>
+  </section>
+
+  <section class="sheet servers" id="servers-sheet" role="dialog" aria-modal="true" aria-labelledby="servers-title" tabindex="-1">
+    <div class="sheet__handle"></div>
+    <header class="sheet__head">
+      <h2 class="sheet__title" id="servers-title">Серверы</h2>
+      <button class="btn btn--ghost btn--icon" id="close-servers" type="button" aria-label="Закрыть">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-close"></use></svg>
+      </button>
+    </header>
+
+    <div class="servers__list" id="servers-list" role="radiogroup" aria-labelledby="servers-title"></div>
+
+    <button class="btn btn--ghost btn--block servers__refresh" id="servers-refresh" type="button">
+      <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-refresh"></use></svg>
+      Проверить снова
+    </button>
+    <p class="servers__note" id="servers-note"></p>
   </section>
 
   <noscript><p class="noscript">Приложению нужен JavaScript.</p></noscript>

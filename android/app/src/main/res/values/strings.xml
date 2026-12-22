@@ -31,4 +31,6 @@
     <string name="err_background_start">Система остановила VPN в фоне. Подключитесь снова.</string>
     <string name="err_invalid_server">Не получилось разобрать адрес сервера или ссылку-приглашение.</string>
     <string name="err_vpn_unavailable">На этом устройстве недоступен системный VPN.</string>
+    <string name="err_update_required">Эта версия приложения устарела. Обновите приложение, чтобы подключиться.</string>
+    <string name="err_all_servers_down">Сейчас ни один сервер не отвечает.</string>
 </resources>

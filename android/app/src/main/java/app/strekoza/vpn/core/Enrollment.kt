@@ -1,7 +1,7 @@
 package app.strekoza.vpn.core
 
-import com.wireguard.crypto.Key
-import com.wireguard.crypto.KeyFormatException
+import org.amnezia.awg.crypto.Key
+import org.amnezia.awg.crypto.KeyFormatException
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -20,6 +20,7 @@ data class Enrollment(
     val serverName: String?,
     val serverLocation: String?,
     val presharedKey: String?,
+    val awg: AwgParams,
 ) {
     /** The tunnel address without its prefix length, for display. */
     val assignedIp: String get() = address.substringBefore('/')
@@ -49,10 +50,22 @@ data class Enrollment(
                 .put("location", serverLocation ?: JSONObject.NULL),
         )
         .put("presharedKey", presharedKey ?: JSONObject.NULL)
+        .put("awg", awg.toJson())
         .toString()
 }
 
-class InvalidEnrollmentException(val keyMismatch: Boolean, message: String) : Exception(message)
+class InvalidEnrollmentException(val reason: Reason, message: String) : Exception(message) {
+    enum class Reason {
+        /** Some field is missing or outside its grammar. */
+        MALFORMED,
+
+        /** The server's public key is not one of the pinned keys. */
+        KEY_MISMATCH,
+
+        /** The obfuscation parameters are of a generation this build does not know. */
+        UPDATE_REQUIRED,
+    }
+}
 
 /**
  * Parses and strictly validates the body of `POST /api/v1/enroll`.
@@ -70,15 +83,23 @@ object EnrollResponse {
     private const val MAX_LABEL = 64
 
     /**
-     * @param pinnedServerKey when set (VPN_SERVER_PUBKEY), a response naming any other server key is refused.
+     * @param pinnedServerKeys when not empty (VPN_SERVER_PUBKEYS), a response naming a server key outside the set is refused.
      * @param ownPublicKey this device's key; a "server" claiming the same key is refused.
      */
     @Throws(InvalidEnrollmentException::class)
-    fun parse(body: String, serverUrl: String, pinnedServerKey: String?, ownPublicKey: String?): Enrollment {
+    fun parse(body: String, serverUrl: String, pinnedServerKeys: Set<String>, ownPublicKey: String?): Enrollment {
         val root = try {
             JSONObject(body)
         } catch (e: JSONException) {
             throw malformed("not a JSON object")
+        }
+        // There is no tunnel without obfuscation. A newer parameter generation is recognised
+        // before anything else is looked at, so that it is reported as "update the app" even
+        // if the rest of that future response no longer fits today's grammar.
+        val awgJson = root.objectField("awg")
+        val generation = AwgParams.generationOf(awgJson.opt("v"))
+        if (generation != null && generation != AwgParams.GENERATION.toLong()) {
+            throw InvalidEnrollmentException(InvalidEnrollmentException.Reason.UPDATE_REQUIRED, "unknown awg generation $generation")
         }
         val peer = root.objectField("peer")
         val server = root.objectField("server")
@@ -102,8 +123,8 @@ object EnrollResponse {
         val serverKey = key(server.stringField("publicKey"), "server.publicKey")
         if (serverKey.bytes.all { it == 0.toByte() }) throw malformed("server.publicKey")
         if (ownPublicKey != null && serverKey == key(ownPublicKey, "own key")) throw malformed("server.publicKey")
-        if (pinnedServerKey != null && serverKey != key(pinnedServerKey, "pinned key")) {
-            throw InvalidEnrollmentException(keyMismatch = true, message = "server key does not match the pinned key")
+        if (pinnedServerKeys.isNotEmpty() && pinnedServerKeys.none { serverKey == key(it, "pinned key") }) {
+            throw InvalidEnrollmentException(InvalidEnrollmentException.Reason.KEY_MISMATCH, "server key is not one of the pinned keys")
         }
 
         val endpoint = NetAddr.parseHostPort(server.stringField("endpoint")) ?: throw malformed("server.endpoint")
@@ -115,6 +136,8 @@ object EnrollResponse {
         if (keepalive !in 0..MAX_KEEPALIVE) throw malformed("server.persistentKeepalive")
 
         val psk = root.optionalStringField("presharedKey")?.let { key(it, "presharedKey").toBase64() }
+
+        val awg = AwgParams.parse(awgJson, mtu)
 
         return Enrollment(
             serverUrl = serverUrl,
@@ -129,20 +152,22 @@ object EnrollResponse {
             serverName = server.label("name"),
             serverLocation = server.label("location"),
             presharedKey = psk,
+            awg = awg,
         )
     }
 
     /** Loads an enrollment written by [Enrollment.serialize]; null when it is unusable for [serverUrl]. */
-    fun restore(stored: String, serverUrl: String, pinnedServerKey: String?, ownPublicKey: String?): Enrollment? = try {
+    fun restore(stored: String, serverUrl: String, pinnedServerKeys: Set<String>, ownPublicKey: String?): Enrollment? = try {
         if (JSONObject(stored).opt("serverUrl") != serverUrl) null
-        else parse(stored, serverUrl, pinnedServerKey, ownPublicKey)
+        else parse(stored, serverUrl, pinnedServerKeys, ownPublicKey)
     } catch (_: JSONException) {
         null
     } catch (_: InvalidEnrollmentException) {
         null
     }
 
-    private fun malformed(what: String) = InvalidEnrollmentException(keyMismatch = false, message = "invalid $what")
+    private fun malformed(what: String) =
+        InvalidEnrollmentException(InvalidEnrollmentException.Reason.MALFORMED, "invalid $what")
 
     private fun key(value: String, what: String): Key = try {
         Key.fromBase64(value)

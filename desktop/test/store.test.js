@@ -18,9 +18,13 @@ test('starts from defaults: auto-connect on, nothing configured', (t) => {
   assert.deepEqual(store.load(), {
     autoConnect: true,
     server: null,
-    enrollment: null,
+    serverMode: 'auto',
+    selectedServer: null,
+    learnedServers: [],
+    activeServer: null,
+    enrollments: {},
     installedConfig: null,
-    secrets: { privateKey: null, enrollKey: null, presharedKey: null },
+    secrets: { privateKey: null, enrollKey: null, presharedKeys: {} },
   });
 });
 
@@ -30,15 +34,25 @@ test('round-trips state through the file, creating the directory', (t) => {
   first.load();
   first.update({ autoConnect: false, server: { url: 'https://vpn.example.com' }, secrets: { privateKey: 'PRIV' } });
   first.update({ secrets: { enrollKey: 'KEY' }, installedConfig: 'abc' });
+  first.update({
+    serverMode: 'manual', selectedServer: 'https://b.example.com', learnedServers: ['https://b.example.com'],
+    activeServer: 'https://b.example.com', enrollments: { 'https://b.example.com': { peer: {}, server: {} } },
+    secrets: { presharedKeys: { 'https://b.example.com': 'PSK' } },
+  });
 
   const second = createStore({ dir });
   assert.deepEqual(second.load(), {
     autoConnect: false,
     server: { url: 'https://vpn.example.com' },
-    enrollment: null,
+    serverMode: 'manual',
+    selectedServer: 'https://b.example.com',
+    learnedServers: ['https://b.example.com'],
+    activeServer: 'https://b.example.com',
+    enrollments: { 'https://b.example.com': { peer: {}, server: {} } },
     installedConfig: 'abc',
-    secrets: { privateKey: 'PRIV', enrollKey: 'KEY', presharedKey: null },
+    secrets: { privateKey: 'PRIV', enrollKey: 'KEY', presharedKeys: { 'https://b.example.com': 'PSK' } },
   });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'state.json'), 'utf8')).version, 2);
   assert.deepEqual(fs.readdirSync(dir), ['state.json'], 'no temporary files left behind');
   if (process.platform !== 'win32') assert.equal(fs.statSync(path.join(dir, 'state.json')).mode & 0o777, 0o600);
 });
@@ -49,6 +63,8 @@ test('secrets are encrypted on disk when the OS offers encryption', (t) => {
   store.load();
   store.update({ secrets: { privateKey: 'VERY-SECRET-KEY', enrollKey: 'INVITE' } });
   const raw = fs.readFileSync(path.join(dir, 'state.json'), 'utf8');
+  store.update({ secrets: { presharedKeys: { 'https://vpn.example.com': 'SHARED-SECRET' } } });
+  assert.ok(!fs.readFileSync(path.join(dir, 'state.json'), 'utf8').includes('SHARED-SECRET'));
   assert.ok(!raw.includes('VERY-SECRET-KEY') && !raw.includes('INVITE'));
   assert.equal(JSON.parse(raw).secrets.scheme, 'os');
   assert.equal(createStore({ dir, ...cipher }).load().secrets.privateKey, 'VERY-SECRET-KEY');
@@ -63,24 +79,30 @@ test('without encryption the secrets are still kept (file mode is the protection
   assert.equal(createStore({ dir }).load().secrets.privateKey, 'PLAIN');
 });
 
-test('undecryptable secrets drop the identity and its enrollment, keep the settings', (t) => {
+test('undecryptable secrets drop the identity and its enrollments, keep the settings', (t) => {
   const dir = tempDir(t);
   const store = createStore({ dir, ...cipher });
   store.load();
   store.update({
     autoConnect: false,
     server: { url: 'https://vpn.example.com' },
-    enrollment: { peer: {}, server: {} },
+    serverMode: 'manual',
+    selectedServer: 'https://vpn.example.com',
+    learnedServers: ['https://b.example.com'],
+    activeServer: 'https://vpn.example.com',
+    enrollments: { 'https://vpn.example.com': { peer: {}, server: {} } },
     installedConfig: 'abc',
     secrets: { privateKey: 'PRIV' },
   });
   const broken = createStore({ dir, encrypt: cipher.encrypt, decrypt: () => { throw new Error('key unavailable'); } });
   const state = broken.load();
   assert.equal(state.secrets.privateKey, null);
-  assert.equal(state.enrollment, null);
+  assert.deepEqual(state.enrollments, {});
+  assert.equal(state.activeServer, null);
   assert.equal(state.installedConfig, null);
   assert.equal(state.autoConnect, false);
   assert.deepEqual(state.server, { url: 'https://vpn.example.com' });
+  assert.deepEqual([state.serverMode, state.selectedServer, state.learnedServers], ['manual', 'https://vpn.example.com', ['https://b.example.com']]);
 });
 
 test('a corrupt file is set aside and replaced by defaults', (t) => {
@@ -95,8 +117,12 @@ test('a corrupt file is set aside and replaced by defaults', (t) => {
 
 test('unknown fields and foreign versions are not trusted', (t) => {
   const dir = tempDir(t);
-  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ version: 1, autoConnect: false, surprise: 1, secrets: { scheme: 'plain', data: '{}' } }));
-  assert.equal('surprise' in createStore({ dir }).load(), false);
+  for (const version of [1, 2]) {
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ version, autoConnect: false, surprise: 1, secrets: { scheme: 'plain', data: '{}' } }));
+    const state = createStore({ dir }).load();
+    assert.equal('surprise' in state, false);
+    assert.equal(state.autoConnect, false);
+  }
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({ version: 99, autoConnect: false }));
   assert.equal(createStore({ dir }).load().autoConnect, true);
 });
@@ -104,15 +130,90 @@ test('unknown fields and foreign versions are not trusted', (t) => {
 test('fields of the wrong type fall back to defaults', (t) => {
   const dir = tempDir(t);
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
-    version: 1, autoConnect: 'no', server: 'https://vpn.example.com', enrollment: [1], installedConfig: 7,
-    secrets: { scheme: 'plain', data: '{"privateKey":"PRIV"}' },
+    version: 2, autoConnect: 'no', server: 'https://vpn.example.com', serverMode: 'fastest', selectedServer: 5,
+    learnedServers: ['https://b.example.com', 7, null], activeServer: {}, enrollments: { 'https://a.example.com': [1], 'https://b.example.com': {} },
+    installedConfig: 7,
+    secrets: { scheme: 'plain', data: '{"privateKey":"PRIV","presharedKeys":"x"}' },
   }));
   const state = createStore({ dir }).load();
   assert.equal(state.autoConnect, true);
   assert.equal(state.server, null);
-  assert.equal(state.enrollment, null);
+  assert.equal(state.serverMode, 'auto');
+  assert.equal(state.selectedServer, null);
+  assert.deepEqual(state.learnedServers, ['https://b.example.com']);
+  assert.equal(state.activeServer, null);
+  assert.deepEqual(state.enrollments, { 'https://b.example.com': {} });
   assert.equal(state.installedConfig, null);
   assert.equal(state.secrets.privateKey, 'PRIV');
+  assert.deepEqual(state.secrets.presharedKeys, {});
+});
+
+// What the single-server releases wrote (format version 1).
+function writeV1(dir, { server, encrypt = null }) {
+  const secrets = JSON.stringify({ privateKey: 'PRIV', enrollKey: 'INVITE', presharedKey: 'PSK' });
+  fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+    version: 1,
+    autoConnect: false,
+    server,
+    enrollment: { peer: { address: '10.66.0.7/32' }, server: { name: 'Стрекоза' } },
+    installedConfig: 'fingerprint',
+    secrets: encrypt ? { scheme: 'os', data: encrypt(secrets).toString('base64') } : { scheme: 'plain', data: secrets },
+  }, null, 2));
+}
+
+test('migration: a version 1 file with a user-entered server keeps its enrollment under that URL', (t) => {
+  const dir = tempDir(t);
+  writeV1(dir, { server: { url: 'https://own.example.com' }, encrypt: cipher.encrypt });
+  const state = createStore({ dir, ...cipher, legacyServerUrl: 'https://baked.example.com' }).load();
+  assert.deepEqual(state, {
+    autoConnect: false,
+    server: { url: 'https://own.example.com' },
+    serverMode: 'auto',
+    selectedServer: null,
+    learnedServers: [],
+    activeServer: 'https://own.example.com',
+    enrollments: { 'https://own.example.com': { peer: { address: '10.66.0.7/32' }, server: { name: 'Стрекоза' } } },
+    installedConfig: 'fingerprint',
+    secrets: { privateKey: 'PRIV', enrollKey: 'INVITE', presharedKeys: { 'https://own.example.com': 'PSK' } },
+  });
+  // The new format is on disk straight away, still encrypted, and reads back the same.
+  const raw = fs.readFileSync(path.join(dir, 'state.json'), 'utf8');
+  assert.equal(JSON.parse(raw).version, 2);
+  assert.equal('enrollment' in JSON.parse(raw), false);
+  assert.ok(!raw.includes('PSK') && !raw.includes('PRIV'));
+  assert.deepEqual(createStore({ dir, ...cipher }).load(), state);
+});
+
+test('migration: a version 1 file of a baked-in build is filed under the first baked-in server', (t) => {
+  const dir = tempDir(t);
+  writeV1(dir, { server: null });
+  const state = createStore({ dir, legacyServerUrl: 'https://baked.example.com' }).load();
+  assert.equal(state.server, null);
+  assert.equal(state.activeServer, 'https://baked.example.com');
+  assert.deepEqual(Object.keys(state.enrollments), ['https://baked.example.com']);
+  assert.deepEqual(state.secrets, { privateKey: 'PRIV', enrollKey: 'INVITE', presharedKeys: { 'https://baked.example.com': 'PSK' } });
+  assert.equal(state.installedConfig, 'fingerprint');
+});
+
+test('migration: without any server URL the old enrollment is dropped, the device key is kept', (t) => {
+  const dir = tempDir(t);
+  writeV1(dir, { server: null });
+  const state = createStore({ dir }).load();
+  assert.deepEqual(state.enrollments, {});
+  assert.equal(state.activeServer, null);
+  assert.equal(state.installedConfig, null);
+  assert.deepEqual(state.secrets, { privateKey: 'PRIV', enrollKey: 'INVITE', presharedKeys: {} });
+  assert.equal(state.autoConnect, false);
+});
+
+test('migration: a version 1 file whose secrets cannot be read loses the identity only', (t) => {
+  const dir = tempDir(t);
+  writeV1(dir, { server: { url: 'https://own.example.com' }, encrypt: cipher.encrypt });
+  const state = createStore({ dir, encrypt: cipher.encrypt, decrypt: () => { throw new Error('key unavailable'); } }).load();
+  assert.deepEqual(state.enrollments, {});
+  assert.deepEqual(state.secrets, { privateKey: null, enrollKey: null, presharedKeys: {} });
+  assert.deepEqual(state.server, { url: 'https://own.example.com' });
+  assert.equal(state.autoConnect, false);
 });
 
 test('get() hands out copies', (t) => {

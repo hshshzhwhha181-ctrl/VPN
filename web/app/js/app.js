@@ -1,9 +1,14 @@
 /*
  * Strekoza VPN - app screen controller. Plain script, ES2017 max, no framework.
  * Everything on screen is rendered from the State delivered by window.VPN
- * (see bridge.js); the only local UI state is "the user is editing the server"
- * and "the settings sheet is open". The drone and the backdrop follow the
- * same state through a small scene table.
+ * (see bridge.js); the only local UI state is "the user is editing the server",
+ * "which sheet is open" and the short memory needed to tell a failover from a
+ * switch the user asked for. The drone and the backdrop follow the same state
+ * through a small scene table.
+ *
+ * window.__strekozaOnBack() is the Android hardware Back hook: it closes the
+ * open sheet or leaves the server form and returns true, false otherwise.
+ * In the browser demo ?sheet=servers opens the server list at load.
  */
 (function (global) {
   'use strict';
@@ -40,6 +45,13 @@
     txTotal: byId('tx-total'),
     txRate: byId('tx-rate'),
     serverName: byId('server-name'),
+    serverMode: byId('server-mode'),
+    openServers: byId('open-servers'),
+    serversSheet: byId('servers-sheet'),
+    closeServers: byId('close-servers'),
+    serversList: byId('servers-list'),
+    serversRefresh: byId('servers-refresh'),
+    serversNote: byId('servers-note'),
     tunnelIp: byId('tunnel-ip'),
     autoMain: byId('auto-main'),
     autoSheet: byId('auto-sheet'),
@@ -79,8 +91,22 @@
     connecting: { chip: 'Подключение', tone: 'chip--duo', a: 'Взлетаю.', b: 'Секунду.', sub: 'Соединяюсь с сервером.', label: 'Отмена' },
     connected: { chip: 'Защищено', tone: 'chip--blue chip--live', a: 'Защищён.', b: 'Летим.', sub: 'Туннель работает.', label: 'Стоп' },
     disconnecting: { chip: 'Отключение', tone: 'chip--duo', a: 'Сажусь.', b: 'Отключаю.', sub: 'Закрываю туннель.', label: 'Секунду' },
-    error: { chip: 'Ошибка', tone: 'chip--red chip--live', a: 'Сбой связи.', b: 'Пробую снова.', sub: '', label: 'Повтор' }
+    error: { chip: 'Ошибка', tone: 'chip--red chip--live', a: 'Сбой связи.', b: 'Повторите.', sub: '', label: 'Повтор' }
   };
+
+  // Headline of the error state. "Пробую снова." only when the client says it retries.
+  function errorHeadline(error) {
+    var code = error ? error.code : '';
+    if (code === 'update_required') {
+      return { a: 'Старая версия.', b: 'Обновите.' };
+    }
+    return {
+      a: code === 'all_servers_down' ? 'Серверы молчат.' : COPY.error.a,
+      b: error && error.retrying ? 'Пробую снова.' : COPY.error.b
+    };
+  }
+
+  var SERVER_STATUS_TEXT = { available: 'Доступен', down: 'Не отвечает', unknown: 'Не проверен' };
 
   var PERMISSION_TEXT = {
     android: 'Android один раз спросит, можно ли создать VPN-подключение. Согласитесь, и дальше приложение будет подключаться само.',
@@ -135,6 +161,11 @@
     return server.location || server.name || hostOf(server.url) || DASH;
   }
 
+  // One word for a server: where it is, else what it is called
+  function serverShort(server) {
+    return server.location || server.name || hostOf(server.url) || DASH;
+  }
+
   function setText(node, value) {
     if (node.textContent !== value) {
       node.textContent = value;
@@ -148,6 +179,12 @@
   var sceneKey = null;
   var rates = { rx: 0, tx: 0, sample: null };
   var pendingAuto = null;        // { value, until } while a toggle is in flight
+  var pendingPick = null;        // { url ('' = auto), until } while a server choice is in flight
+  var openSheet = null;          // 'settings' | 'servers' | null
+  var lastAnnounced = '';
+  // The server this run of the tunnel started on. from: its URL; wasConnected:
+  // the tunnel worked there; asked: the user chose the server that follows.
+  var route = { from: null, wasConnected: false, asked: false };
   var timerId = 0;
   var lastTap = 0;
   var coarsePointer = !!(global.matchMedia && global.matchMedia('(pointer: coarse)').matches);
@@ -289,6 +326,7 @@
   }
 
   var relayoutQueued = false;
+  var lastRouteInfo = { switching: false, restoring: false, movedTo: null };
 
   function queueRelayout() {
     if (relayoutQueued || !sceneKey) {
@@ -343,12 +381,182 @@
     el.autoSheet.checked = value;
   }
 
-  function render(state) {
+  /* ---- Servers ------------------------------------------------------------------- */
+
+  var serverRows = [];           // [{ url, node, name, dot, meta, signal, ping }], auto row first
+
+  function span(className, textValue) {
+    var node = doc.createElement('span');
+    node.className = className;
+    if (textValue) {
+      node.textContent = textValue;
+    }
+    return node;
+  }
+
+  function buildServerRow(url) {
+    var auto = url === '';
+    var node = doc.createElement('button');
+    node.type = 'button';
+    node.className = auto ? 'srv srv--auto' : 'srv';
+    node.setAttribute('role', 'radio');
+    node.setAttribute('data-url', url);
+
+    var mark = span('srv__mark');
+    mark.appendChild(Strekoza.Icons.create('check', 'icon'));
+    var body = span('srv__body');
+    var name = span('srv__name');
+    var meta = span('srv__meta');
+    var dot = span('srv__dot');
+    var metaText = span('srv__meta-text');
+    meta.appendChild(dot);
+    meta.appendChild(metaText);
+    body.appendChild(name);
+    body.appendChild(meta);
+    var side = span('srv__side');
+    var signal = null;
+    var ping = null;
+    if (auto) {
+      side.appendChild(Strekoza.Icons.create('bolt', 'icon'));
+    } else {
+      signal = span('srv__signal');
+      signal.setAttribute('aria-hidden', 'true');
+      signal.appendChild(doc.createElement('i'));
+      signal.appendChild(doc.createElement('i'));
+      signal.appendChild(doc.createElement('i'));
+      ping = span('srv__ping num');
+      side.appendChild(signal);
+      side.appendChild(ping);
+    }
+    node.appendChild(mark);
+    node.appendChild(body);
+    node.appendChild(side);
+    return { url: url, node: node, name: name, meta: metaText, signal: signal, ping: ping };
+  }
+
+  // '' = automatic. A choice in flight is shown at once and confirmed by the state.
+  function chosenUrl(state) {
+    var actual = state.serverMode === 'manual' ? state.server.url || '' : '';
+    if (pendingPick) {
+      if (Date.now() < pendingPick.until && pendingPick.url !== actual) {
+        return pendingPick.url;
+      }
+      pendingPick = null;
+    }
+    return actual;
+  }
+
+  function signalLevel(latencyMs) {
+    return latencyMs === null ? 0 : latencyMs <= 80 ? 3 : latencyMs <= 200 ? 2 : 1;
+  }
+
+  function renderServers(state) {
+    var servers = state.servers;
+    var chosen = chosenUrl(state);
+    var manual = chosen !== '';
+    var several = servers.length > 1;
+
+    // The cell on the main screen
+    setText(el.serverName, serverShort(state.server));
+    setText(el.serverMode, several ? (manual ? ' · вручную' : ' · авто') : '');
+    el.openServers.classList.toggle('is-single', !several);
+    el.openServers.setAttribute('aria-label', 'Сервер: ' + serverShort(state.server) + '. Открыть список серверов');
+
+    // Rows are rebuilt only when the set of servers changes, so focus survives updates
+    var urls = [''].concat(servers.map(function (server) { return server.url; }));
+    var same = urls.length === serverRows.length && urls.every(function (url, index) {
+      return serverRows[index].url === url;
+    });
+    if (!same) {
+      var focusedUrl = doc.activeElement && el.serversList.contains(doc.activeElement) ?
+        doc.activeElement.getAttribute('data-url') : null;
+      serverRows = urls.map(buildServerRow);
+      el.serversList.textContent = '';
+      serverRows.forEach(function (row) {
+        el.serversList.appendChild(row.node);
+        if (row.url === focusedUrl) {
+          row.node.focus();
+        }
+      });
+    }
+
+    var hasChecked = serverRows.some(function (row) { return row.url === chosen; });
+    serverRows.forEach(function (row, index) {
+      var checked = row.url === chosen;
+      row.node.setAttribute('aria-checked', checked ? 'true' : 'false');
+      // Roving tabindex: one stop for the whole group
+      row.node.tabIndex = checked || (!hasChecked && index === 0) ? 0 : -1;
+
+      if (index === 0) {
+        var live = state.status === 'connected' || state.status === 'connecting';
+        setText(row.name, 'Авто — самый быстрый');
+        setText(row.meta, manual || !live || !state.server.url ? 'Сам сменит сервер при сбое' :
+          (state.status === 'connected' ? 'Сейчас: ' : 'Пробую: ') + serverShort(state.server));
+        return;
+      }
+      var server = servers[index - 1];
+      var statusText = server.status !== 'active' ? SERVER_STATUS_TEXT[server.status] :
+        state.status === 'connected' ? 'Подключён' : 'Подключаюсь';
+      var second = server.location && server.name ? server.name : '';
+      row.node.setAttribute('data-status', server.status);
+      setText(row.name, serverShort(server));
+      setText(row.meta, statusText + (second ? ' · ' + second : ''));
+      row.signal.setAttribute('data-level', String(signalLevel(server.latencyMs)));
+      var ms = server.latencyMs === null ? '' : String(server.latencyMs);
+      if (row.ping.getAttribute('data-ms') !== ms) {
+        row.ping.setAttribute('data-ms', ms);
+        row.ping.textContent = ms || DASH;
+        if (ms) {
+          row.ping.appendChild(span('srv__ping-unit', 'мс'));
+        }
+      }
+    });
+
+    setText(el.serversNote, manual ?
+      'Сервер выбран вручную: если он перестанет отвечать, приложение не уйдёт на другой.' :
+      'В режиме «Авто» приложение выбирает самый быстрый сервер и само уходит с того, который перестал отвечать.');
+  }
+
+  // Follows which server the tunnel runs on. Returns what the screen should
+  // say about it: { switching, restoring, movedTo } (movedTo: a failover just ended).
+  function trackRoute(state) {
+    var url = state.server.url;
+    var status = state.status;
+    var result = { switching: false, restoring: false, movedTo: null };
+    if (status !== 'connecting' && status !== 'connected' && status !== 'error') {
+      route = { from: null, wasConnected: false, asked: false };
+      return result;
+    }
+    if (!route.from) {
+      route.from = url;
+      route.wasConnected = status === 'connected';
+      return result;
+    }
+    if (status === 'connecting') {
+      result.switching = !!url && url !== route.from;
+      result.restoring = route.wasConnected && url === route.from;
+    } else if (status === 'connected') {
+      if (url && url !== route.from && !route.asked && state.serverMode === 'auto') {
+        // After a working tunnel a change can only be a failover. Before the
+        // first handshake of a run it is one only if the first server is down.
+        var left = state.servers.filter(function (server) { return server.url === route.from; })[0];
+        if (route.wasConnected || (left && left.status === 'down')) {
+          result.movedTo = serverShort(state.server);
+        }
+      }
+      route = { from: url, wasConnected: true, asked: false };
+    }
+    return result;
+  }
+
+  function render(state, routeInfo) {
     var view = editingServer || state.status === 'setup' ? 'setup' : state.status === 'permission' ? 'permission' : 'tele';
     var key = view === 'tele' ? state.status : view;
     var copy = view === 'setup' && state.status !== 'setup' ? COPY.editing : COPY[state.status];
     var connected = state.status === 'connected';
     var changed = key !== sceneKey;
+    var moving = routeInfo || lastRouteInfo;
+    lastRouteInfo = moving;
 
     body.setAttribute('data-status', state.status);
     body.setAttribute('data-view', view);
@@ -358,13 +566,21 @@
     el.serverCancel.hidden = state.status === 'setup';
 
     // Head
+    var first = copy.a;
     var second = copy.b;
     if (state.status === 'disconnected' && view === 'tele' && !coarsePointer) {
       second = 'Один клик.';
     }
     var sub = copy.sub;
     if (state.status === 'error' && view === 'tele') {
+      var headline = errorHeadline(state.error);
+      first = headline.a;
+      second = headline.b;
       sub = state.error ? state.error.message : '';
+    } else if (state.status === 'connecting' && view === 'tele' && moving.switching) {
+      sub = 'Меняю сервер.';
+    } else if (state.status === 'connecting' && view === 'tele' && moving.restoring) {
+      sub = 'Восстанавливаю связь.';
     } else if (connected && view === 'tele' && state.server.location) {
       sub = 'Трафик идёт через ' + state.server.location + '.';
     } else if (view === 'permission') {
@@ -372,7 +588,7 @@
     }
     el.chip.className = 'chip' + (copy.tone ? ' ' + copy.tone : '');
     setText(el.chipText, copy.chip);
-    setText(el.headlineA, copy.a);
+    setText(el.headlineA, first);
     setText(el.headlineB, second);
     setText(el.subline, sub);
     el.subline.hidden = !sub;
@@ -394,9 +610,9 @@
     setText(el.rxRate, connected ? formatBytes(rates.rx) + '/с' : '');
     setText(el.txRate, connected ? formatBytes(rates.tx) + '/с' : '');
     var ip = state.assignedIp ? state.assignedIp.replace(/\/\d+$/, '') : DASH;
-    setText(el.serverName, state.server.location || state.server.name || hostOf(state.server.url) || DASH);
     setText(el.tunnelIp, ip);
     renderAuto(state);
+    renderServers(state);
 
     // Top bar and settings sheet
     var demo = state.platform === 'demo';
@@ -420,8 +636,13 @@
       timerId = 0;
     }
 
+    // Screen readers hear every new headline, including "Меняю сервер." inside one scene
+    var announcement = first + ' ' + second + (sub ? ' ' + sub : '');
+    if (changed || (announcement !== lastAnnounced && state.status === 'connecting')) {
+      setText(el.announcer, announcement);
+      lastAnnounced = announcement;
+    }
     if (changed) {
-      setText(el.announcer, copy.a + ' ' + second + (sub ? ' ' + sub : ''));
       if (sceneKey && !Strekoza.Motion.reduced && el.headline.animate) {
         el.headline.animate(
           [{ opacity: 0.2, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
@@ -434,7 +655,16 @@
 
   function update(state) {
     current = state;
-    render(state);
+    var info = trackRoute(state);
+    render(state, info);
+    if (info.movedTo) {
+      Strekoza.toast('Сервер недоступен. Переключился на ' + info.movedTo + '.', { duration: 6000 });
+      // One lap of honour for the new route
+      if (sceneKey === 'connected' && !Strekoza.Motion.reduced && !doc.hidden) {
+        global.clearTimeout(flybyTimer);
+        flyby(geometry());
+      }
+    }
   }
 
   function refresh() {
@@ -505,6 +735,7 @@
     clearServerError();
     el.serverSubmit.classList.add('is-loading');
     VPN.setServer(el.serverInput.value).then(function () {
+      route.asked = true;
       editingServer = false;
       el.serverInput.value = '';
       return refresh();
@@ -516,68 +747,84 @@
     });
   });
 
-  el.serverCancel.addEventListener('click', function () {
+  function leaveServerForm() {
     editingServer = false;
     clearServerError();
     el.serverInput.value = '';
     if (current) {
       render(current);
     }
-  });
+  }
 
-  /* ---- Settings sheet ---------------------------------------------------------------- */
+  el.serverCancel.addEventListener('click', leaveServerForm);
 
-  var sheetOpen = false;
+  /* ---- Sheets: settings and servers --------------------------------------------------- */
 
-  function focusable() {
+  var SHEETS = {
+    settings: { node: el.sheet, opener: el.openSettings },
+    servers: { node: el.serversSheet, opener: el.openServers }
+  };
+
+  function focusable(sheet) {
     return Array.prototype.filter.call(
-      el.sheet.querySelectorAll('button, input, a[href]'),
-      function (node) { return !node.hidden && !node.disabled; }
+      sheet.querySelectorAll('button, input, a[href]'),
+      function (node) { return !node.hidden && !node.disabled && node.tabIndex >= 0; }
     );
   }
 
-  function setSheet(open) {
-    if (open === sheetOpen) {
+  // name: 'settings' | 'servers' | null (close). One sheet at a time.
+  function setSheet(name) {
+    if (name === openSheet) {
       return;
     }
-    sheetOpen = open;
-    el.sheet.classList.toggle('is-open', open);
-    el.scrim.classList.toggle('is-open', open);
-    el.shell.setAttribute('aria-hidden', open ? 'true' : 'false');
-    if ('inert' in el.shell) {
-      el.shell.inert = open;
+    var previous = openSheet ? SHEETS[openSheet] : null;
+    var next = name ? SHEETS[name] : null;
+    openSheet = name;
+    if (previous) {
+      previous.node.classList.remove('is-open');
     }
-    if (open) {
+    if (next) {
+      next.node.classList.add('is-open');
+    }
+    el.scrim.classList.toggle('is-open', !!next);
+    el.shell.setAttribute('aria-hidden', next ? 'true' : 'false');
+    if ('inert' in el.shell) {
+      el.shell.inert = !!next;
+    }
+    if (next) {
       if (current) {
         render(current);
       }
-      el.sheet.focus();
-    } else {
-      el.openSettings.focus();
+      next.node.focus();
+    } else if (previous) {
+      previous.opener.focus();
     }
   }
 
-  el.openSettings.addEventListener('click', function () { setSheet(true); });
-  el.closeSettings.addEventListener('click', function () { setSheet(false); });
-  el.scrim.addEventListener('click', function () { setSheet(false); });
+  el.openSettings.addEventListener('click', function () { setSheet('settings'); });
+  el.closeSettings.addEventListener('click', function () { setSheet(null); });
+  el.openServers.addEventListener('click', function () { setSheet('servers'); });
+  el.closeServers.addEventListener('click', function () { setSheet(null); });
+  el.scrim.addEventListener('click', function () { setSheet(null); });
 
   doc.addEventListener('keydown', function (event) {
-    if (!sheetOpen) {
+    if (!openSheet) {
       return;
     }
     if (event.key === 'Escape' || event.key === 'Esc') {
-      setSheet(false);
+      setSheet(null);
       return;
     }
     if (event.key !== 'Tab') {
       return;
     }
     // Keep keyboard focus inside the dialog
-    var items = focusable();
+    var sheet = SHEETS[openSheet].node;
+    var items = focusable(sheet);
     var first = items[0];
     var last = items[items.length - 1];
     var active = doc.activeElement;
-    if (event.shiftKey && (active === first || active === el.sheet)) {
+    if (event.shiftKey && (active === first || active === sheet)) {
       event.preventDefault();
       last.focus();
     } else if (!event.shiftKey && active === last) {
@@ -588,7 +835,7 @@
 
   el.changeServer.addEventListener('click', function () {
     editingServer = true;
-    setSheet(false);
+    setSheet(null);
     if (current) {
       render(current);
     }
@@ -601,6 +848,104 @@
     }
   });
 
+  /* ---- Servers sheet ------------------------------------------------------------------- */
+
+  function rowOf(target) {
+    while (target && target !== el.serversList) {
+      if (target.getAttribute && target.getAttribute('role') === 'radio') {
+        return target;
+      }
+      target = target.parentNode;
+    }
+    return null;
+  }
+
+  el.serversList.addEventListener('click', function (event) {
+    var row = rowOf(event.target);
+    if (!row || !current || debounced()) {
+      return;
+    }
+    var url = row.getAttribute('data-url');
+    if (chosenUrl(current) === url) {
+      return;
+    }
+    pendingPick = { url: url, until: Date.now() + 2500 };
+    route.asked = true;            // whatever server comes next, the user asked for it
+    render(current);
+    VPN.selectServer(url || null).then(refresh, function () {
+      pendingPick = null;
+      route.asked = false;
+      fail();
+    });
+    // The main screen shows what happens next
+    global.setTimeout(function () {
+      if (openSheet === 'servers') {
+        setSheet(null);
+      }
+    }, 260);
+  });
+
+  // Radio group keys: arrows move the focus, Space or Enter (the button's own
+  // click) makes the choice, so walking the list never switches the tunnel.
+  el.serversList.addEventListener('keydown', function (event) {
+    var row = rowOf(event.target);
+    var step = { ArrowDown: 1, ArrowRight: 1, Down: 1, Right: 1, ArrowUp: -1, ArrowLeft: -1, Up: -1, Left: -1 }[event.key];
+    if (!row || (!step && event.key !== 'Home' && event.key !== 'End')) {
+      return;
+    }
+    event.preventDefault();
+    var nodes = serverRows.map(function (item) { return item.node; });
+    var index = nodes.indexOf(row);
+    var next = event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1 : (index + step + nodes.length) % nodes.length;
+    nodes[next].focus();
+  });
+
+  var refreshing = false;
+
+  el.serversRefresh.addEventListener('click', function () {
+    if (refreshing) {
+      return;
+    }
+    refreshing = true;
+    var started = Date.now();
+    el.serversRefresh.classList.add('is-loading');
+    el.serversRefresh.setAttribute('aria-busy', 'true');
+    el.serversList.classList.add('is-refreshing');
+
+    function finish(ok) {
+      // Long enough to be seen even when the native answers at once
+      global.setTimeout(function () {
+        refreshing = false;
+        el.serversRefresh.classList.remove('is-loading');
+        el.serversRefresh.setAttribute('aria-busy', 'false');
+        el.serversList.classList.remove('is-refreshing');
+        if (ok) {
+          setText(el.announcer, 'Серверы проверены.');
+        } else {
+          Strekoza.toast('Не удалось проверить серверы.', { tone: 'error' });
+        }
+      }, Math.max(0, 700 - (Date.now() - started)));
+    }
+
+    VPN.refreshServers().then(refresh).then(function () { finish(true); }, function () { finish(false); });
+  });
+
+  /* ---- Hardware Back (Android) ---------------------------------------------------------- */
+
+  // True when the page consumed the press: a sheet was closed or the server
+  // form was left. False lets the native side move the task to the back.
+  global.__strekozaOnBack = function () {
+    if (openSheet) {
+      setSheet(null);
+      return true;
+    }
+    if (editingServer && current && current.status !== 'setup') {
+      leaveServerForm();
+      return true;
+    }
+    return false;
+  };
+
   /* ---- Boot ---------------------------------------------------------------------------- */
 
   global.addEventListener('resize', queueRelayout);
@@ -611,5 +956,9 @@
   }
 
   VPN.subscribe(update);
-  refresh();
+  refresh().then(function () {
+    if (VPN.platform === 'demo' && /[?&]sheet=servers(&|$)/.test(global.location.search)) {
+      setSheet('servers');
+    }
+  });
 })(window);

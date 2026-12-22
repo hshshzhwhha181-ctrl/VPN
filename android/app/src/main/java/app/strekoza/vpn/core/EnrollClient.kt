@@ -1,18 +1,9 @@
 package app.strekoza.vpn.core
 
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import org.json.JSONException
 import org.json.JSONObject
-import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import javax.net.ssl.SSLException
@@ -31,7 +22,8 @@ class EnrollClient(
         val server: ServerRef,
         val publicKey: String,
         val deviceName: String,
-        val pinnedServerKey: String?,
+        /** Empty when the build pins no server keys. */
+        val pinnedServerKeys: Set<String>,
     )
 
     /**
@@ -81,7 +73,7 @@ class EnrollClient(
                 outputStream.use { it.write(body) }
                 val code = responseCode
                 val stream = if (code in 200..299) inputStream else errorStream
-                Triple(code, stream?.use { it.readBounded() }.orEmpty(), getHeaderField("Retry-After"))
+                Triple(code, stream?.use { it.readBounded(MAX_RESPONSE_BYTES) }.orEmpty(), getHeaderField("Retry-After"))
             }
         } catch (e: SSLException) {
             throw VpnFailure(ErrorCode.TLS, retryable = true, cause = e)
@@ -91,12 +83,21 @@ class EnrollClient(
 
         if (status == HttpURLConnection.HTTP_OK) {
             try {
-                return EnrollResponse.parse(text, request.server.url, request.pinnedServerKey, request.publicKey)
+                return EnrollResponse.parse(text, request.server.url, request.pinnedServerKeys, request.publicKey)
             } catch (e: InvalidEnrollmentException) {
-                // A wrong server key is a security event and is never retried. Anything else may
-                // be a captive portal answering in the server's place, which goes away.
-                if (e.keyMismatch) throw VpnFailure(ErrorCode.SERVER_KEY_MISMATCH, retryable = false, cause = e)
-                throw VpnFailure(ErrorCode.BAD_RESPONSE, retryable = true, cause = e)
+                throw when (e.reason) {
+                    // A wrong server key is a security event and is never retried.
+                    InvalidEnrollmentException.Reason.KEY_MISMATCH ->
+                        VpnFailure(ErrorCode.SERVER_KEY_MISMATCH, retryable = false, cause = e)
+                    // Only a newer app can talk to this server; connecting without the
+                    // obfuscation it expects is not an option.
+                    InvalidEnrollmentException.Reason.UPDATE_REQUIRED ->
+                        VpnFailure(ErrorCode.UPDATE_REQUIRED, retryable = false, cause = e)
+                    // Anything else may be a captive portal answering in the server's place,
+                    // which goes away.
+                    InvalidEnrollmentException.Reason.MALFORMED ->
+                        VpnFailure(ErrorCode.BAD_RESPONSE, retryable = true, cause = e)
+                }
             }
         }
         throw failureFor(status, errorCode(text), retryAfter)
@@ -124,41 +125,6 @@ class EnrollClient(
     private fun retryAfterMs(header: String?): Long {
         val seconds = header?.trim()?.toLongOrNull() ?: return DEFAULT_RETRY_AFTER_MS
         return (seconds * 1000).coerceIn(1_000, MAX_RETRY_AFTER_MS)
-    }
-
-    private fun InputStream.readBounded(): String {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(4096)
-        while (true) {
-            val read = read(buffer)
-            if (read < 0) break
-            if (out.size() + read > MAX_RESPONSE_BYTES) throw IOException("response too large")
-            out.write(buffer, 0, read)
-        }
-        return out.toString("UTF-8")
-    }
-
-    /**
-     * Runs a blocking exchange on the IO dispatcher and closes the socket as soon as the calling
-     * coroutine is cancelled, so "disconnect" does not have to wait out a network timeout.
-     */
-    private suspend fun <T> HttpURLConnection.cancellable(block: HttpURLConnection.() -> T): T = coroutineScope {
-        val closer = launch(start = CoroutineStart.UNDISPATCHED) {
-            try {
-                awaitCancellation()
-            } finally {
-                disconnect()
-            }
-        }
-        try {
-            withContext(Dispatchers.IO) { block() }
-        } catch (e: IOException) {
-            // Closing the socket on cancellation makes the blocked call fail; that is not an error.
-            ensureActive()
-            throw e
-        } finally {
-            closer.cancel()
-        }
     }
 
     private companion object {

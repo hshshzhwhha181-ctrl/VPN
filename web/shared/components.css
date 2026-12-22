@@ -11,7 +11,7 @@
  * Forms     .field, .field__label, .input, .field__hint, .field__error, .field.is-invalid
  * Switch    label.switch > input[type=checkbox] + .switch__track + .switch__text
  * Toast     .toast-region > .toast (.toast--error); shown by Strekoza.toast() in core.js
- * Sheet     .scrim + .sheet (.is-open), .sheet__handle, .sheet__title
+ * Sheet     .scrim + .sheet (.is-open), .sheet__handle, .sheet__head, .sheet__title
  */
 
 /* ==== Buttons ============================================================ */
@@ -704,6 +704,11 @@
   transition-delay: 0s;
 }
 
+/* The sheet takes focus when it opens; a ring around the whole dialog says nothing */
+.sheet:focus {
+  outline: none;
+}
+
 .sheet__handle {
   width: 40px;
   height: 4px;
@@ -718,6 +723,20 @@
   font-weight: 600;
   letter-spacing: var(--ls-display);
   line-height: 1.2;
+}
+
+/* Title row: the title on the left, a 44px close button on the right */
+.sheet__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  margin-bottom: 4px;
+}
+
+.sheet__head .btn {
+  --btn-h: 44px;
+  margin-right: -6px;
 }
 
 @media (min-width: 600px) {

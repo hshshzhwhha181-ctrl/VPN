@@ -18,9 +18,10 @@
     "lint": "eslint .",
     "icons": "electron scripts/make-icons.js",
     "build-config": "node scripts/write-build-config.js",
-    "fetch:wireguard": "node scripts/fetch-wireguard-msi.js",
-    "dist:win": "npm run build-config && npm run fetch:wireguard && electron-builder --win nsis --x64",
-    "dist:linux": "npm run build-config && electron-builder --linux AppImage deb"
+    "fetch:amneziawg": "node scripts/fetch-amneziawg-msi.js",
+    "build:awg": "bash scripts/build-awg-linux.sh x64",
+    "dist:win": "npm run build-config && npm run fetch:amneziawg && electron-builder --win nsis --x64",
+    "dist:linux": "npm run build-config && npm run build:awg && electron-builder --linux AppImage deb --x64"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

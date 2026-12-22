@@ -4,29 +4,24 @@
 //   node test/helpers/fake-server.js [port]
 
 const http = require('node:http');
-const { enrollmentBody } = require('./fixtures');
+const { enrollmentBody, infoBody } = require('./fixtures');
 
 /**
  * Start a server whose behaviour is the replaceable `handler(request) ->
  * { status, headers, body }` (body: object -> JSON, string -> sent as is,
- * null -> never answer). Requests are recorded in `requests`.
+ * null -> never answer). Requests are recorded in `requests`. Every answer is
+ * held back for `delayMs`, which is how a test makes one server "slower".
  */
-function startFakeServer(port) {
+function startFakeServer(port, { name = 'Стрекоза', location = 'Амстердам', delayMs = 0, servers = [] } = {}) {
   const fake = {
     requests: [],
+    delayMs,
     handler: (request) => {
       if (request.method === 'GET' && request.url === '/healthz') return { status: 200, body: { ok: true } };
-      if (request.method === 'GET' && request.url === '/api/v1/info') {
-        const { server } = enrollmentBody();
-        return {
-          status: 200,
-          body: {
-            name: server.name, location: server.location, version: '1.0.0', enrollKeyRequired: false,
-            endpoint: server.endpoint, publicKey: server.publicKey, releasesUrl: null,
-          },
-        };
+      if (request.method === 'GET' && request.url === '/api/v1/info') return { status: 200, body: infoBody({ name, location, servers }) };
+      if (request.method === 'POST' && request.url === '/api/v1/enroll') {
+        return { status: 200, body: enrollmentBody({ server: { name, location, endpoint: `127.0.0.1:${port}` } }) };
       }
-      if (request.method === 'POST' && request.url === '/api/v1/enroll') return { status: 200, body: enrollmentBody() };
       return { status: 404, body: { error: { code: 'not_found', message: 'not found' } } };
     },
   };
@@ -40,8 +35,10 @@ function startFakeServer(port) {
       const reply = fake.handler(request);
       if (reply.body === null) return; // leave the client hanging
       const text = typeof reply.body === 'string' ? reply.body : JSON.stringify(reply.body);
-      res.writeHead(reply.status, { 'content-type': 'application/json; charset=utf-8', ...reply.headers });
-      res.end(text);
+      setTimeout(() => {
+        res.writeHead(reply.status, { 'content-type': 'application/json; charset=utf-8', ...reply.headers });
+        res.end(text);
+      }, fake.delayMs);
     });
   });
 
@@ -59,6 +56,8 @@ function startFakeServer(port) {
 module.exports = { startFakeServer };
 
 if (require.main === module) {
+  // node test/helpers/fake-server.js [port] [delay ms] [name]
   const port = Number(process.argv[2] || 18240);
-  startFakeServer(port).then((fake) => console.log(`fake Strekoza server on ${fake.url}`));
+  const options = { delayMs: Number(process.argv[3] || 0), name: process.argv[4] || 'Стрекоза' };
+  startFakeServer(port, options).then((fake) => console.log(`fake Strekoza server on ${fake.url}`));
 }

@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import app.strekoza.vpn.core.ServerRef
 
-/** Non-secret settings. Secrets (identity key, enrollment) live in [SecretStore]. */
+/** Non-secret settings. Secrets (identity key, enrollments) live in [SecretStore]. */
 class Prefs(context: Context) {
     private val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
@@ -30,6 +30,21 @@ class Prefs(context: Context) {
             putString(KEY_ENROLL_KEY, value?.enrollKey)
         }
 
+    /** Servers learned from the fleet lists of known servers, one URL per line. */
+    var learnedServers: List<String>
+        get() = prefs.getString(KEY_LEARNED_SERVERS, null).orEmpty().lines().filter { it.isNotBlank() }
+        set(value) = prefs.edit { putString(KEY_LEARNED_SERVERS, value.joinToString("\n")) }
+
+    /** The server the user pinned in the server list; null means automatic selection. */
+    var pinnedServer: String?
+        get() = prefs.getString(KEY_PINNED_SERVER, null)
+        set(value) = prefs.edit { putString(KEY_PINNED_SERVER, value) }
+
+    /** The server of the last successful connection, shown while disconnected. */
+    var lastServer: String?
+        get() = prefs.getString(KEY_LAST_SERVER, null)
+        set(value) = prefs.edit { putString(KEY_LAST_SERVER, value) }
+
     companion object {
         const val FILE = "strekoza"
         private const val KEY_AUTO_CONNECT = "auto_connect"
@@ -37,5 +52,8 @@ class Prefs(context: Context) {
         private const val KEY_CONSENT_PROMPTED = "consent_prompted"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_ENROLL_KEY = "enroll_key"
+        private const val KEY_LEARNED_SERVERS = "learned_servers"
+        private const val KEY_PINNED_SERVER = "pinned_server"
+        private const val KEY_LAST_SERVER = "last_server"
     }
 }

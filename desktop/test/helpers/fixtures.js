@@ -8,6 +8,22 @@ const { generateKeyPair } = require('../../src/core/keys');
 const serverKeys = generateKeyPair();
 const presharedKey = generateKeyPair().privateKey;
 
+/** The obfuscation profile of the example in the AmneziaWG spec (section 6.1). */
+const awgProfile = Object.freeze({
+  v: 1, jc: 4, jmin: 24, jmax: 87, s1: 123, s2: 22, s3: 40, s4: 12,
+  h1: '722277631-946167158', h2: '1678580771-1828181429', h3: '1459572522-1563351361', h4: '119074661-286572083',
+});
+
+/** GET /api/v1/info exactly as the server contract describes it. */
+function infoBody(overrides = {}) {
+  return {
+    name: 'Стрекоза', location: 'Амстердам', version: '1.1.0', enrollKeyRequired: false,
+    endpoint: 'vpn.example.com:51820', publicKey: serverKeys.publicKey, releasesUrl: null,
+    protocol: 'amneziawg', awg: 1, servers: [],
+    ...overrides,
+  };
+}
+
 /** A response body exactly as the server contract describes it. */
 function enrollmentBody(overrides = {}) {
   return {
@@ -22,6 +38,7 @@ function enrollmentBody(overrides = {}) {
       ...overrides.server,
     },
     presharedKey: 'presharedKey' in overrides ? overrides.presharedKey : presharedKey,
+    awg: 'awg' in overrides ? overrides.awg : { ...awgProfile },
   };
 }
 
@@ -31,4 +48,4 @@ function tempDir(t, prefix = 'strekoza-test-') {
   return dir;
 }
 
-module.exports = { enrollmentBody, serverKeys, presharedKey, tempDir };
+module.exports = { awgProfile, enrollmentBody, infoBody, serverKeys, presharedKey, tempDir };

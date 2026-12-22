@@ -1,0 +1,1238 @@
+package app.strekoza.vpn.core
+
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.amnezia.awg.crypto.KeyPair
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Several servers: choosing one, moving on when it fails, avoiding it for a while, coming back.
+ * Like [VpnEngineTest] this runs the real engine against [FakeWorld] in virtual time.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class VpnEngineFailoverTest {
+    private val a = "https://a.example.com"
+    private val b = "https://b.example.com"
+    private val c = "https://c.example.com"
+    private val fleetKey = "fleet-key"
+
+    private val worlds = ArrayList<FakeWorld>()
+
+    private fun TestScope.world() = FakeWorld(testScheduler).also { worlds += it }
+
+    private fun TestScope.fleet(world: FakeWorld, vararg urls: String, pins: Set<String> = emptySet()) =
+        VpnEngine(backgroundScope, world, world, world, urls.map { ServerRef(it, fleetKey) }, pins).also { runCurrent() }
+
+    private fun TestScope.settle(ms: Long = 1_000) {
+        advanceTimeBy(ms)
+        runCurrent()
+    }
+
+    private fun TestScope.settleUntil(timeMs: Long) = settle(timeMs - testScheduler.currentTime)
+
+    private val TestScope.now: Long get() = testScheduler.currentTime
+
+    private val VpnEngine.status get() = state.value.status
+    private val VpnEngine.error get() = state.value.error
+    private val VpnEngine.activeUrl get() = state.value.server.url
+    private fun VpnEngine.entry(url: String) = state.value.servers.single { it.url == url }
+    private fun VpnEngine.statusOf(url: String) = entry(url).status
+
+    private fun TestScope.statuses(engine: VpnEngine): List<Status> {
+        val seen = ArrayList<Status>()
+        backgroundScope.launch { engine.state.collect { seen += it.status } }
+        runCurrent()
+        return seen
+    }
+
+    @After
+    fun nothingWentThroughADeadTunnel() = worlds.forEach { it.assertNoViolations() }
+
+    // ---- Choosing a server ----------------------------------------------------------------------
+
+    @Test
+    fun fastestReachableServerWinsAndProbesRunConcurrently() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 800
+        world.server(b).latencyMs = 200
+        world.server(c).latencyMs = 500
+        val engine = fleet(world, a, b, c)
+        assertEquals(ServerMode.AUTO, engine.state.value.serverMode)
+        assertEquals(listOf(a, b, c), engine.state.value.servers.map { it.url })
+        assertTrue(engine.state.value.servers.all { it.status == ServerStatus.UNKNOWN && it.latencyMs == null })
+
+        engine.connect()
+        // One after the other the probes would take 1.5 s; together they take as long as the slowest.
+        settle(1_400)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(listOf("probe a", "probe b", "probe c", "enroll b", "up b"), world.log)
+        assertEquals(listOf(0L, 0L, 0L, 800L), world.timeline.take(4).map { it.first })
+
+        assertEquals(b, engine.activeUrl)
+        assertEquals("b.example.com:51820", engine.state.value.server.endpoint)
+        assertEquals(
+            listOf(
+                ServerEntry(a, "Стрекоза", "Амстердам", 800, ServerStatus.AVAILABLE),
+                ServerEntry(b, "Стрекоза", "Амстердам", 200, ServerStatus.ACTIVE),
+                ServerEntry(c, "Стрекоза", "Амстердам", 500, ServerStatus.AVAILABLE),
+            ),
+            engine.state.value.servers,
+        )
+        assertEquals(ServerRef(b, fleetKey), world.requests.single().server)
+        assertEquals(b, world.lastServer)
+    }
+
+    @Test
+    fun equallyFastServersAreTriedInTheOrderTheyAreKnown() = runTest {
+        val world = world()
+        val engine = fleet(world, c, a, b)
+        engine.connect()
+        settle()
+        assertEquals(c, engine.activeUrl)
+    }
+
+    @Test
+    fun serversAreTriedInOrderOfLatencyUntilOneCompletesAHandshake() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 30
+        world.server(b).apply { latencyMs = 10; alive = false }
+        world.server(c).apply { latencyMs = 20; enrollFailure = VpnFailure(ErrorCode.SERVER_ERROR, retryable = true) }
+        val engine = fleet(world, a, b, c)
+        val seen = statuses(engine)
+
+        engine.connect()
+        settle(500)
+        assertEquals("the server being tried is the one shown", b, engine.activeUrl)
+        assertEquals(ServerStatus.ACTIVE, engine.statusOf(b))
+        settle(11_000)
+        assertEquals(listOf("probe a", "probe b", "probe c", "enroll b", "up b"), world.log)
+        settle(2_000)
+
+        // b answered over HTTPS but never on UDP: 12 s, then on to c (whose API fails), then a.
+        assertEquals(listOf("probe a", "probe b", "probe c", "enroll b", "up b", "down", "enroll c", "enroll a", "up a"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(a, engine.activeUrl)
+        assertNull(engine.error)
+        assertEquals(listOf(ServerStatus.ACTIVE, ServerStatus.DOWN, ServerStatus.DOWN), listOf(a, b, c).map { engine.statusOf(it) })
+        assertFalse("moving between servers is not an error the user has to see", Status.ERROR in seen)
+        assertEquals("10.66.0.7", engine.state.value.assignedIp)
+    }
+
+    // ---- Cooldowns --------------------------------------------------------------------------------
+
+    @Test
+    fun failedServerIsAvoidedForTwoMinutesThenFourAndASuccessStartsOver() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 30
+        world.server(b).apply { latencyMs = 10; alive = false }
+        val engine = fleet(world, a, b)
+
+        fun reconnect(waitMs: Long = 14_000): List<String> {
+            engine.disconnect()
+            settle(100)
+            world.clearHistory()
+            engine.connect()
+            settle(waitMs)
+            assertEquals(Status.CONNECTED, engine.status)
+            return world.log.toList()
+        }
+
+        /** When b was given up on in the attempt just made. */
+        fun failedAt() = world.timeline.last { it.second == "down" }.first
+
+        engine.connect()
+        settle(14_000)
+        assertEquals(a, engine.activeUrl)
+        val firstFailure = failedAt()
+
+        // Inside the cooldown b is neither probed nor tried.
+        assertEquals(listOf("probe a", "up a"), reconnect())
+        assertEquals(ServerStatus.DOWN, engine.statusOf(b))
+        settleUntil(firstFailure + 119_000)
+        assertEquals(listOf("probe a", "up a"), reconnect())
+
+        // Two minutes after the failure it gets another chance, and fails again: four minutes now.
+        settleUntil(firstFailure + 135_000)
+        assertEquals(listOf("probe a", "probe b", "up b", "down", "up a"), reconnect())
+        val secondFailure = failedAt()
+        settleUntil(secondFailure + 200_000)
+        assertEquals(listOf("probe a", "up a"), reconnect())
+        settleUntil(secondFailure + 241_000)
+        world.server(b).alive = true
+        engine.disconnect()
+        settle(100)
+        world.clearHistory()
+        engine.connect()
+        settle(1_000)
+        assertEquals(listOf("probe a", "probe b", "up b"), world.log)
+        assertEquals(b, engine.activeUrl)
+        assertEquals(ServerStatus.ACTIVE, engine.statusOf(b))
+
+        // The success wiped the slate: the next failure costs two minutes again, not eight.
+        // (b's parameters are minutes old by now, so it is asked for them again before it is
+        // given up on.)
+        world.server(b).alive = false
+        assertEquals(listOf("probe a", "probe b", "up b", "down", "enroll b", "up b", "down", "up a"), reconnect(waitMs = 26_000))
+        val thirdFailure = failedAt()
+        settleUntil(thirdFailure + 100_000)
+        assertEquals(listOf("probe a", "up a"), reconnect())
+        settleUntil(thirdFailure + 125_000)
+        assertEquals(listOf("probe a", "probe b", "up b", "down", "up a"), reconnect())
+    }
+
+    @Test
+    fun serverThatFailsItsProbeIsAvoidedToo() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 30
+        world.server(b).apply { latencyMs = 10; probeFailure = VpnFailure(ErrorCode.SERVER_ERROR, retryable = true) }
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        assertEquals(a, engine.activeUrl)
+        assertEquals(ServerEntry(b, null, null, null, ServerStatus.DOWN), engine.entry(b))
+
+        engine.disconnect()
+        settle(60_000)
+        world.clearHistory()
+        engine.connect()
+        settle()
+        assertEquals(listOf("probe a", "up a"), world.log)
+    }
+
+    @Test
+    fun whenEveryServerIsDownTheCycleRepeatsWithBackoffIgnoringCooldowns() = runTest {
+        val world = world()
+        world.server(a).apply { latencyMs = 10; alive = false }
+        world.server(b).apply { latencyMs = 20; alive = false }
+        val engine = fleet(world, a, b)
+        engine.connect()
+
+        settle(24_000)
+        assertEquals(Status.CONNECTING, engine.status)
+        settle(500)
+        assertEquals(listOf("probe a", "probe b", "enroll a", "up a", "down", "enroll b", "up b", "down"), world.log)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("all_servers_down", engine.error?.code)
+        assertEquals("текст: all_servers_down", engine.error?.message)
+        assertEquals("the client keeps trying by itself", true, engine.error?.retrying)
+        assertFalse(world.tunnelIsUp)
+        assertEquals(listOf(ServerStatus.DOWN, ServerStatus.DOWN), listOf(a, b).map { engine.statusOf(it) })
+
+        // Both servers are in their cooldowns now. With nothing else to try the cooldowns are
+        // ignored: 5 s later both are probed and tried again.
+        settle(5_500)
+        assertEquals(Status.CONNECTING, engine.status)
+        assertNull(engine.error)
+        assertEquals(listOf("probe a", "probe b", "up a"), world.log.drop(8))
+
+        // The pause between whole cycles doubles from 5 s up to a minute.
+        settle(600_000)
+        val pauses = ArrayList<Long>()
+        for ((index, entry) in world.timeline.withIndex()) {
+            if (entry.second == "probe a" && index > 0) pauses += entry.first - world.timeline[index - 1].first
+        }
+        assertEquals(listOf(5_000L, 10_000, 20_000, 40_000, 60_000, 60_000), pauses.take(6))
+        assertTrue(pauses.drop(6).all { it == 60_000L })
+        assertTrue("every cycle tries both servers", world.timeline.count { it.second == "up b" } >= pauses.size)
+
+        // One of them returns: the next cycle connects and the error is gone.
+        world.server(b).alive = true
+        settle(100_000)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(b, engine.activeUrl)
+        assertNull(engine.error)
+    }
+
+    // ---- Watchdog ---------------------------------------------------------------------------------
+
+    @Test
+    fun silentServerIsRestartedThenReenrolledThenLeftForTheNextOne() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        assertEquals(a, engine.activeUrl)
+        val seen = statuses(engine)
+        world.clearHistory()
+
+        // a stops answering. Its last handshake has to age past 180 s before anything happens.
+        world.server(a).alive = false
+        settle(170_000)
+        assertEquals(emptyList<String>(), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+
+        settle(50_000)
+        assertEquals("step 1: restart the tunnel on the same server", listOf("down", "up a"), world.log)
+        assertEquals(Status.CONNECTING, engine.status)
+        val restartedAt = world.timeline.last().first
+
+        settleUntil(restartedAt + 11_900)
+        assertEquals(listOf("down", "up a"), world.log)
+        settleUntil(restartedAt + 12_100)
+        assertEquals("step 2, 12 s later: enroll again, with the tunnel down", listOf("down", "up a", "down", "enroll a", "up a"), world.log)
+        val reenrolledAt = world.timeline.last().first
+
+        settleUntil(reenrolledAt + 11_900)
+        assertEquals(5, world.log.size)
+        settleUntil(reenrolledAt + 13_000)
+        // Step 3, another 12 s later: a is put aside, the other servers are measured afresh
+        // (with no tunnel in the way) and the best of them takes over.
+        assertEquals(listOf("down", "up a", "down", "enroll a", "up a", "down", "probe b", "enroll b", "up b"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(b, engine.activeUrl)
+        assertEquals(ServerStatus.DOWN, engine.statusOf(a))
+        assertEquals(ServerStatus.ACTIVE, engine.statusOf(b))
+        assertFalse("a failover is not an error", Status.ERROR in seen)
+        assertNull(engine.error)
+
+        // No flapping: a recovers, the client stays where it works and measures nothing.
+        world.server(a).alive = true
+        world.clearHistory()
+        settle(3_600_000)
+        assertEquals(emptyList<String>(), world.log)
+        assertEquals(b, engine.activeUrl)
+        assertEquals(Status.CONNECTED, engine.status)
+    }
+
+    @Test
+    fun onceConnectedTheTunnelIsHeldUpWhileEveryServerIsDown() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        assertEquals(a, engine.activeUrl)
+        world.clearHistory()
+
+        // Both servers die. a is repaired in vain, b is tried and fails as well.
+        world.server(a).alive = false
+        world.server(b).alive = false
+        settle(250_000)
+        assertEquals(
+            listOf("down", "up a", "down", "enroll a", "up a", "down", "probe b", "enroll b", "up b", "down", "up a"),
+            world.log,
+        )
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("all_servers_down", engine.error?.code)
+        assertEquals(true, engine.error?.retrying)
+        assertTrue("fail closed: the last working server's tunnel is held during the pause", world.tunnelIsUp)
+        assertEquals(a, world.upServer)
+
+        // Every further cycle takes it down first, so that the probes measure the real network.
+        settle(600_000)
+        assertTrue(world.probes.size > 6)
+
+        world.server(b).alive = true
+        settle(100_000)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(b, engine.activeUrl)
+        assertNull(engine.error)
+    }
+
+    @Test
+    fun restartAloneIsEnoughWhenTheServerComesBack() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        world.clearHistory()
+
+        world.server(a).alive = false
+        settle(215_000)
+        assertEquals(listOf("down", "up a"), world.log)
+        world.server(a).alive = true
+        settle(60_000)
+        assertEquals(listOf("down", "up a"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(a, engine.activeUrl)
+    }
+
+    @Test
+    fun withoutNetworkNoServerIsBlamedAndNothingIsSwitched() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        world.clearHistory()
+
+        world.online = false
+        engine.onNetworkChanged()
+        settle(1_800_000)
+        assertEquals("the tunnel is left alone: no restart, no probe, no enroll", emptyList<String>(), world.log)
+        assertEquals(a, engine.activeUrl)
+        assertTrue(world.tunnelIsUp)
+
+        world.online = true
+        engine.onNetworkChanged()
+        settle(1_000)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(emptyList<String>(), world.log)
+    }
+
+    @Test
+    fun startingWithoutNetworkWaitsForOneAndPenalisesNobody() = runTest {
+        val world = world().apply { online = false }
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle(100_000)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("network", engine.error?.code)
+        assertEquals(true, engine.error?.retrying)
+        assertEquals(0, world.requests.size)
+
+        world.online = true
+        world.clearHistory()
+        engine.onNetworkChanged()
+        settle(1_000)
+        // Both are measured at once - neither sits in a cooldown for having been unreachable.
+        assertEquals(listOf("probe a", "probe b", "enroll a", "up a"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+    }
+
+    @Test
+    fun blockedApiDoesNotStopATunnelTheDeviceAlreadyHasParametersFor() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        engine.disconnect()
+        settle(100)
+        world.clearHistory()
+
+        // HTTPS to every server is blocked now; the tunnel's UDP port is not.
+        world.server(a).apiUp = false
+        world.server(b).apiUp = false
+        engine.connect()
+        settle(3_900)
+        assertEquals("a probe gets 4 s to answer", listOf("probe a", "probe b"), world.log)
+        settle(1_000)
+        assertEquals(listOf("probe a", "probe b", "up a"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(4_000L, world.timeline.last().first - world.timeline.first().first)
+    }
+
+    @Test
+    fun unreachableApisWithNothingStoredMeanAllServersDown() = runTest {
+        val world = world()
+        world.server(a).apiUp = false
+        world.server(b).apiUp = false
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle(4_100)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("all_servers_down", engine.error?.code)
+        assertEquals(true, engine.error?.retrying)
+        assertEquals(listOf("probe a", "probe b"), world.log)
+        assertEquals(listOf(ServerStatus.DOWN, ServerStatus.DOWN), listOf(a, b).map { engine.statusOf(it) })
+
+        // The next cycle starts 5 s later and again waits out the 4 s a still does not answer in.
+        world.server(b).apiUp = true
+        settle(10_000)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(b, engine.activeUrl)
+    }
+
+    // ---- Manual mode ------------------------------------------------------------------------------
+
+    @Test
+    fun pinnedServerIsTheOnlyOneEverUsed() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+
+        engine.selectServer(b)
+        settle(100)
+        assertEquals(ServerMode.MANUAL, engine.state.value.serverMode)
+        assertEquals(b, world.pinnedServer)
+        assertEquals(b, engine.activeUrl)
+        assertEquals("choosing a server does not connect by itself", Status.DISCONNECTED, engine.status)
+        assertEquals(emptyList<String>(), world.log)
+
+        engine.connect()
+        settle()
+        assertEquals("no probing in manual mode: there is nothing to choose", listOf("enroll b", "up b"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(ServerStatus.ACTIVE, engine.statusOf(b))
+        assertEquals(ServerStatus.UNKNOWN, engine.statusOf(a))
+
+        // b dies. The client repairs, reports, retries - and never touches a.
+        world.server(b).alive = false
+        val seen = ArrayList<Pair<Long, Status>>()
+        backgroundScope.launch { engine.state.collect { if (seen.lastOrNull()?.second != it.status) seen += now to it.status } }
+        settle(235_000)
+        // Restart, new parameters, and then - having been connected - the tunnel is held up
+        // through the pause, so that nothing leaks past the VPN.
+        assertEquals(listOf("enroll b", "up b", "down", "up b", "down", "enroll b", "up b", "down", "up b"), world.log)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("no_handshake", engine.error?.code)
+        assertEquals(true, engine.error?.retrying)
+        assertTrue(world.tunnelIsUp)
+        assertEquals(b, engine.activeUrl)
+
+        settle(1_200_000)
+        assertTrue(world.log.none { it.endsWith(" a") })
+        assertTrue("it keeps retrying b", world.log.count { it == "up b" } > 10)
+        // A pause is the time spent in the error state before the next attempt begins.
+        val pauses = seen.zipWithNext().filter { (earlier, later) -> earlier.second == Status.ERROR && later.second == Status.CONNECTING }
+            .map { (earlier, later) -> later.first - earlier.first }
+        assertEquals("the backoff grows to a minute and stays there: $pauses", listOf(5_000L, 10_000, 20_000, 40_000, 60_000, 60_000), pauses.take(6))
+        assertTrue(pauses.drop(6).all { it == 60_000L })
+        assertTrue("the server is not flooded with enroll requests: ${world.requests.size}", world.requests.size <= 8)
+
+        world.server(b).alive = true
+        settle(100_000)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(b, engine.activeUrl)
+        assertEquals(ServerMode.MANUAL, engine.state.value.serverMode)
+    }
+
+    @Test
+    fun returningToAutomaticWhileConnectedOnlyLiftsThePin() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        world.pinnedServer = b
+        val engine = fleet(world, a, b)
+        assertEquals(ServerMode.MANUAL, engine.state.value.serverMode)
+        engine.connect()
+        settle()
+        val since = engine.state.value.connectedSince
+        world.clearHistory()
+
+        engine.selectServer("")
+        settle(60_000)
+        assertNull(world.pinnedServer)
+        assertEquals(ServerMode.AUTO, engine.state.value.serverMode)
+        assertEquals("the working tunnel is not touched, not even for a faster server", emptyList<String>(), world.log)
+        assertEquals(b, engine.activeUrl)
+        assertEquals(since, engine.state.value.connectedSince)
+
+        // From here on the usual automatic rules apply: when b fails, a takes over.
+        world.server(b).alive = false
+        settle(260_000)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(a, engine.activeUrl)
+    }
+
+    @Test
+    fun selectingAnotherServerWhileConnectedSwitchesAtOnce() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        assertEquals(a, engine.activeUrl)
+        world.clearHistory()
+
+        engine.selectServer(b)
+        settle()
+        assertEquals("old tunnel down first, then the new server", listOf("down", "enroll b", "up b"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(b, engine.activeUrl)
+        assertEquals(ServerMode.MANUAL, engine.state.value.serverMode)
+        assertEquals(listOf(ServerStatus.AVAILABLE, ServerStatus.ACTIVE), listOf(a, b).map { engine.statusOf(it) })
+
+        // Selecting what is already in use changes nothing.
+        engine.selectServer(b)
+        engine.selectServer("$b/")
+        settle()
+        assertEquals(3, world.log.size)
+
+        // Back to a: its parameters are still stored, no new enrollment.
+        engine.selectServer(a)
+        settle()
+        assertEquals(listOf("down", "enroll b", "up b", "down", "up a"), world.log)
+        assertEquals(a, engine.activeUrl)
+        assertFalse(world.userDisconnected)
+    }
+
+    @Test
+    fun pinningTheServerInUseKeepsTheTunnel() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        world.clearHistory()
+
+        engine.selectServer(a)
+        settle()
+        assertEquals(emptyList<String>(), world.log)
+        assertEquals(ServerMode.MANUAL, engine.state.value.serverMode)
+        assertEquals(Status.CONNECTED, engine.status)
+    }
+
+    @Test
+    fun unknownSelectionIsIgnored() = runTest {
+        val world = world()
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        world.clearHistory()
+        val before = engine.state.value
+
+        for (bad in listOf("https://elsewhere.example.com", "not a url", "javascript:alert(1)", c, "x".repeat(5_000))) engine.selectServer(bad)
+        settle()
+        assertEquals(before, engine.state.value)
+        assertNull(world.pinnedServer)
+        assertEquals(emptyList<String>(), world.log)
+    }
+
+    @Test
+    fun leavingManualModeDuringARetryPauseStartsOverWithAllServers() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).apply { latencyMs = 30; alive = false }
+        world.pinnedServer = b
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle(13_000)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("no_handshake", engine.error?.code)
+        world.clearHistory()
+
+        engine.selectServer(null)
+        settle()
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(a, engine.activeUrl)
+        assertEquals(ServerMode.AUTO, engine.state.value.serverMode)
+    }
+
+    @Test
+    fun pinThatIsNoLongerAKnownServerFallsBackToAutomatic() = runTest {
+        val world = world()
+        world.pinnedServer = c
+        val engine = fleet(world, a, b)
+        assertEquals(ServerMode.AUTO, engine.state.value.serverMode)
+        engine.connect()
+        settle()
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(listOf("probe a", "probe b", "enroll a", "up a"), world.log)
+    }
+
+    // ---- Enroll answers 429 and 401 ----------------------------------------------------------------
+
+    @Test
+    fun rateLimitedServerIsLeftAloneForExactlyItsRetryAfter() = runTest {
+        val world = world()
+        world.server(a).apply { latencyMs = 10; enrollFailure = VpnFailure(ErrorCode.RATE_LIMITED, retryable = true, retryAfterMs = 90_000) }
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        val seen = statuses(engine)
+        engine.connect()
+        settle()
+        assertEquals("on to the next server at once", listOf("probe a", "probe b", "enroll a", "enroll b", "up b"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertFalse(Status.ERROR in seen)
+        val limitedAt = world.timeline.first { it.second == "enroll a" }.first + world.enrollDelayMs
+
+        fun reconnect(): List<String> {
+            engine.disconnect()
+            settle(100)
+            world.clearHistory()
+            engine.connect()
+            settle(1_000)
+            assertEquals(Status.CONNECTED, engine.status)
+            return world.log.toList()
+        }
+
+        world.server(a).enrollFailure = null
+        settleUntil(limitedAt + 88_000)
+        assertEquals("not even probed while the server asked for a pause", listOf("probe b", "up b"), reconnect())
+        settleUntil(limitedAt + 90_100)
+        assertEquals(listOf("probe a", "probe b", "enroll a", "up a"), reconnect())
+    }
+
+    @Test
+    fun rateLimitDoesNotCountAsAFailure() = runTest {
+        val world = world()
+        world.server(a).apply { latencyMs = 10; enrollFailure = VpnFailure(ErrorCode.RATE_LIMITED, retryable = true, retryAfterMs = 10_000) }
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        engine.disconnect()
+        // Had the 429 counted as a failure, a would now be avoided for two minutes.
+        settle(11_000)
+        world.server(a).enrollFailure = null
+        world.clearHistory()
+        engine.connect()
+        settle()
+        assertEquals(listOf("probe a", "probe b", "enroll a", "up a"), world.log)
+    }
+
+    @Test
+    fun whenEveryServerRateLimitsNoRequestIsSentBeforeItsTime() = runTest {
+        val world = world()
+        world.enrollFailure = VpnFailure(ErrorCode.RATE_LIMITED, retryable = true, retryAfterMs = 90_000)
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle(500)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("all_servers_down", engine.error?.code)
+        assertEquals(true, engine.error?.retrying)
+        assertEquals(2, world.requests.size)
+
+        world.enrollFailure = null
+        settle(85_000)
+        assertEquals("cycles go on, but the servers' request is honoured", 2, world.requests.size)
+        assertTrue(world.probes.size > 4)
+        settle(70_000)
+        assertEquals(3, world.requests.size)
+        assertEquals(Status.CONNECTED, engine.status)
+    }
+
+    @Test
+    fun rejectedEnrollKeyDoesNotInvalidateStoredParameters() = runTest {
+        val world = world()
+        val first = fleet(world, a)
+        first.connect()
+        settle()
+        assertEquals(Status.CONNECTED, first.status)
+        first.disconnect()
+        settle(100)
+        world.processRestarted()
+        val stored = world.secrets.getValue(EnrollmentStore.SECRET)
+
+        // The operator changed the enroll key since; the server is slow to answer on UDP.
+        world.server(a).apply { alive = false; enrollFailure = VpnFailure(ErrorCode.ENROLL_KEY_INVALID, retryable = false) }
+        val engine = fleet(world, a)
+        engine.connect()
+        settle(12_500)
+        assertEquals("the 401 changes nothing: the tunnel is back up with what the device has", listOf("probe a", "up a", "down", "enroll a", "up a"), world.log)
+        assertEquals(Status.CONNECTING, engine.status)
+        assertNull(engine.error)
+        assertEquals(stored, world.secrets.getValue(EnrollmentStore.SECRET))
+
+        world.server(a).alive = true
+        settle(1_000)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals("10.66.0.7", engine.state.value.assignedIp)
+    }
+
+    @Test
+    fun rejectedEnrollKeyOnADeadServerIsReportedAsNoHandshakeAndRetriedWithTheStoredParameters() = runTest {
+        val world = world()
+        val first = fleet(world, a)
+        first.connect()
+        settle()
+        first.disconnect()
+        settle(100)
+        world.processRestarted()
+
+        world.server(a).apply { alive = false; enrollFailure = VpnFailure(ErrorCode.ENROLL_KEY_REQUIRED, retryable = false) }
+        val engine = fleet(world, a)
+        engine.connect()
+        settle(25_000)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("not 'the invite is invalid': the device is enrolled", "no_handshake", engine.error?.code)
+        assertEquals(true, engine.error?.retrying)
+        assertTrue(world.secrets.getValue(EnrollmentStore.SECRET).contains(a))
+
+        world.server(a).alive = true
+        settle(10_000)
+        assertEquals(Status.CONNECTED, engine.status)
+    }
+
+    @Test
+    fun rejectedEnrollKeyWithoutStoredParametersMovesOnToTheNextServer() = runTest {
+        val world = world()
+        world.server(a).apply { latencyMs = 10; enrollFailure = VpnFailure(ErrorCode.ENROLL_KEY_INVALID, retryable = false) }
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        assertEquals(listOf("probe a", "probe b", "enroll a", "enroll b", "up b"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(ServerStatus.DOWN, engine.statusOf(a))
+    }
+
+    @Test
+    fun whenEveryServerRefusesForGoodTheSessionStopsWithThatReason() = runTest {
+        val world = world()
+        world.enrollFailure = VpnFailure(ErrorCode.ENROLL_KEY_INVALID, retryable = false)
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle(3_600_000)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("enroll_key_invalid", engine.error?.code)
+        assertEquals(false, engine.error?.retrying)
+        assertEquals("not retried: only a new invite helps", 2, world.requests.size)
+    }
+
+    // ---- Server key pins ---------------------------------------------------------------------------
+
+    @Test
+    fun serverWhoseKeyIsNotInThePinSetIsRefused() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 30
+        world.server(b).latencyMs = 10
+        world.server(c).latencyMs = 20
+        val pins = setOf(world.server(a).keys.publicKey.toBase64(), world.server(c).keys.publicKey.toBase64())
+        val engine = fleet(world, a, b, c, pins = pins)
+        engine.connect()
+        settle()
+        // b is the fastest, but presents a key the build does not know.
+        assertEquals(listOf("probe a", "probe b", "probe c", "enroll b", "enroll c", "up c"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(c, engine.activeUrl)
+        assertTrue(world.requests.all { it.pinnedServerKeys == pins })
+        assertFalse("nothing of the refused answer is stored", world.secrets.getValue(EnrollmentStore.SECRET).contains(b))
+        assertEquals(ServerStatus.DOWN, engine.statusOf(b))
+    }
+
+    @Test
+    fun whenNoServerMatchesThePinSetNothingConnects() = runTest {
+        val world = world()
+        val engine = fleet(world, a, b, pins = setOf(KeyPair().publicKey.toBase64()))
+        engine.connect()
+        settle(3_600_000)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("server_key_mismatch", engine.error?.code)
+        assertEquals(false, engine.error?.retrying)
+        assertEquals(2, world.requests.size)
+        assertFalse(world.log.any { it.startsWith("up") })
+    }
+
+    // ---- Servers learned from fleet lists -----------------------------------------------------------
+
+    @Test
+    fun serversAdvertisedByAKnownServerJoinTheFleet() = runTest {
+        val world = world()
+        world.server(a).apply { latencyMs = 50; advertised = listOf(a, b, "http://plain.example.com", c, b) }
+        world.server(b).apply { latencyMs = 10; name = "Б"; location = "Хельсинки" }
+        world.server(c).latencyMs = 30
+        val pins = setOf(world.server(a).keys.publicKey.toBase64(), world.server(b).keys.publicKey.toBase64())
+        val engine = fleet(world, a, pins = pins)
+        assertEquals(listOf(a), engine.state.value.servers.map { it.url })
+
+        engine.connect()
+        settle()
+        // The newcomers are measured in the same breath, so the very first connection already
+        // goes to the fastest of them. Plain http entries are not taken.
+        assertEquals(listOf("probe a", "probe b", "probe c", "enroll b", "up b"), world.log)
+        assertEquals(listOf(b, c), world.learnedServers)
+        assertEquals(listOf(a, b, c), engine.state.value.servers.map { it.url })
+        assertEquals(ServerEntry(b, "Б", "Хельсинки", 10, ServerStatus.ACTIVE), engine.entry(b))
+        // A learned server gets the fleet's enroll key and is held to the same pin set.
+        assertEquals(ServerRef(b, fleetKey), world.requests.single().server)
+        assertEquals(pins, world.requests.single().pinnedServerKeys)
+
+        // The list survives a restart of the app.
+        world.processRestarted()
+        val restarted = fleet(world, a, pins = pins)
+        assertEquals(listOf(a, b, c), restarted.state.value.servers.map { it.url })
+        assertEquals("Хельсинки", restarted.entry(b).location)
+    }
+
+    @Test
+    fun learnedServerOutsideThePinSetIsNeverUsed() = runTest {
+        val world = world()
+        world.server(a).apply { latencyMs = 50; advertised = listOf(b) }
+        world.server(b).latencyMs = 10
+        val engine = fleet(world, a, pins = setOf(world.server(a).keys.publicKey.toBase64()))
+        engine.connect()
+        settle()
+        assertEquals(listOf("probe a", "probe b", "enroll b", "enroll a", "up a"), world.log)
+        assertEquals(a, engine.activeUrl)
+    }
+
+    @Test
+    fun fleetListReceivedOverPlainHttpIsNotTrusted() = runTest {
+        val world = world()
+        val plain = "http://a.example.com"
+        world.server(plain).advertised = listOf(b, c)
+        val engine = fleet(world, plain)
+        engine.connect()
+        settle()
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(emptyList<String>(), world.learnedServers)
+        assertEquals(listOf(plain), engine.state.value.servers.map { it.url })
+    }
+
+    @Test
+    fun noMoreThanSixteenServersAreEverKnown() = runTest {
+        val world = world()
+        world.server(a).advertised = (1..40).map { "https://s$it.example.com" }
+        val engine = fleet(world, a)
+        engine.refreshServers()
+        settle()
+        assertEquals(16, engine.state.value.servers.size)
+        assertEquals(15, world.learnedServers.size)
+        assertEquals(16, world.probes.distinct().size)
+
+        // Later lists cannot push the count up either.
+        world.server("https://s1.example.com").advertised = (50..60).map { "https://s$it.example.com" }
+        world.processRestarted()
+        engine.refreshServers()
+        settle()
+        assertEquals(16, engine.state.value.servers.size)
+        assertEquals(15, world.learnedServers.size)
+    }
+
+    @Test
+    fun learnedServersAdvertiseFurtherServers() = runTest {
+        val world = world()
+        world.server(a).advertised = listOf(b)
+        world.server(b).advertised = listOf(a, c)
+        val engine = fleet(world, a)
+        engine.refreshServers()
+        settle()
+        assertEquals(listOf("probe a", "probe b", "probe c"), world.log)
+        assertEquals(listOf(a, b, c), engine.state.value.servers.map { it.url })
+    }
+
+    @Test
+    fun tamperedLearnedListIsFilteredWhenRead() = runTest {
+        val world = world()
+        world.learnedServers = listOf("http://plain.example.com", "$b/path", "ftp://x.example.com", "https://user@evil.example.com", b, "garbage", a)
+        val engine = fleet(world, a)
+        assertEquals(listOf(a, b), engine.state.value.servers.map { it.url })
+    }
+
+    // ---- Refreshing the list ------------------------------------------------------------------------
+
+    @Test
+    fun refreshMeasuresEveryServerWhileIdle() = runTest {
+        val world = world().apply { autoConnect = false }
+        world.server(a).latencyMs = 40
+        world.server(b).apiUp = false
+        world.server(c).apply { latencyMs = 15; name = null; location = "Рига" }
+        val engine = fleet(world, a, b, c)
+
+        engine.refreshServers()
+        settle(1_000)
+        assertEquals("still waiting for b", listOf(ServerStatus.UNKNOWN, ServerStatus.UNKNOWN, ServerStatus.UNKNOWN), engine.state.value.servers.map { it.status })
+        settle(3_100)
+        assertEquals(
+            listOf(
+                ServerEntry(a, "Стрекоза", "Амстердам", 40, ServerStatus.AVAILABLE),
+                ServerEntry(b, null, null, null, ServerStatus.DOWN),
+                ServerEntry(c, null, "Рига", 15, ServerStatus.AVAILABLE),
+            ),
+            engine.state.value.servers,
+        )
+        assertEquals(Status.DISCONNECTED, engine.status)
+        assertEquals(listOf("probe a", "probe b", "probe c"), world.log)
+
+        // A second request while one is running does not double the traffic.
+        world.clearHistory()
+        engine.refreshServers()
+        engine.refreshServers()
+        settle(5_000)
+        assertEquals(3, world.probes.size)
+    }
+
+    @Test
+    fun refreshWhileATunnelIsUpMeasuresNothing() = runTest {
+        val world = world()
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        world.clearHistory()
+        val before = engine.state.value.servers
+
+        // Probes would travel through the tunnel and say nothing about the direct path.
+        engine.refreshServers()
+        settle(10_000)
+        assertEquals(emptyList<String>(), world.probes)
+        assertEquals(before, engine.state.value.servers)
+    }
+
+    @Test
+    fun openingTheAppWhileDisconnectedMeasuresOnce() = runTest {
+        val world = world().apply { userDisconnected = true }
+        val engine = fleet(world, a, b)
+        engine.setUiVisible(true)
+        settle()
+        assertEquals(listOf("probe a", "probe b"), world.log)
+        assertEquals(listOf(ServerStatus.AVAILABLE, ServerStatus.AVAILABLE), listOf(a, b).map { engine.statusOf(it) })
+
+        // No periodic probing: coming back to the app, or leaving it open, measures nothing more.
+        engine.setUiVisible(false)
+        engine.setUiVisible(true)
+        settle(3_600_000)
+        assertEquals(2, world.probes.size)
+        assertEquals(Status.DISCONNECTED, engine.status)
+    }
+
+    @Test
+    fun connectingDuringARefreshStartsCleanly() = runTest {
+        val world = world().apply { autoConnect = false }
+        world.server(a).latencyMs = 2_000
+        val engine = fleet(world, a, b)
+        engine.refreshServers()
+        settle(500)
+        engine.connect()
+        settle(3_000)
+        assertEquals(Status.CONNECTED, engine.status)
+        // FakeWorld would have noted a probe that was still in flight when the tunnel came up.
+    }
+
+    // ---- What does not move the client to another server ----------------------------------------------
+
+    @Test
+    fun userDisconnectDuringFailoverSticks() = runTest {
+        val world = world()
+        world.server(a).apply { latencyMs = 10; alive = false }
+        world.server(b).apply { latencyMs = 30; alive = false }
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle(6_000)
+        assertEquals(listOf("probe a", "probe b", "enroll a", "up a"), world.log)
+
+        // In the middle of waiting for the first server.
+        engine.disconnect()
+        settle(100)
+        assertEquals(Status.DISCONNECTED, engine.status)
+        assertTrue(world.userDisconnected)
+        world.clearHistory()
+        world.server(a).alive = true
+        world.server(b).alive = true
+        engine.onNetworkChanged()
+        engine.setUiVisible(false)
+        settle(3_600_000)
+        assertEquals("no second server, no retry", emptyList<String>(), world.ops)
+        assertEquals(Status.DISCONNECTED, engine.status)
+        assertFalse(engine.wantsAutoConnect())
+    }
+
+    @Test
+    fun userDisconnectDuringTheRetryPauseSticks() = runTest {
+        val world = world()
+        world.server(a).alive = false
+        world.server(b).alive = false
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle(25_000)
+        assertEquals("all_servers_down", engine.error?.code)
+
+        engine.disconnect()
+        settle(100)
+        world.clearHistory()
+        world.server(a).alive = true
+        settle(3_600_000)
+        assertEquals(Status.DISCONNECTED, engine.status)
+        assertNull(engine.error)
+        assertEquals(emptyList<String>(), world.log)
+    }
+
+    @Test
+    fun troubleOnTheDeviceIsNotBlamedOnTheServer() = runTest {
+        val world = world().apply { upFailure = VpnFailure(ErrorCode.TUNNEL, retryable = false) }
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle(60_000)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("tunnel", engine.error?.code)
+        assertEquals(false, engine.error?.retrying)
+        assertEquals("no point in trying the next server", listOf("probe a", "probe b", "enroll a", "up a"), world.log)
+
+        // And a is not avoided afterwards.
+        world.upFailure = null
+        world.clearHistory()
+        engine.connect()
+        settle()
+        assertEquals(listOf("probe a", "probe b", "up a"), world.log)
+    }
+
+    // ---- Protocol generations ---------------------------------------------------------------------------
+
+    @Test
+    fun serverOfANewerGenerationAsksForAnUpdateAndIsNotEnrolledWith() = runTest {
+        val world = world()
+        world.server(a).probeFailure = VpnFailure(ErrorCode.UPDATE_REQUIRED, retryable = false)
+        val engine = fleet(world, a)
+        engine.connect()
+        settle(3_600_000)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("update_required", engine.error?.code)
+        assertEquals("текст: update_required", engine.error?.message)
+        assertEquals(false, engine.error?.retrying)
+        assertEquals(listOf("probe a"), world.log)
+    }
+
+    @Test
+    fun storedParametersAreNotUsedOnceTheServerMovedToANewerGeneration() = runTest {
+        val world = world()
+        val first = fleet(world, a)
+        first.connect()
+        settle()
+        first.disconnect()
+        settle(100)
+        world.processRestarted()
+
+        world.server(a).probeFailure = VpnFailure(ErrorCode.UPDATE_REQUIRED, retryable = false)
+        val engine = fleet(world, a)
+        engine.connect()
+        settle(60_000)
+        assertEquals("update_required", engine.error?.code)
+        assertEquals(listOf("probe a"), world.log)
+    }
+
+    @Test
+    fun enrollAnswerOfANewerGenerationIsFinalToo() = runTest {
+        val world = world().apply { enrollFailure = VpnFailure(ErrorCode.UPDATE_REQUIRED, retryable = false) }
+        val engine = fleet(world, a)
+        engine.connect()
+        settle(3_600_000)
+        assertEquals("update_required", engine.error?.code)
+        assertEquals(false, engine.error?.retrying)
+        assertEquals(listOf("probe a", "enroll a"), world.log)
+    }
+
+    @Test
+    fun oneOutdatedServerDoesNotStopTheOthers() = runTest {
+        val world = world()
+        world.server(a).apply { latencyMs = 10; probeFailure = VpnFailure(ErrorCode.UPDATE_REQUIRED, retryable = false) }
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(b, engine.activeUrl)
+        assertEquals(ServerStatus.DOWN, engine.statusOf(a))
+    }
+
+    @Test
+    fun serverThatIsNotAnAmneziaWgServerIsNotEnrolledWith() = runTest {
+        val world = world()
+        // What InfoClient reports for a server without "protocol": "amneziawg".
+        world.server(a).probeFailure = VpnFailure(ErrorCode.BAD_RESPONSE, retryable = true)
+        val engine = fleet(world, a)
+        engine.connect()
+        settle(1_000)
+        assertEquals(Status.ERROR, engine.status)
+        assertEquals("bad_response", engine.error?.code)
+        assertEquals(true, engine.error?.retrying)
+        assertEquals(listOf("probe a"), world.log)
+
+        // The operator upgrades the server: the next cycle connects.
+        world.server(a).probeFailure = null
+        settle(5_000)
+        assertEquals(Status.CONNECTED, engine.status)
+    }
+
+    // ---- Developer builds: the server the user entered ------------------------------------------------------
+
+    @Test
+    fun userEnteredServerBringsItsFleetAlong() = runTest {
+        val world = world()
+        world.server(a).apply { latencyMs = 50; advertised = listOf(a, b) }
+        world.server(b).latencyMs = 10
+        val engine = fleet(world)
+        assertEquals(Status.SETUP, engine.status)
+
+        engine.setServer("$a/#k=abc", "")
+        settle()
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(b, engine.activeUrl)
+        assertEquals("the fleet shares the key of the server it was learned from", ServerRef(b, "abc"), world.requests.single().server)
+        assertEquals(listOf(a, b), engine.state.value.servers.map { it.url })
+
+        // An invite for a server that is already known changes nothing about the fleet...
+        world.clearHistory()
+        engine.useServer(ServerRef(b, null))
+        settle()
+        assertEquals(ServerRef(a, "abc"), world.customServer)
+        assertEquals(listOf(b), world.learnedServers)
+        assertEquals(emptyList<String>(), world.log)
+
+        // ...while a new server replaces all of it.
+        world.pinnedServer = b
+        engine.useServer(ServerRef(c, "other"))
+        settle()
+        assertEquals(ServerRef(c, "other"), world.customServer)
+        assertEquals(emptyList<String>(), world.learnedServers)
+        assertNull(world.pinnedServer)
+        assertEquals(listOf(c), engine.state.value.servers.map { it.url })
+        assertEquals(c, engine.activeUrl)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(listOf(c), JSONObject(world.secrets.getValue(EnrollmentStore.SECRET)).getJSONObject("servers").keys().asSequence().toList())
+    }
+
+    // ---- Storage ---------------------------------------------------------------------------------------------
+
+    @Test
+    fun enrollmentsAreKeptPerServer() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        engine.selectServer(b)
+        settle()
+        val stored = JSONObject(world.secrets.getValue(EnrollmentStore.SECRET))
+        assertEquals(1, stored.getInt("v"))
+        assertEquals(setOf(a, b), stored.getJSONObject("servers").keys().asSequence().toSet())
+        assertNotNull(stored.getJSONObject("servers").getJSONObject(a).getJSONObject("awg"))
+        assertEquals("one identity for all servers", 1, world.requests.map { it.publicKey }.distinct().size)
+    }
+
+    @Test
+    fun singleServerEnrollmentOfAnOlderVersionIsMigrated() = runTest {
+        val world = world()
+        val identity = KeyPair()
+        world.secrets[VpnEngine.SECRET_IDENTITY] = identity.privateKey.toBase64()
+        world.secrets[EnrollmentStore.LEGACY_SECRET] =
+            EnrollResponse.parse(world.enrollBody(world.server(a)), a, emptySet(), identity.publicKey.toBase64()).serialize()
+
+        val engine = fleet(world, a, b)
+        assertEquals("known before anything connects", "a.example.com:51820", engine.state.value.server.endpoint)
+        assertFalse(world.secrets.containsKey(EnrollmentStore.LEGACY_SECRET))
+        assertEquals(listOf(a), JSONObject(world.secrets.getValue(EnrollmentStore.SECRET)).getJSONObject("servers").keys().asSequence().toList())
+
+        world.server(b).latencyMs = 500
+        engine.connect()
+        settle(1_500)
+        assertEquals("no new enrollment needed", listOf("probe a", "probe b", "up a"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+    }
+
+    @Test
+    fun enrollmentFromBeforeAmneziaWgIsDroppedAndTheDeviceEnrollsAgainWithTheSameKey() = runTest {
+        val world = world()
+        val identity = KeyPair()
+        world.secrets[VpnEngine.SECRET_IDENTITY] = identity.privateKey.toBase64()
+        val plainWireGuard = JSONObject(EnrollResponse.parse(world.enrollBody(world.server(a)), a, emptySet(), identity.publicKey.toBase64()).serialize())
+        plainWireGuard.remove("awg")
+        world.secrets[EnrollmentStore.LEGACY_SECRET] = plainWireGuard.toString()
+
+        val engine = fleet(world, a)
+        engine.connect()
+        settle()
+        assertEquals("never a tunnel without obfuscation", listOf("probe a", "enroll a", "up a"), world.log)
+        assertEquals(identity.publicKey.toBase64(), world.requests.single().publicKey)
+        assertFalse(world.secrets.containsKey(EnrollmentStore.LEGACY_SECRET))
+        assertTrue(JSONObject(world.secrets.getValue(EnrollmentStore.SECRET)).getJSONObject("servers").getJSONObject(a).has("awg"))
+        assertEquals(Status.CONNECTED, engine.status)
+    }
+}

@@ -38,6 +38,17 @@ class WebBridge(private val activity: MainActivity, private val vpn: VpnEngine) 
         vpn.setServer(url.orEmpty().take(MAX_INPUT), enrollKey.orEmpty().take(MAX_INPUT))
     }
 
+    /** @param url one of State.servers[].url to pin that server; "" for automatic selection. */
+    @JavascriptInterface
+    fun selectServer(url: String?) {
+        vpn.selectServer(url.orEmpty().take(MAX_INPUT))
+    }
+
+    @JavascriptInterface
+    fun refreshServers() {
+        vpn.refreshServers()
+    }
+
     @JavascriptInterface
     fun openExternal(url: String?) {
         val target = url?.takeIf { it.length <= MAX_INPUT } ?: return

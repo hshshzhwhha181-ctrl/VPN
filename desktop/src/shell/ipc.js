@@ -37,6 +37,7 @@ function parseRequest(method, payload) {
     case 'getState':
     case 'connect':
     case 'disconnect':
+    case 'refreshServers':
       return { method, args: [] };
     case 'setAutoConnect':
       if (!isPlainObject(payload) || typeof payload.enabled !== 'boolean') throw new IpcError('Некорректный запрос.');
@@ -47,6 +48,18 @@ function parseRequest(method, payload) {
         return { method, args: [normalizeServerUrl(payload.url), cleanKey(payload.enrollKey ?? null)] };
       } catch {
         throw new IpcError('Не получилось разобрать адрес сервера.');
+      }
+    }
+    case 'selectServer': {
+      // { url: null } hands the choice back to the client; a string pins that
+      // server. Whether the URL is one of the known servers is the controller's call.
+      if (!isPlainObject(payload) || !Object.hasOwn(payload, 'url')) throw new IpcError('Некорректный запрос.');
+      if (payload.url === null) return { method, args: [null] };
+      if (!isCleanString(payload.url, MAX_URL_LENGTH) || !/^https?:\/\//i.test(payload.url)) throw new IpcError('Некорректный адрес сервера.');
+      try {
+        return { method, args: [normalizeServerUrl(payload.url)] };
+      } catch {
+        throw new IpcError('Некорректный адрес сервера.');
       }
     }
     case 'openExternal':

@@ -133,8 +133,24 @@ The order input, track, text matters (the track is moved to the right by CSS).
 
 `.scrim` + `.sheet` are a bottom sheet under 600px and a centred dialog above.
 Toggle `.is-open` on both; closed sheets are `visibility: hidden`, so their
-controls are out of the tab order. Parts: `.sheet__handle`, `.sheet__title`.
-Focus handling is up to the page (see `web/app/js/app.js`, `setSheet`).
+controls are out of the tab order. Parts: `.sheet__handle`, `.sheet__head`
+(title row with a 44px close button on the right), `.sheet__title`. A page may
+have several sheets over one scrim, one open at a time. Focus handling is up
+to the page (see `web/app/js/app.js`, `setSheet`).
+
+```html
+<div class="scrim" id="scrim"></div>
+<section class="sheet" role="dialog" aria-modal="true" aria-labelledby="t" tabindex="-1">
+  <div class="sheet__handle"></div>
+  <header class="sheet__head">
+    <h2 class="sheet__title" id="t">Серверы</h2>
+    <button class="btn btn--ghost btn--icon" type="button" aria-label="Закрыть">
+      <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-close"></use></svg>
+    </button>
+  </header>
+  ...
+</section>
+```
 
 ### Toast
 

@@ -2,6 +2,10 @@
 
 // The renderer's whole view of the native side: one object, three members,
 // exactly as described by the UI <-> native bridge contract.
+//
+// Methods of invoke() (each is validated again in shell/ipc.js):
+//   getState, connect, disconnect, setAutoConnect {enabled}, setServer {url, enrollKey},
+//   selectServer {url: string|null}, refreshServers, openExternal {url}
 
 const { contextBridge, ipcRenderer } = require('electron');
 

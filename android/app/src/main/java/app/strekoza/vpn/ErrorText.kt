@@ -25,5 +25,7 @@ object ErrorText {
         ErrorCode.BACKGROUND_START -> R.string.err_background_start
         ErrorCode.INVALID_SERVER -> R.string.err_invalid_server
         ErrorCode.VPN_UNAVAILABLE -> R.string.err_vpn_unavailable
+        ErrorCode.UPDATE_REQUIRED -> R.string.err_update_required
+        ErrorCode.ALL_SERVERS_DOWN -> R.string.err_all_servers_down
     }
 }

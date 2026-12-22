@@ -10,9 +10,11 @@ const { tempDir } = require('./helpers/fixtures');
 
 const HELPER = path.resolve(__dirname, '..', 'resources', 'linux', 'strekoza-helper');
 const INSTALLED = '/usr/local/lib/strekoza/strekoza-helper';
+const INSTALLED_ENGINE = '/usr/local/lib/strekoza/bin';
+const ENGINE_FILES = ['amneziawg-go', 'awg', 'awg-quick'];
 
 /** A fake filesystem root plus a scripted process runner. */
-function setup(t, { systemd = true, pkexec = true, tunnelUp = false, silent = true } = {}) {
+function setup(t, { systemd = true, pkexec = true, tunnelUp = false, silent = true, engine = true } = {}) {
   const root = tempDir(t, 'strekoza-linux-');
   const touch = (file, content = '') => {
     fs.mkdirSync(path.dirname(root + file), { recursive: true });
@@ -20,9 +22,16 @@ function setup(t, { systemd = true, pkexec = true, tunnelUp = false, silent = tr
   };
   if (systemd) fs.mkdirSync(`${root}/run/systemd/system`, { recursive: true });
   if (pkexec) touch('/usr/bin/pkexec');
+  // The engine as the app ships it (stand-in files).
+  const engineSource = path.join(root, 'app', 'vendor', 'linux', 'x64');
+  if (engine) for (const name of ENGINE_FILES) touch(`/app/vendor/linux/x64/${name}`, `shipped ${name}\n`);
   const world = {
     root,
     touch,
+    engineSource,
+    installEngine(content = (name) => `shipped ${name}\n`) {
+      for (const name of ENGINE_FILES) touch(`${INSTALLED_ENGINE}/${name}`, content(name));
+    },
     calls: [],
     silent,
     results: {}, // "<program> <first distinguishing arg>" -> { code, stdout, stderr }
@@ -43,33 +52,62 @@ function setup(t, { systemd = true, pkexec = true, tunnelUp = false, silent = tr
     const action = args[0] === '/bin/sh' ? args[2] : args[1];
     return { code: 0, stdout: '', stderr: '', ...world.results[action] };
   };
-  world.driver = createLinuxDriver({ helperSource: HELPER, root, run, now: () => world.clock });
+  world.driver = createLinuxDriver({ helperSource: HELPER, engineSource, root, run, now: () => world.clock });
   world.pkexecCalls = () => world.calls.filter((call) => call.file === 'pkexec').map((call) => call.args);
   return world;
 }
 
 const rejectsWith = (promise, code) => assert.rejects(promise, (err) => err instanceof DriverError && err.code === code);
 
-test('engine detection looks for wg-quick', async (t) => {
+test('engine detection looks for the bundled engine in its root-owned directory, not for system packages', async (t) => {
   const world = setup(t);
   assert.equal(await world.driver.isEngineInstalled(), false);
   world.touch('/usr/bin/wg-quick');
+  world.touch('/usr/bin/awg-quick');
+  assert.equal(await world.driver.isEngineInstalled(), false, 'what the distribution has installed does not count');
+  world.touch(`${INSTALLED_ENGINE}/awg-quick`);
+  assert.equal(await world.driver.isEngineInstalled(), false, 'all three files are needed');
+  world.installEngine();
   assert.equal(await world.driver.isEngineInstalled(), true);
 });
 
-test('setup is due until the installed helper matches the shipped one', async (t) => {
+test('setup is due until the installed helper and engine match the shipped ones', async (t) => {
   const world = setup(t);
   assert.equal(await world.driver.needsFirstTimeSetup(), true);
   world.touch(INSTALLED, '#!/bin/sh\n# an older helper\n');
+  world.installEngine();
   assert.equal(await world.driver.needsFirstTimeSetup(), true, 'an app update with a new helper asks once more');
   world.touch(INSTALLED, fs.readFileSync(HELPER));
   assert.equal(await world.driver.needsFirstTimeSetup(), false);
+
+  world.touch(`${INSTALLED_ENGINE}/amneziawg-go`, 'an older engine\n');
+  assert.equal(await world.driver.needsFirstTimeSetup(), true, 'an app update with a new engine asks once more');
+  world.installEngine();
+  fs.rmSync(`${world.root}${INSTALLED_ENGINE}/awg`);
+  assert.equal(await world.driver.needsFirstTimeSetup(), true, 'a missing engine file');
+  world.installEngine();
+  assert.equal(await world.driver.needsFirstTimeSetup(), false);
 });
 
-test('setup: one pkexec call, config on stdin, helper passed as a private copy', async (t) => {
+test('a development run without the built engine keeps what is installed', async (t) => {
+  const world = setup(t, { engine: false });
+  world.touch(INSTALLED, fs.readFileSync(HELPER));
+  world.installEngine(() => 'whatever is there\n');
+  assert.equal(await world.driver.needsFirstTimeSetup(), false);
+});
+
+test('setup: refused before any prompt when the app does not carry the engine', async (t) => {
+  const world = setup(t, { engine: false });
+  await rejectsWith(world.driver.setup('x', { autostart: true }), 'engine_missing');
+  assert.deepEqual(world.calls, []);
+  assert.match(new DriverError('engine_missing').message, /[А-Яа-я]/);
+});
+
+test('setup: one pkexec call, config on stdin, helper and engine passed as a private copy', async (t) => {
   const world = setup(t);
   let copyMode = null;
   let copyContent = null;
+  let engineCopy = null;
   const { driver } = world;
   // Peek at the temporary copy while the "prompt" is open.
   world.results.install = {};
@@ -78,6 +116,9 @@ test('setup: one pkexec call, config on stdin, helper passed as a private copy',
     if (call.file === 'pkexec') {
       copyMode = fs.statSync(call.args[1]).mode & 0o777;
       copyContent = fs.readFileSync(call.args[1]);
+      const bin = path.join(path.dirname(call.args[1]), 'bin');
+      engineCopy = Object.fromEntries(fs.readdirSync(bin).sort().map((name) => [name, fs.readFileSync(path.join(bin, name), 'utf8')]));
+      assert.equal(fs.statSync(path.dirname(call.args[1])).mode & 0o777, 0o700, 'nobody else can swap the files before root reads them');
     }
     return originalPush(call);
   };
@@ -91,6 +132,7 @@ test('setup: one pkexec call, config on stdin, helper passed as a private copy',
   assert.ok(!call.args.join(' ').includes('CONFIG'), 'the config is not in argv');
   assert.equal(copyMode, 0o700);
   assert.deepEqual(copyContent, fs.readFileSync(HELPER));
+  assert.deepEqual(engineCopy, { 'amneziawg-go': 'shipped amneziawg-go\n', awg: 'shipped awg\n', 'awg-quick': 'shipped awg-quick\n' });
   assert.equal(fs.existsSync(path.dirname(call.args[1])), false, 'the copy is removed afterwards');
 
   await driver.setup('CONFIG TEXT', { autostart: false });
@@ -98,11 +140,16 @@ test('setup: one pkexec call, config on stdin, helper passed as a private copy',
 });
 
 test('setup: maps helper and pkexec exit codes to user-facing errors', async (t) => {
-  const cases = { 126: 'permission_denied', 127: 'permission_denied', 20: 'engine_missing', 21: 'dns_unavailable', 22: 'unsupported', 23: 'tunnel_failed', 2: 'setup_failed' };
+  const cases = {
+    126: 'permission_denied', 127: 'permission_denied', 20: 'tools_missing', 21: 'dns_unavailable', 22: 'unsupported', 23: 'tunnel_failed',
+    24: 'engine_missing', 2: 'setup_failed',
+  };
   for (const [code, expected] of Object.entries(cases)) {
     const world = setup(t);
     world.results.install = { code: Number(code), stderr: 'details' };
     await rejectsWith(world.driver.setup('x', { autostart: true }), expected);
+    assert.match(new DriverError(expected).message, /[А-Яа-я]/);
+    assert.doesNotMatch(new DriverError(expected).message, /WireGuard/);
   }
 });
 

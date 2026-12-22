@@ -2,25 +2,65 @@
 
 // Persistent client state (one JSON file in the app's userData directory).
 //
-// Secrets (device private key, enroll key, preshared key) are kept together in
+// Secrets (device private key, enroll key, preshared keys) are kept together in
 // one blob. When the host provides OS-backed encryption (Electron safeStorage)
 // the blob is encrypted with it; otherwise it is stored as is and protected
 // only by the 0600 file mode.
+//
+// Format history:
+//   1  one server: { server, enrollment, secrets: { presharedKey } }
+//   2  several servers: one enrollment (and preshared key) per server URL, the
+//      servers learned from the fleet, and the user's server choice.
+// A version 1 file is migrated on load. Cooldowns and probe results are not
+// stored at all: they describe the network of the moment.
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { isPlainObject } = require('./validate');
+const { isPlainObject, MAX_KNOWN_SERVERS } = require('./validate');
 
 const FILE_NAME = 'state.json';
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 function defaults() {
   return {
     autoConnect: true,
-    server: null, // { url }
-    enrollment: null, // validated enrollment without the preshared key
+    server: null, // { url }: the server the user entered; null = the list baked in at build time
+    serverMode: 'auto', // 'auto' | 'manual'
+    selectedServer: null, // manual mode: the URL the user pinned
+    learnedServers: [], // URLs advertised by known servers (see servers.js)
+    activeServer: null, // URL of the server whose config the OS currently holds
+    enrollments: {}, // server URL -> validated enrollment without the preshared key
     installedConfig: null, // fingerprint of the config currently installed in the OS
-    secrets: { privateKey: null, enrollKey: null, presharedKey: null },
+    secrets: { privateKey: null, enrollKey: null, presharedKeys: {} },
+  };
+}
+
+const stringOrNull = (value) => (typeof value === 'string' ? value : null);
+
+/**
+ * Turn a version 1 state into the version 2 shape. The old format did not say
+ * which server its enrollment came from when that server was the baked-in one,
+ * hence `legacyServerUrl`; without any URL the enrollment is dropped and the
+ * client simply enrolls again.
+ *
+ * @returns {{ state: object, secrets: object }} plain (unencoded) secrets
+ */
+function migrateV1(old, secrets, legacyServerUrl) {
+  const url = (isPlainObject(old.server) && stringOrNull(old.server.url)) || legacyServerUrl || null;
+  const hasEnrollment = url !== null && isPlainObject(old.enrollment);
+  const { presharedKey = null, ...identity } = secrets ?? {};
+  return {
+    state: {
+      autoConnect: old.autoConnect,
+      server: old.server,
+      enrollments: hasEnrollment ? { [url]: old.enrollment } : {},
+      activeServer: hasEnrollment ? url : null,
+      installedConfig: hasEnrollment ? old.installedConfig : null,
+    },
+    secrets: secrets === null ? null : {
+      ...identity,
+      presharedKeys: hasEnrollment && typeof presharedKey === 'string' ? { [url]: presharedKey } : {},
+    },
   };
 }
 
@@ -29,8 +69,9 @@ function defaults() {
  * @param {string} options.dir                       directory for the state file
  * @param {(plain: string) => Buffer} [options.encrypt]  OS-backed encryption, if available
  * @param {(data: Buffer) => string} [options.decrypt]
+ * @param {string|null} [options.legacyServerUrl]    the first baked-in server, for migrating version 1 files
  */
-function createStore({ dir, encrypt = null, decrypt = null }) {
+function createStore({ dir, encrypt = null, decrypt = null, legacyServerUrl = null }) {
   const file = path.join(dir, FILE_NAME);
   let state = defaults();
 
@@ -72,11 +113,28 @@ function createStore({ dir, encrypt = null, decrypt = null }) {
     fs.renameSync(tmp, file);
   }
 
+  /** Wrong types (a hand-edited or damaged file) fall back to the defaults. */
+  function sanitize() {
+    if (typeof state.autoConnect !== 'boolean') state.autoConnect = true;
+    if (!isPlainObject(state.server) || typeof state.server.url !== 'string') state.server = null;
+    if (state.serverMode !== 'manual') state.serverMode = 'auto';
+    state.selectedServer = stringOrNull(state.selectedServer);
+    state.learnedServers = Array.isArray(state.learnedServers)
+      ? state.learnedServers.filter((url) => typeof url === 'string').slice(0, MAX_KNOWN_SERVERS)
+      : [];
+    state.activeServer = stringOrNull(state.activeServer);
+    state.enrollments = isPlainObject(state.enrollments)
+      ? Object.fromEntries(Object.entries(state.enrollments).filter(([, value]) => isPlainObject(value)).slice(0, MAX_KNOWN_SERVERS))
+      : {};
+    if (typeof state.installedConfig !== 'string') state.installedConfig = null;
+  }
+
   return {
     /** Read the state file. Unreadable or foreign content is set aside and replaced by defaults. */
     load() {
       state = defaults();
       let text;
+      let migrated = false;
       try {
         text = fs.readFileSync(file, 'utf8');
       } catch (err) {
@@ -85,31 +143,41 @@ function createStore({ dir, encrypt = null, decrypt = null }) {
       }
       try {
         const parsed = JSON.parse(text);
-        if (!isPlainObject(parsed) || parsed.version !== SCHEMA_VERSION) throw new Error('unknown state format');
-        const { version: _version, secrets, ...rest } = parsed;
-        const known = Object.fromEntries(Object.entries(rest).filter(([key]) => Object.hasOwn(state, key)));
-        state = { ...state, ...known };
-        // Wrong types (a hand-edited or damaged file) fall back to the defaults.
-        if (typeof state.autoConnect !== 'boolean') state.autoConnect = true;
-        if (!isPlainObject(state.server) || typeof state.server.url !== 'string') state.server = null;
-        if (!isPlainObject(state.enrollment)) state.enrollment = null;
-        if (typeof state.installedConfig !== 'string') state.installedConfig = null;
+        if (!isPlainObject(parsed) || (parsed.version !== SCHEMA_VERSION && parsed.version !== 1)) throw new Error('unknown state format');
+        const { version, secrets, ...stored } = parsed;
         let decoded = null;
         try {
           decoded = decodeSecrets(secrets);
         } catch {
           // The OS key changed or the blob is damaged.
         }
+        let rest = stored;
+        if (version === 1) ({ state: rest, secrets: decoded } = migrateV1(stored, decoded, legacyServerUrl));
+
+        const known = Object.fromEntries(Object.entries(rest).filter(([key]) => Object.hasOwn(state, key)));
+        state = { ...state, ...known };
+        sanitize();
         if (decoded) {
           state.secrets = { ...state.secrets, ...decoded };
+          if (!isPlainObject(state.secrets.presharedKeys)) state.secrets.presharedKeys = {};
         } else {
-          // Without the private key the old identity and its enrollment are useless.
-          state.enrollment = null;
+          // Without the private key the old identity and its enrollments are useless.
+          state.enrollments = {};
+          state.activeServer = null;
           state.installedConfig = null;
         }
+        migrated = version === 1;
       } catch {
         fs.renameSync(file, `${file}.corrupt`);
         state = defaults();
+      }
+      if (migrated) {
+        try {
+          // Best effort: the next update() writes the new format anyway.
+          persist();
+        } catch {
+          // An unwritable directory is reported by the first real update().
+        }
       }
       return this.get();
     },
@@ -122,7 +190,7 @@ function createStore({ dir, encrypt = null, decrypt = null }) {
     update(patch) {
       const { secrets, ...rest } = patch;
       state = { ...state, ...structuredClone(rest) };
-      if (secrets) state.secrets = { ...state.secrets, ...secrets };
+      if (secrets) state.secrets = { ...state.secrets, ...structuredClone(secrets) };
       persist();
       return this.get();
     },

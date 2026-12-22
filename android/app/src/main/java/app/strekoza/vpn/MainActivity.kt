@@ -84,17 +84,7 @@ class MainActivity : ComponentActivity() {
         root.addView(web, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
         web.loadUrl(APP_URL)
 
-        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-            override fun handleOnBackPressed() {
-                // Leaving with "back" must not look like quitting a running VPN: keep the task.
-                if (vpn.state.value.tunnelActive) {
-                    moveTaskToBack(true)
-                } else {
-                    isEnabled = false
-                    onBackPressedDispatcher.onBackPressed()
-                }
-            }
-        })
+        onBackPressedDispatcher.addCallback(this, backCallback)
 
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -116,6 +106,51 @@ class MainActivity : ComponentActivity() {
         }
 
         if (savedInstanceState == null) handleInvite(intent)
+    }
+
+    // ---- Back ---------------------------------------------------------------------------------
+
+    private val backCallback = object : OnBackPressedCallback(true) {
+        override fun handleOnBackPressed() = onBack()
+    }
+
+    /**
+     * Hardware / gesture "back". The page gets the first word: when it has something of its own
+     * to close (a sheet, a sub-screen) its window.__strekozaOnBack() returns true and nothing
+     * else happens. Otherwise - or when the page does not answer - the app leaves the screen.
+     */
+    private fun onBack() {
+        val web = webView
+        if (web == null || !pageReady) {
+            leaveScreen()
+            return
+        }
+        var answered = false
+        val fallback = Runnable {
+            if (!answered) {
+                answered = true
+                leaveScreen()
+            }
+        }
+        // A page that is busy or broken must not be able to swallow "back" for good.
+        web.postDelayed(fallback, BACK_ANSWER_TIMEOUT_MS)
+        web.evaluateJavascript(BACK_SCRIPT) { result ->
+            if (!answered) {
+                answered = true
+                web.removeCallbacks(fallback)
+                if (result != "true") leaveScreen()
+            }
+        }
+    }
+
+    /**
+     * "Back" on the main screen puts the app in the background instead of finishing it: with a
+     * tunnel up it must not look like quitting the VPN, and without one the page keeps its state
+     * for the next visit.
+     */
+    private fun leaveScreen() {
+        if (isFinishing || isDestroyed) return
+        moveTaskToBack(true)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -321,6 +356,10 @@ class MainActivity : ComponentActivity() {
         const val APP_URL = "https://${WebViewAssetLoader.DEFAULT_DOMAIN}/assets/app/index.html"
         const val STATE_PUSH_INTERVAL_MS = 2_000L
         const val CONSENT_DELAY_MS = 900L
+        const val BACK_ANSWER_TIMEOUT_MS = 400L
+
+        /** The contract's expression; WebView hands back its value as JSON text, "true" when the page handled "back". */
+        const val BACK_SCRIPT = "(window.__strekozaOnBack ? window.__strekozaOnBack() : false)"
         val EXTERNAL_SCHEMES = setOf("https", "http", "mailto")
     }
 }

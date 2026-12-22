@@ -2,7 +2,11 @@
 # Strekoza VPN root helper.
 #
 # This script is the only code of the product that runs as root on Linux.
-# It manages exactly one WireGuard tunnel (wg-quick@strekoza) and nothing else.
+# It manages exactly one AmneziaWG tunnel (interface "strekoza", systemd unit
+# strekoza-awg.service) and nothing else. The tunnel engine is the one the
+# application ships - amneziawg-go, awg and awg-quick - installed by this
+# script to /usr/local/lib/strekoza/bin; the distribution's own WireGuard or
+# AmneziaWG packages are neither needed nor touched.
 #
 #   install on|off      first-time setup; config on stdin; "on" enables start at boot
 #   write-config        replace the tunnel config; config on stdin
@@ -12,25 +16,34 @@
 #   remove              stop the tunnel and delete everything this script installed
 #
 # "install" is run once through pkexec from the application's own copy and asks
-# for administrator authentication. It installs this file to a root-owned path
-# together with a polkit action that lets the active local user run it without
-# a password. Because of that every action below must be safe to hand to an
-# unprivileged user: no action takes a path, a unit name or a command from the
-# caller, and the config is accepted only through the allow-list parser, which
-# admits no key that makes wg-quick run a command (PreUp, PostUp, PreDown,
-# PostDown) or touch other state (SaveConfig, Table, FwMark).
+# for administrator authentication. It installs the engine and this file to
+# root-owned paths together with a polkit action that lets the active local
+# user run this file without a password. Because of that every action below
+# must be safe to hand to an unprivileged user: no action takes a path, a unit
+# name or a command from the caller, and the config is accepted only through
+# the allow-list parser, which admits no key that makes awg-quick run a command
+# (PreUp, PostUp, PreDown, PostDown) or touch other state (SaveConfig, Table,
+# FwMark), and no value outside the alphabet and range of its key.
 #
-# What such a user still can do is point this machine's traffic at a WireGuard
-# peer of their choice. That is the same trust NetworkManager places in active
-# local users for system VPN connections.
+# What such a user still can do is point this machine's traffic at a peer of
+# their choice. That is the same trust NetworkManager places in active local
+# users for system VPN connections.
+#
+# Exit codes of "install": 20 a system program is missing (bash, ip, nft or
+# iptables), 21 DNS cannot be applied (no resolvconf), 22 no systemd, 23 the
+# tunnel did not start, 24 the engine files were not handed over, 2 anything else.
 
 set -eu
 LC_ALL=C
 export LC_ALL
 
 TUNNEL=strekoza
-UNIT="wg-quick@${TUNNEL}.service"
-INSTALLED_PATH=/usr/local/lib/strekoza/strekoza-helper
+UNIT=strekoza-awg.service
+LIB_PATH=/usr/local/lib/strekoza
+INSTALLED_PATH=$LIB_PATH/strekoza-helper
+ENGINE_FILES='amneziawg-go awg awg-quick'
+# What the WireGuard-based releases of this product set up; removed on upgrade.
+LEGACY_UNIT="wg-quick@${TUNNEL}.service"
 
 die() {
   printf 'strekoza-helper: %s\n' "$1" >&2
@@ -50,9 +63,14 @@ else
   [ "$(id -u)" -eq 0 ] || die "must be run as root"
 fi
 
-CONF_DIR=$ROOT/etc/wireguard
+# Not /etc/amnezia/amneziawg: the user's own AmneziaWG tunnels may live there.
+CONF_DIR=$ROOT/etc/strekoza
 CONF=$CONF_DIR/$TUNNEL.conf
+LEGACY_CONF=$ROOT/etc/wireguard/$TUNNEL.conf
+LIB_DIR=$ROOT$LIB_PATH
 INSTALLED=$ROOT$INSTALLED_PATH
+BIN_DIR=$LIB_DIR/bin
+UNIT_FILE=$ROOT/etc/systemd/system/$UNIT
 POLICY=$ROOT/usr/share/polkit-1/actions/app.strekoza.vpn.policy
 TMP_CONF=
 
@@ -65,7 +83,47 @@ have() {
   command -v "$1" >/dev/null 2>&1
 }
 
-# check_value SECTION KEY VALUE - the allow-list of config keys and their alphabets.
+# is_number VALUE MIN MAX - a decimal integer without sign or leading zero, within the range.
+is_number() {
+  case $1 in '' | 0?* | *[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le 10 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+
+# check_header KEY VALUE - an AmneziaWG message type: one 32-bit number or "lo-hi".
+check_header() {
+  case $2 in
+    *-*) lo=${2%%-*} hi=${2#*-} ;;
+    *) lo=$2 hi=$2 ;;
+  esac
+  if ! is_number "$lo" 0 4294967295 || ! is_number "$hi" 0 4294967295 || [ "$lo" -gt "$hi" ]; then
+    die "bad header range in $1"
+  fi
+  # The four ranges must not overlap: the engine tells message types apart by them.
+  for other in $HEADERS; do
+    if [ "$lo" -le "${other#*-}" ] && [ "${other%%-*}" -le "$hi" ]; then die "header ranges overlap at $1"; fi
+  done
+  HEADERS="$HEADERS $lo-$hi"
+}
+
+# check_signature KEY VALUE - an AmneziaWG signature datagram, built only from
+# the tags <b 0xHEX>, <t>, <r N>, <rc N> and <rd N>, at most 1200 bytes on the wire.
+check_signature() {
+  [ "${#2}" -le 600 ] || die "value of $1 is too long"
+  printf '%s\n' "$2" | grep -Eqx '(<b 0x([0-9a-f][0-9a-f])+>|<t>|<r [1-9][0-9]?[0-9]?>|<rc [1-9][0-9]?[0-9]?>|<rd [1-9][0-9]?[0-9]?>)+' \
+    || die "bad signature in $1"
+  printf '%s\n' "$2" | awk '{
+    count = split($0, tags, ">")
+    for (i = 1; i < count; i++) {
+      tag = tags[i]
+      if (tag ~ /^<b /) { bytes = (length(tag) - 5) / 2; if (bytes > 256) exit 1; total += bytes }
+      else if (tag == "<t") total += 4
+      else { sub(/^<r[cd]? /, "", tag); total += tag }
+    }
+    exit (total > 1200)
+  }' || die "signature in $1 is too large"
+}
+
+# check_value SECTION KEY VALUE - the allow-list of config keys, their alphabets and ranges.
 check_value() {
   case "$1/$2" in
     '[Interface]/PrivateKey' | '[Peer]/PublicKey' | '[Peer]/PresharedKey')
@@ -84,9 +142,28 @@ check_value() {
       [ "${#3}" -le 270 ] || die "endpoint is too long"
       case $3 in '' | *[!]A-Za-z0-9.:[-]*) die "bad endpoint" ;; esac
       ;;
+    # AmneziaWG obfuscation parameters. A zero is never written by the client
+    # (the key is left out instead), so it is not accepted here either.
+    '[Interface]/Jc') is_number "$3" 1 16 || die "bad value of $2" ;;
+    '[Interface]/Jmin' | '[Interface]/Jmax') is_number "$3" 1 1280 || die "bad value of $2" ;;
+    '[Interface]/S1' | '[Interface]/S2') is_number "$3" 1 150 || die "bad value of $2" ;;
+    '[Interface]/S3') is_number "$3" 1 64 || die "bad value of $2" ;;
+    '[Interface]/S4') is_number "$3" 1 32 || die "bad value of $2" ;;
+    '[Interface]/H1' | '[Interface]/H2' | '[Interface]/H3' | '[Interface]/H4') check_header "$2" "$3" ;;
+    '[Interface]/I1' | '[Interface]/I2' | '[Interface]/I3' | '[Interface]/I4' | '[Interface]/I5') check_signature "$2" "$3" ;;
     *)
       die "key is not allowed: $2"
       ;;
+  esac
+  # Remembered for the checks that involve more than one key.
+  case "$1/$2" in
+    '[Interface]/MTU') MTU=$3 ;;
+    '[Interface]/Jmin') JMIN=$3 ;;
+    '[Interface]/Jmax') JMAX=$3 ;;
+    '[Interface]/S1') S1=$3 ;;
+    '[Interface]/S2') S2=$3 ;;
+    '[Interface]/S3') S3=$3 ;;
+    '[Interface]/S4') S4=$3 ;;
   esac
 }
 
@@ -97,10 +174,12 @@ read_config() {
   section=
   seen=' '
   count=0
+  HEADERS=
+  MTU=1420 JMIN=0 JMAX=0 S1=0 S2=0 S3=0 S4=0
   : >"$1"
   while IFS= read -r line || [ -n "$line" ]; do
     count=$((count + 1))
-    [ "$count" -le 32 ] || die "config is too long"
+    [ "$count" -le 48 ] || die "config is too long"
     [ "${#line}" -le 1024 ] || die "config line is too long"
     case $line in
       '') ;;
@@ -111,8 +190,8 @@ read_config() {
         ;;
       *' = '*)
         key=${line%% = *}
-        check_value "$section" "$key" "${line#* = }"
         case $seen in *" $section/$key "*) die "duplicate key $key" ;; esac
+        check_value "$section" "$key" "${line#* = }"
         seen="$seen$section/$key "
         ;;
       *)
@@ -121,9 +200,19 @@ read_config() {
     esac
     printf '%s\n' "$line" >>"$1"
   done
-  for required in '[Interface]/PrivateKey' '[Interface]/Address' '[Peer]/PublicKey' '[Peer]/Endpoint' '[Peer]/AllowedIPs'; do
+  # The obfuscation keys are required: without them the tunnel would be plain,
+  # recognisable WireGuard.
+  for required in '[Interface]/PrivateKey' '[Interface]/Address' '[Peer]/PublicKey' '[Peer]/Endpoint' '[Peer]/AllowedIPs' \
+    '[Interface]/Jc' '[Interface]/Jmin' '[Interface]/Jmax' '[Interface]/H1' '[Interface]/H2' '[Interface]/H3' '[Interface]/H4'; do
     case $seen in *" $required "*) ;; *) die "missing $required" ;; esac
   done
+  [ "$JMIN" -lt "$JMAX" ] || die "Jmin must be below Jmax"
+  # Padded handshake messages must differ in length (148, 92 and 64 are the
+  # protocol's own sizes), and a padded data packet must fit the outer MTU.
+  if [ $((148 + S1)) -eq $((92 + S2)) ] || [ $((148 + S1)) -eq $((64 + S3)) ] || [ $((92 + S2)) -eq $((64 + S3)) ]; then
+    die "padding sizes collide"
+  fi
+  [ $((MTU + S4)) -le 1420 ] || die "MTU and S4 do not fit together"
 }
 
 write_config() {
@@ -134,6 +223,7 @@ write_config() {
   read_config "$TMP_CONF"
   mv -f "$TMP_CONF" "$CONF"
   TMP_CONF=
+  umask 022
 }
 
 pkg_install() {
@@ -151,12 +241,21 @@ pkg_install() {
   fi
 }
 
-ensure_engine() {
-  have wg-quick || pkg_install wireguard-tools >&2 || true
-  have wg-quick || exit 20
+# awg-quick is a bash script that drives ip(8) and, for a default route through
+# the tunnel, nft(8) or iptables-restore(8). Desktop systems have them; where
+# one is missing the package manager is asked once.
+ensure_tools() {
+  have bash || pkg_install bash >&2 || true
+  have ip || pkg_install iproute2 >&2 || true
+  if grep -Eq '^AllowedIPs = (.*, )?[0-9A-Fa-f.:]+/0(,|$)' "$CONF"; then
+    have nft || have iptables-restore || pkg_install nftables >&2 || true
+    have nft || have iptables-restore || exit 20
+  fi
+  have bash || exit 20
+  have ip || exit 20
 }
 
-# wg-quick applies the DNS line through resolvconf(8), which many desktop
+# awg-quick applies the DNS line through resolvconf(8), which many desktop
 # installs lack. With systemd-resolved, resolvectl provides that interface when
 # it is invoked under the name "resolvconf"; otherwise openresolv is installed.
 ensure_resolvconf() {
@@ -168,6 +267,77 @@ ensure_resolvconf() {
     pkg_install openresolv >&2 || true
   fi
   have resolvconf || exit 21
+}
+
+# The releases before AmneziaWG ran the tunnel as wg-quick@strekoza with its
+# config in /etc/wireguard. Both use the interface name "strekoza", so the old
+# tunnel has to be gone before the new unit starts.
+retire_legacy() {
+  [ -e "$LEGACY_CONF" ] || return 0
+  systemctl stop "$LEGACY_UNIT" || true
+  systemctl --quiet disable "$LEGACY_UNIT" || true
+  rm -f "$LEGACY_CONF"
+}
+
+install_engine() {
+  mkdir -p "$BIN_DIR"
+  chmod 755 "$LIB_DIR" "$BIN_DIR"
+  for name in $ENGINE_FILES; do
+    install -m 755 "$1/$name" "$BIN_DIR/$name.new"
+    mv -f "$BIN_DIR/$name.new" "$BIN_DIR/$name"
+  done
+  # awg-quick puts its own directory first in PATH and then asks the kernel for
+  # an "amneziawg" link, falling back to the userspace engine only when the
+  # kernel has no such module. A module that happens to be loaded on this
+  # machine may be older than the bundled awg and not know the parameters the
+  # server uses, so the tunnel always runs on the bundled engine: this stand-in
+  # for ip(8) answers that one request by starting it and passes everything
+  # else through. awg-quick itself stays the unmodified upstream file.
+  cat >"$BIN_DIR/ip.new" <<SHIM
+#!/bin/sh
+# Installed by strekoza-helper; see the comment in install_engine there.
+if [ "\$*" = "link add $TUNNEL type amneziawg" ]; then
+  exec "$BIN_DIR/amneziawg-go" $TUNNEL
+fi
+for real in /usr/sbin/ip /sbin/ip /usr/bin/ip /bin/ip; do
+  [ -x "\$real" ] && exec "\$real" "\$@"
+done
+echo "strekoza: ip(8) not found" >&2
+exit 127
+SHIM
+  chmod 755 "$BIN_DIR/ip.new"
+  mv -f "$BIN_DIR/ip.new" "$BIN_DIR/ip"
+}
+
+# Modelled on the wg-quick@.service of the tools. Differences: fixed paths, the
+# bundled engine, a leftover interface is cleared before starting, and endpoint
+# name resolution gives up after a few tries (about 10 s) instead of never, so
+# that a server whose name does not resolve fails and the client can move on.
+write_unit() {
+  mkdir -p "$(dirname "$UNIT_FILE")"
+  cat >"$UNIT_FILE" <<UNIT
+[Unit]
+Description=Strekoza VPN tunnel (AmneziaWG)
+After=network-online.target nss-lookup.target
+Wants=network-online.target nss-lookup.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=PATH=$BIN_DIR:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=WG_QUICK_USERSPACE_IMPLEMENTATION=$BIN_DIR/amneziawg-go
+Environment=WG_ENDPOINT_RESOLUTION_RETRIES=6
+Environment=LOG_LEVEL=error
+ExecStartPre=-$BIN_DIR/awg-quick down $CONF
+ExecStart=$BIN_DIR/awg-quick up $CONF
+ExecStop=$BIN_DIR/awg-quick down $CONF
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+  chmod 644 "$UNIT_FILE"
+  systemctl daemon-reload
 }
 
 write_policy() {
@@ -206,18 +376,27 @@ set_autostart() {
 do_install() {
   case ${1:-} in on | off) ;; *) die "install expects on or off" ;; esac
   # The installed copy is callable without a password, so it must not be able
-  # to install packages: first-time setup is only reachable from the
+  # to install programs: first-time setup is only reachable from the
   # application's copy, which pkexec runs after administrator authentication.
   [ "$(readlink -f "$0")" != "$(readlink -f "$INSTALLED" || true)" ] || die "install must be run from the application copy"
   [ -d "$ROOT/run/systemd/system" ] || exit 22
+  # The engine travels next to this file: <dir>/strekoza-helper and <dir>/bin/*.
+  source_bin=$(dirname "$(readlink -f "$0")")/bin
+  for name in $ENGINE_FILES; do
+    [ -f "$source_bin/$name" ] || exit 24
+  done
   write_config
-  ensure_engine
+  ensure_tools
   if grep -q '^DNS = ' "$CONF"; then ensure_resolvconf; fi
+  retire_legacy
+  # An earlier version of this tunnel is stopped before its engine is replaced.
+  if [ -e "$UNIT_FILE" ]; then systemctl stop "$UNIT" || true; fi
+  install_engine "$source_bin"
+  write_unit
   write_policy
   set_autostart "$1"
   systemctl restart "$UNIT" || exit 23
   # Installed last: the application takes its presence as "setup is complete".
-  mkdir -p "$(dirname "$INSTALLED")"
   install -m 755 "$0" "$INSTALLED.new"
   mv -f "$INSTALLED.new" "$INSTALLED"
 }
@@ -225,8 +404,13 @@ do_install() {
 do_remove() {
   systemctl stop "$UNIT" || true
   systemctl --quiet disable "$UNIT" || true
-  rm -f "$CONF" "$POLICY" "$INSTALLED"
-  rmdir "$(dirname "$INSTALLED")" 2>/dev/null || true
+  retire_legacy
+  rm -f "$UNIT_FILE" "$CONF" "$POLICY" "$INSTALLED"
+  for name in $ENGINE_FILES ip; do
+    rm -f "${BIN_DIR:?}/${name:?}"
+  done
+  systemctl daemon-reload || true
+  rmdir "$BIN_DIR" "$LIB_DIR" "$CONF_DIR" 2>/dev/null || true
 }
 
 case ${1:-} in
@@ -249,7 +433,7 @@ case ${1:-} in
     ;;
   stats)
     # Field 5-7 of the peer line; the keys in the dump are never printed.
-    wg show "$TUNNEL" dump | awk -F '\t' 'NR == 2 { print $5, $6, $7 }'
+    "$BIN_DIR/awg" show "$TUNNEL" dump | awk -F '\t' 'NR == 2 { print $5, $6, $7 }'
     ;;
   remove)
     do_remove
