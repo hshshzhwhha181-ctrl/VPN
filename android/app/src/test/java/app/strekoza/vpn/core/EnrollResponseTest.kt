@@ -270,4 +270,13 @@ class EnrollResponseTest {
         val legacy = JSONObject(stored).apply { remove("awg") }.toString()
         assertNull(restore(legacy))
     }
+
+    @Test
+    fun pokeAddressIsADnsServerBehindTheTunnel() {
+        assertEquals("1.1.1.1", Fixtures.enrollment().pokeAddress)
+        fun allowed(vararg ranges: String) =
+            Fixtures.enrollment(Fixtures.response(server = { put("allowedIPs", JSONArray(ranges.toList())) })).pokeAddress
+        assertEquals("the first one that is reached through it", "1.0.0.1", allowed("10.66.0.0/24", "1.0.0.0/24"))
+        assertNull("nowhere to poke", allowed("10.66.0.0/24"))
+    }
 }

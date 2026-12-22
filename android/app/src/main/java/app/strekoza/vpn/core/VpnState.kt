@@ -72,6 +72,9 @@ data class VpnState(
 ) {
     val tunnelActive: Boolean get() = status == Status.CONNECTING || status == Status.CONNECTED
 
+    /** The client is connected or keeps trying to be, without the user doing anything. */
+    val tunnelWanted: Boolean get() = tunnelActive || (status == Status.ERROR && error?.retrying == true)
+
     /** Serialises to the contract shape. org.json escapes every string, so the result is a safe JS literal. */
     fun toJson(appVersion: String): JSONObject = JSONObject()
         .put("status", status.wire)

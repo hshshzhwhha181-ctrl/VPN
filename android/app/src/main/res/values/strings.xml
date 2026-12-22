@@ -12,6 +12,12 @@
     <string name="invite_invalid">Не удалось распознать ссылку-приглашение</string>
     <string name="cancel">Отмена</string>
 
+    <string name="report_action">Скопировать отчёт</string>
+    <string name="report_title">Отчёт о работе</string>
+    <string name="report_message">Версии, список серверов и последние события. Ключей и вашего IP-адреса в отчёте нет. Он попадёт только в буфер обмена.</string>
+    <string name="report_copied">Отчёт скопирован. Вставьте его в сообщение.</string>
+    <string name="report_failed">Не удалось скопировать отчёт</string>
+
     <string name="no_app_for_link">Нет приложения, которое может открыть эту ссылку</string>
     <string name="webview_missing">Приложению нужен системный компонент Android System WebView. Включите или обновите его и откройте приложение снова.</string>
 

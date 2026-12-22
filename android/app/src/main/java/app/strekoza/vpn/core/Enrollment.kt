@@ -26,6 +26,13 @@ data class Enrollment(
     val assignedIp: String get() = address.substringBefore('/')
 
     /**
+     * Where a packet that is only meant to make the server answer can go: the first DNS server
+     * that is reached through the tunnel. Null when there is none.
+     */
+    val pokeAddress: String?
+        get() = dns.firstOrNull { ip -> allowedIps.any { cidr -> NetAddr.parseCidr(cidr)?.let { NetAddr.contains(it, ip) } == true } }
+
+    /**
      * Serialises to the shape of the enroll response (plus the issuing server), so that a stored
      * enrollment goes through exactly the same validation as a fresh one when it is loaded.
      */

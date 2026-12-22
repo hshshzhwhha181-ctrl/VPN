@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- RestoreService: a short foreground service that restores the tunnel after boot. -->
+    <!-- RestoreService: briefly in the foreground to restore the tunnel after a boot or a kill. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
     <!-- Declared so the restore notification can be shown on Android 13+. The app never asks for
@@ -57,7 +57,18 @@
                     android:host="connect"
                     android:scheme="strekoza" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Launcher shortcut "copy report": no screen of its own, only a toast. -->
+        <activity
+            android:name=".ReportActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
         <!-- Not exported: boot and package-replaced broadcasts come from the system itself. -->
         <receiver

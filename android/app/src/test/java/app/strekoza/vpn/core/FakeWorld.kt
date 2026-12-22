@@ -16,6 +16,11 @@ import org.junit.Assert.assertEquals
  * [log] is the same with server names and probes ("probe a", "enroll a", "up a", "down").
  * The world-wide switches ([serverAlive], [enrollFailure], ...) apply to every server; the
  * per-server ones ([server]) refine them.
+ *
+ * The tunnel behaves like amneziawg-go. It completes a handshake when it comes up, when it sends
+ * something and the last one is two minutes old, and 15 s after data went unanswered. Handshake
+ * responses count as received bytes. A live server confirms all data, a dead or unreachable one
+ * never sends anything, and nobody answers the bare keepalives of an idle tunnel.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPlatform, Enroller, ServerProber {
@@ -28,7 +33,7 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         /** Completes handshakes on its UDP port. */
         var alive = true
 
-        /** Answers on its HTTPS API at all; false makes requests hang until they time out. */
+        /** Answers on its HTTPS API at all; false makes requests hang until the client gives up. */
         var apiUp = true
         var latencyMs = 20L
         var probeFailure: VpnFailure? = null
@@ -62,13 +67,48 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
     val violations = ArrayList<String>()
 
     var consent = true
+
+    /** How often the engine asked the system about the consent, which claims the VPN slot. */
+    var consentChecks = 0
     var tunnelIsUp = false
     var upServer: String? = null
     var upFailure: Exception? = null
     var rx = 0L
     var tx = 0L
 
-    /** While true a server completes a handshake [handshakeDelayMs] after the tunnel comes up and keeps it fresh. */
+    /** The device's applications exchange data all the time: this many bytes per second each way. */
+    var appTraffic = 0L
+
+    /** Whether the DNS server behind the tunnel answers; the VPN server itself reacts either way. */
+    var dnsAnswers = true
+
+    /** Data of an established session is dropped on the way although handshakes get through. */
+    var dataBlocked = false
+
+    /**
+     * Only the way to the servers works no more. Whatever they send still arrives: the handshakes a
+     * server starts every 5 s because it misses this device, and data ([downloading]) that hosts on
+     * the internet repeat, in growing intervals, because nobody confirms it.
+     */
+    var uplinkBlocked = false
+        set(value) {
+            field = value
+            blockedSince = uptimeMs()
+            repeatedUntil = blockedSince
+        }
+    var downloading = false
+
+    /** The path swallows everything after the first handshake, like a filter that drops a flow it dislikes. */
+    var muteAfterHandshake = false
+
+    /** Milliseconds the device has spent in deep sleep: wall time that the uptime clock did not see. */
+    var sleptMs = 0L
+
+    /** When and where the engine poked, and everything it logged. */
+    val pokes = ArrayList<Pair<Long, String>>()
+    val logged = ArrayList<String>()
+
+    /** While true the servers complete handshakes, the first one [handshakeDelayMs] after the tunnel comes up. */
     var serverAlive = true
     var handshakeDelayMs = 300L
     var enrollDelayMs = 50L
@@ -79,17 +119,31 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
     private val servers = LinkedHashMap<String, FakeServer>()
     private var upAt = 0L
     private var lastHandshake: Long? = null
+    private var countedUntil = 0L
+    private var keepaliveAt = 0L
+    private var unansweredSince: Long? = null
+    private var blockedSince = 0L
+    private var repeatedUntil = 0L
+
+    /** Arrivals still on their way: when, and how many bytes. */
+    private val arriving = ArrayList<Pair<Long, Long>>()
 
     fun server(url: String): FakeServer = servers.getOrPut(url) { FakeServer(url) }
 
     override fun readSecret(name: String): String? = secrets[name]
     override fun writeSecret(name: String, value: String) { secrets[name] = value }
     override fun removeSecret(name: String) { secrets.remove(name) }
-    override fun hasVpnConsent(): Boolean = consent
+    override fun hasVpnConsent(): Boolean {
+        consentChecks++
+        return consent
+    }
+
     override fun uptimeMs(): Long = scheduler.currentTime
-    override fun wallMs(): Long = WALL_EPOCH + scheduler.currentTime
+    override fun wallMs(): Long = WALL_EPOCH + scheduler.currentTime + sleptMs
     override fun errorText(code: ErrorCode) = VpnError(code.code, "текст: ${code.code}")
-    override fun log(message: String, cause: Throwable?) = Unit
+    override fun log(message: String, cause: Throwable?) {
+        logged += message
+    }
 
     override suspend fun tunnelUp(identity: KeyPair, enrollment: Enrollment) {
         ops += "up"
@@ -102,8 +156,12 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         upServer = enrollment.serverUrl
         upAt = uptimeMs()
         lastHandshake = null
+        unansweredSince = null
         rx = 0
         tx = 0
+        countedUntil = upAt
+        keepaliveAt = upAt + KEEPALIVE_EVERY_MS
+        arriving.clear()
     }
 
     override suspend fun tunnelDown() {
@@ -117,9 +175,55 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
 
     override suspend fun tunnelStats(serverKey: Key): TunnelStats? {
         if (!tunnelIsUp) return null
-        val alive = serverAlive && server(upServer!!).alive
-        if (alive && online && uptimeMs() - upAt >= handshakeDelayMs) lastHandshake = wallMs()
+        val now = uptimeMs()
+        var handshakeDue = lastHandshake == null && now - upAt >= handshakeDelayMs
+        val bytes = if (online) appTraffic * (now - countedUntil) / 1_000 else 0
+        countedUntil = now
+        if (bytes > 0) {
+            tx += bytes
+            if (reachable && !dataBlocked && !uplinkBlocked) rx += bytes else if (unansweredSince == null) unansweredSince = now
+        }
+        while (keepaliveAt <= now) {
+            keepaliveAt += KEEPALIVE_EVERY_MS
+            if (online) tx += KEEPALIVE_BYTES
+            handshakeDue = handshakeDue || lastHandshake.let { it == null || wallMs() - it >= REKEY_AFTER_MS }
+        }
+        if (unansweredSince.let { it != null && now - it >= UNANSWERED_LIMIT_MS }) handshakeDue = true
+        if (handshakeDue && online) {
+            tx += HANDSHAKE_BYTES
+            if (reachable && !uplinkBlocked) {
+                rx += HANDSHAKE_BYTES
+                lastHandshake = wallMs()
+                unansweredSince = null
+            }
+        }
+        if (uplinkBlocked && reachable && lastHandshake != null) {
+            // Its first attempt follows 15 s after the first data that was not confirmed.
+            fun attempts(at: Long) = (at - blockedSince - UNANSWERED_LIMIT_MS).let { if (it < 0) 0 else it / 5_000 + 1 }
+            rx += SERVER_HANDSHAKE_BYTES * (attempts(now) - attempts(repeatedUntil))
+            if (downloading) REPEATED_AFTER_MS.forEach { if (blockedSince + it in repeatedUntil + 1..now) rx += 1_312 }
+            repeatedUntil = now
+        }
+        val arrived = arriving.filter { it.first <= now }
+        rx += arrived.sumOf { it.second }
+        arriving.removeAll(arrived)
         return TunnelStats(rx, tx, lastHandshake)
+    }
+
+    /** Whether the active server and the path to it work right now. */
+    private val reachable: Boolean get() = online && serverAlive && server(upServer!!).alive && !(muteAfterHandshake && lastHandshake != null)
+
+    override fun poke(address: String) {
+        pokes += uptimeMs() to address
+        if (!tunnelIsUp) violations += "poked $address outside of a tunnel"
+        if (!tunnelIsUp || !online) return
+        tx += POKE_BYTES
+        if (!reachable || dataBlocked || uplinkBlocked) {
+            if (unansweredSince == null) unansweredSince = uptimeMs()
+            return
+        }
+        // Without a DNS answer the server still confirms the data, with a keepalive after 10 s.
+        arriving += if (dnsAnswers) uptimeMs() + 40 to 120L else uptimeMs() + 10_000 to KEEPALIVE_BYTES
     }
 
     override suspend fun enroll(request: EnrollClient.Request): Enrollment {
@@ -130,7 +234,11 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         if (tunnelIsUp) violations += "enrolled with ${server.url} through a tunnel"
         check(!tunnelIsUp) { "enrolled through a live tunnel" }
         try {
-            if (!server.apiUp) awaitCancellation()
+            // The real client gives up after a few attempts.
+            if (!server.apiUp) {
+                delay(ENROLL_GIVE_UP_MS)
+                throw VpnFailure(ErrorCode.NETWORK, retryable = true)
+            }
             delay(enrollDelayMs)
         } catch (e: CancellationException) {
             // A blocking HTTP call aborted by cancellation reports its own I/O error.
@@ -189,11 +297,26 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         timeline.clear()
         requests.clear()
         probes.clear()
+        pokes.clear()
+        logged.clear()
     }
 
     fun assertNoViolations() = assertEquals(emptyList<String>(), violations)
 
     companion object {
         const val WALL_EPOCH = 1_800_000_000_000L
+
+        /** 32 bytes of message plus S4 of [Fixtures.awg]; the engine's persistent keepalive. */
+        const val KEEPALIVE_BYTES = 44L
+        const val KEEPALIVE_EVERY_MS = 25_000L
+        const val POKE_BYTES = 92L
+        const val ENROLL_GIVE_UP_MS = 26_000L
+        const val HANDSHAKE_BYTES = 180L
+        const val SERVER_HANDSHAKE_BYTES = 148L
+
+        /** Three connections, each repeating its unconfirmed data after 0.2 s and then doubling. */
+        val REPEATED_AFTER_MS = listOf(200L, 230L, 290L).flatMap { first -> (1..9).map { first * ((1L shl it) - 1) } }
+        const val REKEY_AFTER_MS = 120_000L
+        const val UNANSWERED_LIMIT_MS = 15_000L
     }
 }

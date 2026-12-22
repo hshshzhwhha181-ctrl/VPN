@@ -56,4 +56,22 @@ class NetAddrTest {
             assertNull(bad, NetAddr.parseHostPort(bad))
         }
     }
+
+    @Test
+    fun membershipInARange() {
+        fun contains(cidr: String, ip: String) = NetAddr.contains(NetAddr.parseCidr(cidr)!!, ip)
+        assertTrue(contains("0.0.0.0/0", "1.1.1.1"))
+        assertTrue(contains("10.66.0.0/16", "10.66.255.1"))
+        assertFalse(contains("10.66.0.0/16", "10.67.0.1"))
+        assertTrue(contains("192.168.1.128/25", "192.168.1.200"))
+        assertFalse(contains("192.168.1.128/25", "192.168.1.100"))
+        assertTrue(contains("1.1.1.1/32", "1.1.1.1"))
+        assertFalse(contains("1.1.1.1/32", "1.1.1.0"))
+        assertTrue(contains("::/0", "2606:4700:4700::1111"))
+        assertTrue(contains("fd66::/16", "fd66:1::1"))
+        assertFalse(contains("fd66::/16", "fd67::1"))
+        assertFalse("families do not mix", contains("::/0", "1.1.1.1"))
+        assertFalse(contains("0.0.0.0/0", "::1"))
+        assertFalse("never a name, which would be looked up", contains("0.0.0.0/0", "dns.example.com"))
+    }
 }

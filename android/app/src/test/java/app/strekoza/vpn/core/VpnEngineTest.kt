@@ -42,6 +42,12 @@ class VpnEngineTest {
         runCurrent()
     }
 
+    /** Lets time pass until [condition] holds, but no longer than [limitMs]. */
+    private fun TestScope.settleUntil(limitMs: Long, condition: () -> Boolean) {
+        val end = testScheduler.currentTime + limitMs
+        while (!condition() && testScheduler.currentTime < end) settle(100)
+    }
+
     private val VpnEngine.status get() = state.value.status
 
     private fun TestScope.connectedEngine(world: FakeWorld): VpnEngine {
@@ -469,20 +475,22 @@ class VpnEngineTest {
         val firstConnectedSince = engine.state.value.connectedSince
         world.clearHistory()
 
-        // The server goes silent. Handshakes age past 180 s, plus the grace period.
+        // The server goes silent while the device is sending: twenty seconds without a single
+        // byte in return prove it (see PathMonitor).
+        world.appTraffic = 1_000
         world.serverAlive = false
-        settle(170_000)
+        settle(19_000)
         assertEquals(Status.CONNECTED, engine.status)
-        settle(50_000)
+        settleUntil(16_000) { world.ops.size >= 2 }
         assertEquals(Status.CONNECTING, engine.status)
         assertNull(engine.state.value.connectedSince)
         assertEquals("first aid is a plain restart", listOf("down", "up"), world.ops)
 
-        // Still dead 12 s later: the tunnel goes down and the server is asked again. It is not
-        // reachable over HTTPS either, so this server is given up on for now. It is the only
-        // one, so its failure is what the user sees, together with "still trying".
+        // Still dead 6 s later: the tunnel goes down and the server is asked again. That fails
+        // too, so this server is given up on for now. It is the only one, so its failure is what
+        // the user sees, together with "still trying".
         world.enrollFailure = VpnFailure(ErrorCode.NETWORK, retryable = true)
-        settle(3_000)
+        settleUntil(8_000) { engine.status == Status.ERROR }
         assertEquals(Status.ERROR, engine.status)
         assertEquals("network", engine.state.value.error?.code)
         assertEquals(true, engine.state.value.error?.retrying)
@@ -552,13 +560,14 @@ class VpnEngineTest {
         world.online = false
         engine.onNetworkChanged()
         settle(600_000)
-        assertEquals(Status.CONNECTING, engine.status)
+        assertEquals("the state says so after a few seconds", Status.CONNECTING, engine.status)
         assertEquals("no restarts and no enroll calls while offline", emptyList<String>(), world.ops)
         assertTrue(world.tunnelIsUp)
 
         world.online = true
         engine.onNetworkChanged()
-        settle(16_000)
+        // The next keepalive makes the engine in the tunnel complete a new handshake.
+        settle(28_000)
         assertEquals(Status.CONNECTED, engine.status)
         assertEquals(emptyList<String>(), world.ops)
     }
@@ -570,17 +579,18 @@ class VpnEngineTest {
         engine.setUiVisible(true)
         world.clearHistory()
 
-        // New network, and nothing arrives through the tunnel any more.
+        // New network, and nothing arrives through the tunnel any more: a poke is not answered.
         world.serverAlive = false
         engine.onNetworkChanged()
         settle(19_000)
         assertEquals("the new network gets 20 s to settle", emptyList<String>(), world.ops)
-        settle(4_000)
+        assertEquals(1, world.pokes.size)
+        settle(6_000)
         assertEquals(listOf("down", "up"), world.ops)
         world.serverAlive = true
         settle(3_000)
         assertEquals(listOf("down", "up"), world.ops)
-        assertEquals("a quick restart does not interrupt the session", Status.CONNECTED, engine.status)
+        assertEquals(Status.CONNECTED, engine.status)
         assertNotNull(engine.state.value.connectedSince)
     }
 
@@ -634,6 +644,7 @@ class VpnEngineTest {
         val world = world()
         val engine = connectedEngine(world)
         engine.setUiVisible(true)
+        settle(2_100)
         world.rx = 1_000
         world.tx = 200
         settle(2_100)
@@ -643,21 +654,27 @@ class VpnEngineTest {
 
         // Dead for a while -> restart (the fake, like amneziawg-go, counts from zero again).
         world.serverAlive = false
-        settle(205_000)
+        world.clearHistory()
+        settleUntil(200_000) { world.ops.size >= 2 }
+        assertEquals(listOf("down", "up"), world.ops)
+        assertEquals(1_000L, engine.state.value.rxBytes)
+        val sent = engine.state.value.txBytes
+        assertTrue("it tried: $sent", sent > 200)
         world.serverAlive = true
+        settle(1_000)
         world.rx = 50
         world.tx = 5
-        settle(3_000)
+        settle(2_100)
         assertEquals(Status.CONNECTED, engine.status)
         assertEquals(1_050L, engine.state.value.rxBytes)
-        assertEquals(205L, engine.state.value.txBytes)
+        assertEquals(sent + 5, engine.state.value.txBytes)
 
         // A new session starts from zero.
         engine.disconnect()
         settle(100)
         engine.connect()
         settle(600)
-        assertEquals(0L, engine.state.value.rxBytes)
+        assertEquals("nothing but the handshake", FakeWorld.HANDSHAKE_BYTES, engine.state.value.rxBytes)
     }
 
     // ---- Identity -------------------------------------------------------------------------------
@@ -724,6 +741,23 @@ class VpnEngineTest {
         settle(5_000)
         assertEquals(Status.CONNECTED, engine.status)
         assertTrue("returned at $finishedAt ms", finishedAt in 0..2_000)
+    }
+
+    @Test
+    fun tunnelLostWithTheProcessComesBackEvenWithoutAutoConnect() = runTest {
+        val world = world()
+        world.autoConnect = false
+        val first = engine(world)
+        first.connect()
+        settle()
+        assertEquals(Status.CONNECTED, first.status)
+
+        world.processRestarted()
+        val second = engine(world)
+        backgroundScope.launch { second.restoreAfterBoot(timeoutMs = 120_000, afterKill = true) }
+        settle()
+        assertEquals(Status.CONNECTED, second.status)
+        assertEquals("the stored parameters are enough", listOf("up"), world.ops)
     }
 
     @Test

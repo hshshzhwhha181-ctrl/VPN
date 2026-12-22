@@ -14,6 +14,9 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -69,6 +72,7 @@ class EnrollClientTest {
         assertEquals("POST", sent.method)
         assertEquals("/api/v1/enroll", sent.path)
         assertEquals("s3cr3t", sent.headers["x-enroll-key"])
+        assertEquals("never a connection that outlives the exchange", "close", sent.headers["connection"]?.lowercase())
         assertTrue(sent.headers.getValue("content-type").startsWith("application/json"))
         val body = JSONObject(sent.body)
         assertEquals(setOf("publicKey", "deviceName", "platform"), body.keys().asSequence().toSet())
@@ -249,5 +253,21 @@ class EnrollClientTest {
             (System.nanoTime() - started) / 1_000_000
         }
         assertTrue("cancel took $elapsed ms", elapsed < 2_000)
+    }
+
+    @Test
+    fun networkDeniedByAFirewallIsAnOrdinaryNetworkError() {
+        // Android answers a name lookup the app is not allowed to make with a SecurityException.
+        val connection = object : HttpURLConnection(URL("http://127.0.0.1")) {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override fun usingProxy() = false
+        }
+        try {
+            runBlocking { connection.cancellable { throw SecurityException("Permission denied (missing INTERNET permission?)") } }
+            fail("expected an exception")
+        } catch (e: IOException) {
+            assertTrue(generateSequence<Throwable>(e) { it.cause }.any { it is SecurityException })
+        }
     }
 }

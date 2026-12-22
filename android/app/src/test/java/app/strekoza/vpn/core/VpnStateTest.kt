@@ -239,4 +239,12 @@ class VpnStateTest {
             Status.entries.map { it.wire },
         )
     }
+
+    @Test
+    fun tunnelIsWantedWhileTheClientTriesByItself() {
+        val wanted = Status.entries.filter { VpnState(status = it).tunnelWanted }
+        assertEquals(listOf(Status.CONNECTING, Status.CONNECTED), wanted)
+        assertEquals(true, VpnState(status = Status.ERROR, error = VpnError("network", "x", retrying = true)).tunnelWanted)
+        assertEquals(false, VpnState(status = Status.ERROR, error = VpnError("rejected", "x", retrying = false)).tunnelWanted)
+    }
 }

@@ -39,6 +39,12 @@ class VpnEngineFailoverTest {
         runCurrent()
     }
 
+    /** Lets time pass until [condition] holds, but no longer than [limitMs]. */
+    private fun TestScope.settleUntil(limitMs: Long, condition: () -> Boolean) {
+        val end = testScheduler.currentTime + limitMs
+        while (!condition() && testScheduler.currentTime < end) settle(100)
+    }
+
     private fun TestScope.settleUntil(timeMs: Long) = settle(timeMs - testScheduler.currentTime)
 
     private val TestScope.now: Long get() = testScheduler.currentTime
@@ -267,30 +273,33 @@ class VpnEngineFailoverTest {
         assertEquals(a, engine.activeUrl)
         val seen = statuses(engine)
         world.clearHistory()
+        world.appTraffic = 1_000
 
-        // a stops answering. Its last handshake has to age past 180 s before anything happens.
+        // a stops answering the tunnel; its HTTPS API still works.
         world.server(a).alive = false
-        settle(170_000)
+        settle(15_000)
         assertEquals(emptyList<String>(), world.log)
         assertEquals(Status.CONNECTED, engine.status)
 
-        settle(50_000)
-        assertEquals("step 1: restart the tunnel on the same server", listOf("down", "up a"), world.log)
+        settleUntil(20_000) { "up a" in world.log }
+        val restarted = listOf("down", "probe a", "probe b", "up a")
+        assertEquals("step 1: ask who is there, then restart the tunnel on the same server", restarted, world.log)
         assertEquals(Status.CONNECTING, engine.status)
         val restartedAt = world.timeline.last().first
 
-        settleUntil(restartedAt + 11_900)
-        assertEquals(listOf("down", "up a"), world.log)
-        settleUntil(restartedAt + 12_100)
-        assertEquals("step 2, 12 s later: enroll again, with the tunnel down", listOf("down", "up a", "down", "enroll a", "up a"), world.log)
+        settleUntil(restartedAt + 5_900)
+        assertEquals(restarted, world.log)
+        settleUntil(restartedAt + 6_600)
+        val reenrolled = restarted + listOf("down", "enroll a", "up a")
+        assertEquals("step 2, 6 s later: enroll again, with the tunnel down", reenrolled, world.log)
         val reenrolledAt = world.timeline.last().first
 
-        settleUntil(reenrolledAt + 11_900)
-        assertEquals(5, world.log.size)
-        settleUntil(reenrolledAt + 13_000)
-        // Step 3, another 12 s later: a is put aside, the other servers are measured afresh
+        settleUntil(reenrolledAt + 5_900)
+        assertEquals(reenrolled, world.log)
+        settleUntil(reenrolledAt + 8_000)
+        // Step 3, another 6 s later: a is put aside, the other servers are measured afresh
         // (with no tunnel in the way) and the best of them takes over.
-        assertEquals(listOf("down", "up a", "down", "enroll a", "up a", "down", "probe b", "enroll b", "up b"), world.log)
+        assertEquals(reenrolled + listOf("down", "probe b", "enroll b", "up b"), world.log)
         assertEquals(Status.CONNECTED, engine.status)
         assertEquals(b, engine.activeUrl)
         assertEquals(ServerStatus.DOWN, engine.statusOf(a))
@@ -318,12 +327,13 @@ class VpnEngineFailoverTest {
         assertEquals(a, engine.activeUrl)
         world.clearHistory()
 
-        // Both servers die. a is repaired in vain, b is tried and fails as well.
+        // Both stop answering the tunnel. a is repaired in vain, b is tried and fails as well.
+        world.appTraffic = 1_000
         world.server(a).alive = false
         world.server(b).alive = false
-        settle(250_000)
+        settleUntil(66_000) { engine.status == Status.ERROR }
         assertEquals(
-            listOf("down", "up a", "down", "enroll a", "up a", "down", "probe b", "enroll b", "up b", "down", "up a"),
+            listOf("down", "probe a", "probe b", "up a", "down", "enroll a", "up a", "down", "probe b", "enroll b", "up b", "down", "up a"),
             world.log,
         )
         assertEquals(Status.ERROR, engine.status)
@@ -353,12 +363,13 @@ class VpnEngineFailoverTest {
         settle()
         world.clearHistory()
 
+        world.appTraffic = 1_000
         world.server(a).alive = false
-        settle(215_000)
-        assertEquals(listOf("down", "up a"), world.log)
+        settleUntil(36_000) { "up a" in world.log }
+        assertEquals(listOf("down", "probe a", "probe b", "up a"), world.log)
         world.server(a).alive = true
         settle(60_000)
-        assertEquals(listOf("down", "up a"), world.log)
+        assertEquals(listOf("down", "probe a", "probe b", "up a"), world.log)
         assertEquals(Status.CONNECTED, engine.status)
         assertEquals(a, engine.activeUrl)
     }
@@ -382,7 +393,8 @@ class VpnEngineFailoverTest {
 
         world.online = true
         engine.onNetworkChanged()
-        settle(1_000)
+        // The next keepalive makes the engine in the tunnel complete a new handshake.
+        settle(28_000)
         assertEquals(Status.CONNECTED, engine.status)
         assertEquals(emptyList<String>(), world.log)
     }
@@ -482,10 +494,11 @@ class VpnEngineFailoverTest {
         world.server(b).alive = false
         val seen = ArrayList<Pair<Long, Status>>()
         backgroundScope.launch { engine.state.collect { if (seen.lastOrNull()?.second != it.status) seen += now to it.status } }
-        settle(235_000)
+        world.appTraffic = 1_000
+        settleUntil(50_000) { engine.status == Status.ERROR }
         // Restart, new parameters, and then - having been connected - the tunnel is held up
         // through the pause, so that nothing leaks past the VPN.
-        assertEquals(listOf("enroll b", "up b", "down", "up b", "down", "enroll b", "up b", "down", "up b"), world.log)
+        assertEquals(listOf("enroll b", "up b", "down", "probe b", "up b", "down", "enroll b", "up b", "down", "up b"), world.log)
         assertEquals(Status.ERROR, engine.status)
         assertEquals("no_handshake", engine.error?.code)
         assertEquals(true, engine.error?.retrying)
@@ -966,10 +979,12 @@ class VpnEngineFailoverTest {
 
     @Test
     fun openingTheAppWhileDisconnectedMeasuresOnce() = runTest {
-        val world = world().apply { userDisconnected = true }
+        val world = world().apply { userDisconnected = true; lastServer = a }
         val engine = fleet(world, a, b)
         engine.setUiVisible(true)
         settle()
+        // Asking the system about the consent would take the VPN away from another app.
+        assertEquals(0, world.consentChecks)
         assertEquals(listOf("probe a", "probe b"), world.log)
         assertEquals(listOf(ServerStatus.AVAILABLE, ServerStatus.AVAILABLE), listOf(a, b).map { engine.statusOf(it) })
 

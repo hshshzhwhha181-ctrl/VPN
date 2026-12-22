@@ -1,5 +1,7 @@
 package app.strekoza.vpn.core
 
+import java.net.InetAddress
+
 /**
  * Strict, allocation-light validators for the network literals that arrive from the server or
  * from user input. Nothing here ever touches a resolver.
@@ -49,6 +51,19 @@ object NetAddr {
             isIpv4(address) && prefix <= 32 -> Cidr(address, prefix, isIpv6 = false)
             isIpv6(address) && prefix <= 128 -> Cidr(address, prefix, isIpv6 = true)
             else -> null
+        }
+    }
+
+    /** Whether the IP literal [address] lies inside [cidr]. */
+    fun contains(cidr: Cidr, address: String): Boolean {
+        if (!isIp(address) || isIpv4(address) == cidr.isIpv6) return false
+        // Both are literals, which InetAddress parses without asking a resolver.
+        val network = InetAddress.getByName(cidr.address).address
+        val host = InetAddress.getByName(address).address
+        if (network.size != host.size) return false
+        return (0 until cidr.prefix).all { bit ->
+            val mask = 0x80 shr (bit % 8)
+            (network[bit / 8].toInt() and mask) == (host[bit / 8].toInt() and mask)
         }
     }
 

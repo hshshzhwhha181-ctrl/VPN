@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
@@ -182,7 +183,10 @@ class MainActivity : ComponentActivity() {
     // ---- WebView --------------------------------------------------------------------------------
 
     /** Null when the device has no usable WebView implementation (disabled or being updated). */
-    @SuppressLint("SetJavaScriptEnabled") // Only the app's own bundled pages are ever loaded.
+    @SuppressLint(
+        "SetJavaScriptEnabled", // Only the app's own bundled pages are ever loaded.
+        "ClickableViewAccessibility", // The listener only looks; the launcher shortcut does the same.
+    )
     private fun createWebView(): WebView? {
         val web = try {
             WebView(this)
@@ -202,6 +206,11 @@ class MainActivity : ComponentActivity() {
             setGeolocationEnabled(false)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) safeBrowsingEnabled = false
         }
+        web.setOnTouchListener { view, event ->
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) reportPress = event.y < REPORT_AREA_DP * view.resources.displayMetrics.density
+            false
+        }
+        web.setOnLongClickListener { reportPress.also { if (it) offerReport() } }
         web.webViewClient = AppWebViewClient()
         web.addJavascriptInterface(WebBridge(this, vpn), WebBridge.NAME)
         return web
@@ -272,6 +281,21 @@ class MainActivity : ComponentActivity() {
             },
             FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT),
         )
+    }
+
+    // ---- Diagnostic report ------------------------------------------------------------------------
+
+    /** The finger that is down now went down on the title at the top of the page. */
+    private var reportPress = false
+
+    /** A long press on the app's title; the launcher shortcut does the same (see [ReportActivity]). */
+    private fun offerReport() {
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(R.string.report_title)
+            .setMessage(R.string.report_message)
+            .setPositiveButton(R.string.report_action) { _, _ -> lifecycleScope.launch { Report.copy(this@MainActivity) } }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
     }
 
     // ---- VPN consent ----------------------------------------------------------------------------
@@ -356,6 +380,9 @@ class MainActivity : ComponentActivity() {
         const val APP_URL = "https://${WebViewAssetLoader.DEFAULT_DOMAIN}/assets/app/index.html"
         const val STATE_PUSH_INTERVAL_MS = 2_000L
         const val CONSENT_DELAY_MS = 900L
+
+        /** Height of the page's title bar. Below it are buttons, where a slow press must stay a press. */
+        const val REPORT_AREA_DP = 56f
         const val BACK_ANSWER_TIMEOUT_MS = 400L
 
         /** The contract's expression; WebView hands back its value as JSON text, "true" when the page handled "back". */

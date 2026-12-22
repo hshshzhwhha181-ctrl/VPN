@@ -28,6 +28,9 @@ internal fun InputStream.readBounded(maxBytes: Int): String {
 /**
  * Runs a blocking exchange on the IO dispatcher and closes the socket as soon as the calling
  * coroutine is cancelled, so "disconnect" (or a timeout) does not have to wait out the network.
+ *
+ * Every exchange gets a connection of its own. A kept-alive one may belong to a network, or to
+ * the time before a tunnel, that is gone, and would make a healthy server look dead.
  */
 internal suspend fun <T> HttpURLConnection.cancellable(block: HttpURLConnection.() -> T): T = coroutineScope {
     val closer = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -38,7 +41,12 @@ internal suspend fun <T> HttpURLConnection.cancellable(block: HttpURLConnection.
         }
     }
     try {
+        setRequestProperty("Connection", "close")
         withContext(Dispatchers.IO) { block() }
+    } catch (e: SecurityException) {
+        // How Android reports that a firewall (MIUI has one, per app) denies this app the network.
+        ensureActive()
+        throw IOException(e)
     } catch (e: IOException) {
         // Closing the socket on cancellation makes the blocked call fail; that is not an error.
         ensureActive()

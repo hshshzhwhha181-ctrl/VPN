@@ -12,6 +12,7 @@ import app.strekoza.vpn.core.ConsentRequiredException
 import app.strekoza.vpn.core.EnrollClient
 import app.strekoza.vpn.core.Enrollment
 import app.strekoza.vpn.core.ErrorCode
+import app.strekoza.vpn.core.EventLog
 import app.strekoza.vpn.core.InfoClient
 import app.strekoza.vpn.core.ServerRef
 import app.strekoza.vpn.core.TunnelConfig
@@ -20,20 +21,30 @@ import app.strekoza.vpn.core.VpnEngine
 import app.strekoza.vpn.core.VpnError
 import app.strekoza.vpn.core.VpnFailure
 import app.strekoza.vpn.core.VpnPlatform
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.amnezia.awg.backend.BackendException
 import org.amnezia.awg.backend.GoBackend
 import org.amnezia.awg.backend.Tunnel
 import org.amnezia.awg.config.BadConfigException
+import org.amnezia.awg.config.Config
 import org.amnezia.awg.crypto.Key
 import org.amnezia.awg.crypto.KeyFormatException
 import org.amnezia.awg.crypto.KeyPair
+import java.io.IOException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.util.concurrent.TimeoutException
+import kotlin.random.Random
 
 /**
  * The process-wide owner of the VPN on Android: the AmneziaWG [GoBackend], the single "strekoza"
@@ -44,12 +55,13 @@ import org.amnezia.awg.crypto.KeyPair
  * plain Kotlin and tested on the JVM. This class is the Android half behind [VpnPlatform]:
  * blocking work (the backend, key storage) is done here, on the IO dispatcher where it blocks.
  */
-class VpnController(context: Context, baked: BakedConfig) : VpnPlatform {
+class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatform {
     private val context = context.applicationContext
     private val prefs = Prefs(this.context)
     private val secrets = SecretStore(this.context)
     private val network = NetworkWatcher(this.context) { engine.onNetworkChanged() }
     private val backend = lazy { GoBackend(this.context) }
+    private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val enrollClient = EnrollClient()
     private val infoClient = InfoClient()
 
@@ -116,9 +128,17 @@ class VpnController(context: Context, baked: BakedConfig) : VpnPlatform {
 
     override fun errorText(code: ErrorCode): VpnError = ErrorText.of(context, code)
 
+    /** What happened lately, for the diagnostic report. */
+    val events = EventLog()
+
     override fun log(message: String, cause: Throwable?) {
-        Log.w(TAG, message, cause)
+        events.add(wallMs(), message, cause)
+        // Network errors are everyday life; their stack traces would drown the rest of the log.
+        if (cause == null || cause is IOException) Log.w(TAG, EventLog.describe(message, cause)) else Log.w(TAG, message, cause)
     }
+
+    /** What must never appear in a report even if it found its way into a log line. */
+    fun reportSecrets(): List<String> = baked.servers().mapNotNull { it.enrollKey } + listOfNotNull(customServer?.enrollKey)
 
     override fun hasVpnConsent(): Boolean = try {
         VpnService.prepare(context) == null
@@ -140,13 +160,16 @@ class VpnController(context: Context, baked: BakedConfig) : VpnPlatform {
             throw VpnFailure(ErrorCode.BAD_RESPONSE, retryable = false, cause = e)
         }
         try {
-            withContext(Dispatchers.IO) { backend.value.setState(tunnel, Tunnel.State.UP, config) }
+            withContext(Dispatchers.IO) { startTunnel(config) }
         } catch (e: BackendException) {
+            log("AmneziaWG: ${e.reason}", e.cause)
             throw when (e.reason) {
                 BackendException.Reason.VPN_NOT_AUTHORIZED -> ConsentRequiredException()
                 BackendException.Reason.DNS_RESOLUTION_FAILURE -> VpnFailure(ErrorCode.DNS, retryable = true, cause = e)
                 else -> VpnFailure(ErrorCode.TUNNEL, retryable = true, cause = e)
             }
+        } catch (e: CancellationException) {
+            throw e // it is an IllegalStateException, too
         } catch (e: IllegalStateException) {
             // Android refused to start the VPN service because the app is in the background
             // (the tunnel was down for too long). Opening the app resumes the connection.
@@ -156,6 +179,25 @@ class VpnController(context: Context, baked: BakedConfig) : VpnPlatform {
         } catch (e: LinkageError) {
             // The native AmneziaWG library could not be loaded on this device.
             throw VpnFailure(ErrorCode.TUNNEL, retryable = false, cause = e)
+        }
+    }
+
+    /**
+     * GoBackend gives its service two seconds to start. The service starts on the main thread,
+     * which may be busy for longer when the app itself has just been started; it is on its way
+     * all the same, so waiting on is better than reporting that the VPN does not work.
+     */
+    private fun CoroutineScope.startTunnel(config: Config) {
+        var attempt = 1
+        while (true) {
+            try {
+                backend.value.setState(tunnel, Tunnel.State.UP, config)
+                return
+            } catch (e: BackendException) {
+                if (e.cause !is TimeoutException || attempt++ >= SERVICE_START_ATTEMPTS) throw e
+                Log.i(TAG, "The VPN service takes its time to start")
+                ensureActive()
+            }
         }
     }
 
@@ -209,8 +251,35 @@ class VpnController(context: Context, baked: BakedConfig) : VpnPlatform {
         }
     }
 
+    /**
+     * A DNS question about the root zone, the smallest packet a name server answers. The socket is
+     * deliberately not protected: like any other app's it goes into the tunnel. It stays open for
+     * a moment, because an answer that hits a closed port makes the kernel send an ICMP error, and
+     * that would look like new traffic waiting for an answer.
+     */
+    override fun poke(address: String) {
+        background.launch {
+            try {
+                DatagramSocket().use { socket ->
+                    val id = Random.nextBytes(2)
+                    val question = id + byteArrayOf(1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1)
+                    socket.send(DatagramPacket(question, question.size, InetAddress.getByName(address), DNS_PORT))
+                    socket.soTimeout = POKE_LINGER_MS
+                    socket.receive(DatagramPacket(ByteArray(512), 512))
+                }
+            } catch (_: IOException) {
+                // No answer, or nowhere to send to. The engine reads the byte counters instead.
+            } catch (_: SecurityException) {
+                // The network is denied to this app; see cancellable() in Http.kt.
+            }
+        }
+    }
+
     private companion object {
+        const val DNS_PORT = 53
+        const val POKE_LINGER_MS = 5_000
         const val TAG = "Strekoza/Vpn"
         const val SERVICE_STOP_TIMEOUT_MS = 2_000L
+        const val SERVICE_START_ATTEMPTS = 4
     }
 }

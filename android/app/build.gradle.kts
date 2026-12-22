@@ -91,6 +91,9 @@ android {
                 storePassword = setting("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias = setting("ANDROID_KEY_ALIAS")
                 keyPassword = setting("ANDROID_KEY_PASSWORD") ?: setting("ANDROID_KEYSTORE_PASSWORD")
+                // Not on by default. v3 (Android 9+) is what makes it possible to change the key later.
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }

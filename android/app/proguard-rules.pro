@@ -12,5 +12,6 @@
     native <methods>;
 }
 
-# Readable stack traces from release builds.
+# Readable stack traces from release builds, and readable causes in the diagnostic report.
+-keepnames class * extends java.lang.Throwable
 -keepattributes SourceFile,LineNumberTable
