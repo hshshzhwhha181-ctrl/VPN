@@ -129,8 +129,10 @@ try {
     # The config is rendered by the application's own code from a sample
     # enrollment, so what the engine parses here is what users get.
     $renderScript = @'
-const { generateKeyPair } = require('./src/core/keys');
-const { renderConfig } = require('./src/core/config');
+// This file lies in a temporary folder, the application in the current one.
+const app = require('node:module').createRequire(`${process.cwd()}/`);
+const { generateKeyPair } = app('./src/core/keys');
+const { renderConfig } = app('./src/core/config');
 process.stdout.write(renderConfig({
   privateKey: generateKeyPair().privateKey,
   enrollment: {
@@ -223,7 +225,8 @@ process.stdout.write(renderConfig({
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { execFileSync } = require('node:child_process');
-const { createWindowsDriver, parseSubinterfaces } = require('./src/core/drivers/windows');
+const app = require('node:module').createRequire(`${process.cwd()}/`);
+const { createWindowsDriver, parseSubinterfaces } = app('./src/core/drivers/windows');
 (async () => {
   const driver = createWindowsDriver({ resourcesDir: 'resources' });
   const conf = process.env.ProgramData + '\\Strekoza VPN\\strekoza.conf';
