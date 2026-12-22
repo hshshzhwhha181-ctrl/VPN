@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <!-- Strekoza VPN application icon: a quadcopter seen from above, blue rotors on the left, red on the right. -->
+  <defs>
+    <radialGradient id="bg" cx="50%" cy="38%" r="75%">
+      <stop offset="0" stop-color="#101a33"/>
+      <stop offset="1" stop-color="#03050a"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M160 160 352 352M352 160 160 352" stroke="#e9eefb" stroke-width="26"/>
+    <g stroke-width="24">
+      <circle cx="150" cy="150" r="74" stroke="#2f7bff"/>
+      <circle cx="150" cy="362" r="74" stroke="#2f7bff"/>
+      <circle cx="362" cy="150" r="74" stroke="#ff3347"/>
+      <circle cx="362" cy="362" r="74" stroke="#ff3347"/>
+    </g>
+  </g>
+  <g fill="#e9eefb">
+    <circle cx="150" cy="150" r="15"/>
+    <circle cx="150" cy="362" r="15"/>
+    <circle cx="362" cy="150" r="15"/>
+    <circle cx="362" cy="362" r="15"/>
+    <rect x="204" y="180" width="104" height="152" rx="52"/>
+  </g>
+  <circle cx="256" cy="226" r="22" fill="#0a1226"/>
+  <circle cx="256" cy="226" r="9" fill="#2f7bff"/>
+</svg>

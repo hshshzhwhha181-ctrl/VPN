@@ -1,0 +1,12 @@
+# Reverse proxy in front of the API and the site.
+#
+# SITE_ADDRESS comes from docker-compose.yml:
+#   - a domain name (DOMAIN in .env)  -> Caddy obtains and renews a TLS
+#     certificate by itself and redirects HTTP to HTTPS;
+#   - ":80" (DOMAIN is empty)         -> plain HTTP on port 80, no certificate.
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+	# Honoured by browsers only over HTTPS, so it is harmless in plain HTTP mode.
+	header Strict-Transport-Security "max-age=31536000"
+	reverse_proxy vpn:8080
+}

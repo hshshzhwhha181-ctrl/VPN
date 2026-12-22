@@ -1,0 +1,6 @@
+# Allowlist for the image build context (repository root).
+*
+!web
+!server/package.json
+!server/src
+!server/entrypoint.sh

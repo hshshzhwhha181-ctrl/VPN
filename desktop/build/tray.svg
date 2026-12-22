@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96">
+  <!-- Tray glyph: the same quadcopter without a background, drawn heavier to stay legible at 16-24 px.
+       scripts/make-icons.js renders it twice: as is ("on") and with every colour replaced by grey ("off"). -->
+  <g fill="none" stroke-linecap="round">
+    <path d="M30 30 66 66M66 30 30 66" stroke="#e9eefb" stroke-width="9"/>
+    <g stroke-width="9">
+      <circle cx="24" cy="24" r="17" stroke="#2f7bff"/>
+      <circle cx="24" cy="72" r="17" stroke="#2f7bff"/>
+      <circle cx="72" cy="24" r="17" stroke="#ff3347"/>
+      <circle cx="72" cy="72" r="17" stroke="#ff3347"/>
+    </g>
+  </g>
+  <rect x="37" y="31" width="22" height="34" rx="11" fill="#e9eefb"/>
+</svg>

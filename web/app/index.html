@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <title>Стрекоза VPN</title>
+  <link rel="icon" href="../shared/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../shared/fonts.css">
+  <link rel="stylesheet" href="../shared/tokens.css">
+  <link rel="stylesheet" href="../shared/base.css">
+  <link rel="stylesheet" href="../shared/components.css">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body class="app" data-status="disconnected" data-view="tele">
+  <div class="app__backdrop" id="backdrop"></div>
+  <div class="app__trail" id="trail-layer"></div>
+
+  <div class="shell" id="shell">
+    <header class="top">
+      <div class="brand">
+        <svg class="icon brand__glyph" aria-hidden="true" focusable="false"><use href="#sz-brand"></use></svg>
+        <span class="brand__name">Стрекоза <span class="brand__vpn">VPN</span></span>
+      </div>
+      <span class="chip top__demo" id="demo-chip" hidden>Демо</span>
+      <span class="top__version num" id="version"></span>
+      <button class="btn btn--ghost btn--icon top__settings" id="open-settings" type="button" aria-label="Настройки" aria-haspopup="dialog">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-gear"></use></svg>
+      </button>
+    </header>
+
+    <main class="main" id="main">
+      <section class="head" aria-labelledby="headline">
+        <span class="chip" id="status-chip"><span class="chip__dot"></span><span id="status-chip-text">Отключено</span></span>
+        <h1 class="headline" id="headline">
+          <span class="headline__a" id="headline-a">Не защищён.</span>
+          <span class="headline__b" id="headline-b">Один тап.</span>
+        </h1>
+        <p class="subline" id="subline">Трафик идёт напрямую.</p>
+      </section>
+
+      <section class="stage" id="stage" aria-label="Управление подключением">
+        <div class="power" id="power">
+          <span class="stage__pad" id="pad"></span>
+          <span class="power__halo power__halo--blue"></span>
+          <span class="power__halo power__halo--red"></span>
+          <span class="power__ticks"></span>
+          <span class="power__ring power__ring--blue"></span>
+          <span class="power__ring power__ring--red"></span>
+          <button class="power__btn" id="power-btn" type="button" role="switch" aria-checked="false" aria-label="VPN-защита">
+            <span class="power__scan"></span>
+            <span class="power__cap">
+              <svg class="icon power__icon" aria-hidden="true" focusable="false"><use href="#sz-power"></use></svg>
+              <span class="power__label" id="power-label">Старт</span>
+            </span>
+          </button>
+        </div>
+      </section>
+
+      <section class="deck">
+        <div class="view view--tele" id="view-tele">
+          <dl class="tele">
+            <div class="tele__cell tele__cell--timer">
+              <dt class="eyebrow">Сессия</dt>
+              <dd class="tele__timer num" id="timer">00:00:00</dd>
+            </div>
+            <div class="tele__cell tele__cell--traffic">
+              <dt class="sr-only">Трафик</dt>
+              <dd class="traffic">
+                <span class="traffic__row traffic__row--down">
+                  <svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-arrow-down"></use></svg>
+                  <span class="sr-only">Получено</span>
+                  <span class="traffic__total num" id="rx-total">0 Б</span>
+                  <span class="traffic__rate num" id="rx-rate">0 Б/с</span>
+                </span>
+                <span class="traffic__row traffic__row--up">
+                  <svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-arrow-up"></use></svg>
+                  <span class="sr-only">Отправлено</span>
+                  <span class="traffic__total num" id="tx-total">0 Б</span>
+                  <span class="traffic__rate num" id="tx-rate">0 Б/с</span>
+                </span>
+              </dd>
+            </div>
+            <div class="tele__cell">
+              <dt class="eyebrow">Сервер</dt>
+              <dd class="tele__value" id="server-name">—</dd>
+            </div>
+            <div class="tele__cell">
+              <dt class="eyebrow">IP в туннеле</dt>
+              <dd class="tele__value num" id="tunnel-ip">—</dd>
+            </div>
+          </dl>
+          <label class="switch tele__auto">
+            <input type="checkbox" role="switch" id="auto-main" checked>
+            <span class="switch__track"></span>
+            <span class="switch__text">Подключаться автоматически</span>
+          </label>
+        </div>
+
+        <form class="view view--setup" id="view-setup" novalidate hidden>
+          <div class="field" id="server-field">
+            <label class="field__label" for="server-input">Адрес сервера или ссылка-приглашение</label>
+            <input class="input" id="server-input" name="server" type="text" inputmode="url" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="vpn.example.com" aria-describedby="server-hint server-error">
+            <p class="field__hint" id="server-hint">Ссылку даёт тот, кто настроил сервер.</p>
+            <p class="field__error" id="server-error" role="alert"></p>
+          </div>
+          <div class="view__actions">
+            <button class="btn btn--primary btn--lg btn--block btn--sweep" id="server-submit" type="submit">Подключить</button>
+            <button class="btn btn--ghost btn--block" id="server-cancel" type="button" hidden>Отмена</button>
+          </div>
+        </form>
+
+        <div class="view view--permission" id="view-permission" hidden>
+          <p class="permission__text" id="permission-text"></p>
+          <button class="btn btn--primary btn--lg btn--block btn--sweep" id="grant-btn" type="button">Разрешить и подключить</button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="app__flight" id="flight-layer"></div>
+  <div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
+
+  <div class="scrim" id="scrim"></div>
+  <section class="sheet settings" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1">
+    <div class="sheet__handle"></div>
+    <header class="settings__head">
+      <h2 class="sheet__title" id="sheet-title">Настройки</h2>
+      <button class="btn btn--ghost btn--icon" id="close-settings" type="button" aria-label="Закрыть">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-close"></use></svg>
+      </button>
+    </header>
+
+    <label class="switch settings__auto">
+      <input type="checkbox" role="switch" id="auto-sheet" checked>
+      <span class="switch__track"></span>
+      <span class="switch__text">Подключаться автоматически
+        <span class="settings__hint">При запуске, после перезагрузки и смены сети.</span>
+      </span>
+    </label>
+
+    <dl class="kv settings__info">
+      <div class="kv__row"><dt class="kv__key">Сервер</dt><dd class="kv__value" id="info-server">—</dd></div>
+      <div class="kv__row"><dt class="kv__key">Адрес</dt><dd class="kv__value" id="info-endpoint">—</dd></div>
+      <div class="kv__row"><dt class="kv__key">IP в туннеле</dt><dd class="kv__value num" id="info-ip">—</dd></div>
+      <div class="kv__row"><dt class="kv__key">Связь с сервером</dt><dd class="kv__value num" id="info-handshake">—</dd></div>
+      <div class="kv__row"><dt class="kv__key">Версия</dt><dd class="kv__value num" id="info-version">—</dd></div>
+    </dl>
+
+    <div class="settings__actions">
+      <button class="btn btn--ghost" id="change-server" type="button">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-server"></use></svg>
+        Сменить сервер
+      </button>
+      <button class="btn btn--tint-blue" id="open-site" type="button">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-external"></use></svg>
+        Открыть сайт
+      </button>
+    </div>
+
+    <p class="settings__privacy">
+      <svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-shield-check"></use></svg>
+      <span>Сервер не ведёт журнал трафика. Хранятся только ключ устройства и время последнего подключения.</span>
+    </p>
+    <p class="settings__demo" id="demo-note" hidden>Это демонстрация в браузере: соединение не настоящее. Защита работает только в установленном приложении.</p>
+  </section>
+
+  <noscript><p class="noscript">Приложению нужен JavaScript.</p></noscript>
+
+  <script src="../shared/core.js"></script>
+  <script src="../shared/icons.js"></script>
+  <script src="../shared/drone.js"></script>
+  <script src="../shared/backdrop.js"></script>
+  <script src="js/bridge.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

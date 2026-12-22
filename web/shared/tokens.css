@@ -1,0 +1,124 @@
+/*
+ * Strekoza VPN - design tokens.
+ * Layout idea: an instrument panel on a pure black canvas - left-aligned
+ * angular type, hairline-divided readouts instead of card grids, and one
+ * stage where the drone flies; blue and red always appear together in motion.
+ * Single dark theme by choice. Load order: fonts.css, tokens.css, base.css,
+ * components.css.
+ */
+
+:root {
+  /* Canvas and surfaces */
+  --c-bg: #000;
+  --c-surface-1: #0a0c10;
+  --c-surface-2: #10141b;
+  --c-surface-3: #171c25;
+  --c-line: rgba(255, 255, 255, .15);
+  --c-line-soft: rgba(255, 255, 255, .08);
+  --c-line-strong: rgba(255, 255, 255, .28);
+
+  /* Text */
+  --c-text: #f4f6fa;
+  --c-muted: #9aa3b2;
+  --c-dim: #7c8595;            /* placeholders and idle readouts (AA on surfaces) */
+  --c-on-accent: #000;
+
+  /* Signature pair - use together in motion */
+  --c-blue: #29b6f6;
+  --c-blue-deep: #1e6bff;
+  --c-blue-soft: #8fd8ff;      /* text on blue-tinted fills */
+  --c-red: #ff3b4e;
+  --c-red-soft: #ff9aa4;       /* text on red-tinted fills */
+  --c-white-hot: #eaf6ff;
+
+  /* RGB triplets for rgba() mixing */
+  --rgb-blue: 41, 182, 246;
+  --rgb-blue-deep: 30, 107, 255;
+  --rgb-red: 255, 59, 78;
+  --rgb-white: 244, 246, 250;
+
+  /* Semantic state colours (separate from the accent) */
+  --c-state-connected: var(--c-blue);
+  --c-state-connecting: var(--c-blue);
+  --c-state-disconnected: #b3404b;
+  --c-state-error: var(--c-red);
+
+  /* Type */
+  --font-display: "Tektur", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-body: "Golos Text", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", monospace;
+  --ls-display: -.025em;
+  --ls-button: .015em;
+  --ls-caps: .08em;
+
+  --fs-hero: 56px;             /* landing headline, fluid override below */
+  --fs-h1: 40px;
+  --fs-h2: 28px;
+  --fs-h3: 20px;
+  --fs-lead: 18px;
+  --fs-body: 16px;
+  --fs-small: 14px;
+  --fs-micro: 12px;
+  --lh-tight: 1.02;
+  --lh-snug: 1.25;
+  --lh-body: 1.5;
+
+  /* Spacing (4px base) */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+  --sp-16: 64px;
+  --sp-24: 96px;
+  --gutter: 16px;              /* minimum side gutter */
+  --page-max: 1160px;
+
+  /* Radii */
+  --r-xs: 6px;
+  --r-btn: 10px;
+  --r-panel: 14px;
+  --r-sheet: 20px;
+  --r-pill: 999px;
+
+  /* Elevation and glow */
+  --shadow-1: 0 1px 0 rgba(255, 255, 255, .04) inset, 0 8px 24px -12px rgba(0, 0, 0, .9);
+  --shadow-2: 0 1px 0 rgba(255, 255, 255, .06) inset, 0 24px 60px -20px rgba(0, 0, 0, .95);
+  --glow-blue: 0 0 0 1px rgba(var(--rgb-blue), .35), 0 8px 28px -6px rgba(var(--rgb-blue), .55);
+  --glow-red: 0 0 0 1px rgba(var(--rgb-red), .35), 0 8px 28px -6px rgba(var(--rgb-red), .5);
+  --hilite-top: inset 0 1px 0 rgba(255, 255, 255, .32);
+
+  /* Focus ring */
+  --focus-ring: 2px solid var(--c-white-hot);
+  --focus-offset: 3px;
+
+  /* Motion */
+  --t-press: 60ms;
+  --t-fast: 140ms;
+  --t-base: 240ms;
+  --t-slow: 480ms;
+  --ease-out: cubic-bezier(.2, .8, .2, 1);
+  --ease-in-out: cubic-bezier(.65, 0, .35, 1);
+  --ease-spring: cubic-bezier(.3, 1.5, .5, 1);
+
+  /* Stacking */
+  --z-backdrop: 0;
+  --z-content: 2;
+  --z-flight: 3;
+  --z-sheet: 20;
+  --z-toast: 30;
+}
+
+@media (min-width: 720px) {
+  :root {
+    --fs-hero: 88px;
+    --fs-h1: 56px;
+    --fs-h2: 36px;
+    --fs-h3: 22px;
+    --gutter: 32px;
+  }
+}

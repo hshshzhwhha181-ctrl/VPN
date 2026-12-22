@@ -1,0 +1,321 @@
+/*
+ * Strekoza VPN - chrome shared by the landing, setup and admin pages:
+ * fixed backdrop layer, masthead, wordmark, page header, footer, dialogs.
+ * Requires ../shared/{tokens,base,components}.css.
+ */
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 88px;
+}
+
+.site {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow-x: hidden;
+}
+
+.site > main {
+  flex: 1 0 auto;
+}
+
+/* The ambient canvas stays fixed to the viewport; content scrolls above it. */
+.site__backdrop {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: var(--z-backdrop);
+  pointer-events: none;
+}
+
+.site > header,
+.site > main,
+.site > footer {
+  position: relative;
+  z-index: var(--z-content);
+}
+
+.skip {
+  position: absolute;
+  left: var(--gutter);
+  top: -80px;
+  z-index: 40;
+  padding: 10px 16px;
+  border-radius: var(--r-btn);
+  background: var(--c-blue);
+  color: var(--c-on-accent);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.skip:focus {
+  top: 10px;
+  color: var(--c-on-accent);
+}
+
+/* ---- Masthead ------------------------------------------------------------ */
+
+.site > .masthead {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  background: rgba(0, 0, 0, .82);
+  border-bottom: 1px solid var(--c-line-soft);
+}
+
+@supports ((-webkit-backdrop-filter: blur(4px)) or (backdrop-filter: blur(4px))) {
+  .site > .masthead {
+    background: rgba(0, 0, 0, .6);
+    -webkit-backdrop-filter: blur(14px) saturate(1.3);
+    backdrop-filter: blur(14px) saturate(1.3);
+  }
+}
+
+/* Signature hairline under the bar: blue on the left, red on the right */
+.masthead::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(var(--rgb-blue), .9), rgba(var(--rgb-blue), 0) 28%, rgba(var(--rgb-red), 0) 72%, rgba(var(--rgb-red), .9));
+  pointer-events: none;
+}
+
+.masthead__row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  min-height: 64px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  margin-right: auto;
+  color: var(--c-text);
+  text-decoration: none;
+}
+
+.brand:hover {
+  color: var(--c-text);
+}
+
+.brand__glyph {
+  width: 26px;
+  height: 26px;
+  stroke-width: 2;
+}
+
+.brand__name {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.brand__vpn {
+  color: var(--c-blue);
+}
+
+.masthead__nav {
+  display: none;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.masthead__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  padding: 0 12px;
+  border-radius: var(--r-btn);
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: color var(--t-fast) linear, background-color var(--t-fast) linear;
+}
+
+.masthead__link:hover,
+.masthead__link[aria-current="page"] {
+  color: var(--c-text);
+  background: rgba(var(--rgb-white), .07);
+}
+
+/* Small section tag next to the wordmark on inner pages */
+.masthead__tag {
+  display: none;
+}
+
+@media (min-width: 400px) {
+  .masthead__tag {
+    display: inline-flex;
+  }
+}
+
+@media (min-width: 860px) {
+  .masthead__row {
+    min-height: 72px;
+  }
+
+  .masthead__nav {
+    display: flex;
+  }
+}
+
+@media (max-width: 359px) {
+  .brand__name {
+    font-size: 15px;
+  }
+}
+
+/* ---- Inner page header (setup, admin) ------------------------------------- */
+
+.page {
+  padding-top: var(--sp-10);
+  padding-bottom: var(--sp-16);
+}
+
+.page__head {
+  display: grid;
+  gap: var(--sp-4);
+  max-width: 720px;
+  margin-bottom: var(--sp-10);
+}
+
+.page__title {
+  font-size: clamp(34px, 9.6vw, var(--fs-h1));
+}
+
+.page__title span {
+  display: block;
+}
+
+@media (min-width: 720px) {
+  .page {
+    padding-top: var(--sp-16);
+    padding-bottom: var(--sp-24);
+  }
+}
+
+/* ---- Section heading ------------------------------------------------------ */
+
+.section-head {
+  display: grid;
+  gap: var(--sp-3);
+  max-width: 760px;
+}
+
+.section-head .h2 span {
+  display: block;
+}
+
+/* ---- Footer --------------------------------------------------------------- */
+
+.footer {
+  border-top: 1px solid var(--c-line-soft);
+  background: rgba(0, 0, 0, .7);
+}
+
+.footer__row {
+  display: grid;
+  gap: var(--sp-6);
+  padding-top: var(--sp-8);
+  padding-bottom: var(--sp-8);
+}
+
+.footer__note {
+  max-width: 62ch;
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  line-height: 1.55;
+}
+
+.footer__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-6);
+}
+
+.footer__links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--c-text);
+  font-size: var(--fs-small);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.footer__links a:hover {
+  color: var(--c-blue-soft);
+  text-decoration: underline;
+}
+
+.footer__legal {
+  color: var(--c-dim);
+  font-size: var(--fs-micro);
+  line-height: 1.5;
+}
+
+@media (min-width: 860px) {
+  .footer__row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+    column-gap: var(--sp-16);
+  }
+
+  .footer__legal {
+    grid-column: 1 / -1;
+  }
+}
+
+/* ---- Inline notice (errors, hints) ---------------------------------------- */
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--sp-3);
+  padding: 14px 16px;
+  border: 1px solid var(--c-line);
+  border-left: 3px solid var(--c-blue);
+  border-radius: var(--r-btn);
+  background: var(--c-surface-1);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+
+.notice .icon {
+  margin-top: 1px;
+  color: var(--c-blue);
+}
+
+.notice--error {
+  border-left-color: var(--c-red);
+  background: rgba(var(--rgb-red), .08);
+}
+
+.notice--error .icon {
+  color: var(--c-red);
+}
+
+.notice__title {
+  display: block;
+  font-weight: 600;
+  color: var(--c-text);
+}
+
+.notice__text {
+  color: var(--c-muted);
+}

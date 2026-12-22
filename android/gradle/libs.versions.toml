@@ -1,0 +1,27 @@
+[versions]
+agp = "8.13.2"
+kotlin = "2.3.21"
+coroutines = "1.11.0"
+androidx-core = "1.18.0"
+androidx-activity = "1.13.1"
+androidx-webkit = "1.18.0"
+wireguard-tunnel = "1.0.20260102"
+desugar = "2.1.5"
+junit = "4.13.2"
+json = "20261213"
+
+[libraries]
+wireguard-tunnel = { module = "com.wireguard.android:tunnel", version.ref = "wireguard-tunnel" }
+androidx-core = { module = "androidx.core:core-ktx", version.ref = "androidx-core" }
+androidx-activity = { module = "androidx.activity:activity-ktx", version.ref = "androidx-activity" }
+androidx-webkit = { module = "androidx.webkit:webkit", version.ref = "androidx-webkit" }
+coroutines-android = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-android", version.ref = "coroutines" }
+coroutines-test = { module = "org.jetbrains.kotlinx:kotlinx-coroutines-test", version.ref = "coroutines" }
+desugar = { module = "com.android.tools:desugar_jdk_libs", version.ref = "desugar" }
+junit = { module = "junit:junit", version.ref = "junit" }
+# org.json ships inside Android; unit tests on the JVM need the reference implementation.
+json = { module = "org.json:json", version.ref = "json" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }

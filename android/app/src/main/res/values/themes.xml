@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Black from the first frame: the window, and therefore the launch preview, never flashes white. -->
+    <style name="Theme.Strekoza" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/black</item>
+        <item name="android:colorBackground">@color/black</item>
+        <item name="android:colorAccent">@color/nav_blue</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
+</resources>

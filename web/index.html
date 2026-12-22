@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#000000">
+  <title>Стрекоза VPN — скачали и защищены</title>
+  <meta name="description" content="VPN на WireGuard, который подключается сам: скачайте приложение для Android, Windows или Linux — без регистрации и настроек.">
+  <link rel="icon" href="shared/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="shared/fonts.css">
+  <link rel="stylesheet" href="shared/tokens.css">
+  <link rel="stylesheet" href="shared/base.css">
+  <link rel="stylesheet" href="shared/components.css">
+  <link rel="stylesheet" href="assets/site.css">
+  <link rel="stylesheet" href="assets/landing.css">
+</head>
+<body class="site landing">
+  <div class="site__backdrop" id="backdrop"></div>
+  <a class="skip" href="#main">К содержанию</a>
+
+  <header class="masthead">
+    <div class="container masthead__row">
+      <a class="brand" href="./" aria-label="Стрекоза VPN, главная">
+        <svg class="icon brand__glyph" aria-hidden="true" focusable="false"><use href="#sz-brand"></use></svg>
+        <span class="brand__name">Стрекоза <span class="brand__vpn">VPN</span></span>
+      </a>
+      <nav class="masthead__nav" aria-label="Разделы">
+        <a class="masthead__link" href="#how">Как это работает</a>
+        <a class="masthead__link" href="#privacy">Приватность</a>
+        <a class="masthead__link" href="./setup/" data-setup-link>Ручная настройка</a>
+      </nav>
+      <a class="btn btn--primary btn--sm masthead__cta" href="#download">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-download"></use></svg>
+        Скачать
+      </a>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="hero" aria-labelledby="hero-title">
+      <div class="hero__flight" id="flight" aria-hidden="true"></div>
+
+      <div class="container hero__grid">
+        <div class="hero__copy">
+          <span class="chip chip--duo"><span class="chip__dot"></span>Подключается само</span>
+          <h1 class="display hero__title" id="hero-title">
+            <span>Скачали.</span>
+            <span class="hero__title-b">Защищены.</span>
+          </h1>
+          <p class="lead hero__lead">Скачайте приложение — оно подключится само. Без регистрации и настроек.</p>
+          <div class="hero__actions">
+            <a class="btn btn--primary btn--lg btn--sweep" id="hero-cta" href="#download">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-download" id="hero-cta-icon"></use></svg>
+              <span id="hero-cta-label">Скачать приложение</span>
+            </a>
+            <a class="btn btn--tint-blue btn--lg" href="#download">Другие устройства</a>
+          </div>
+          <p class="hero__meta" id="hero-meta">Android, Windows и Linux. iPhone и Mac — через WireGuard.</p>
+        </div>
+
+        <div class="hero__stage">
+          <div class="orbit orbit--back" id="orbit" aria-hidden="true">
+            <span class="orbit__ring orbit__ring--blue"></span>
+            <span class="orbit__ring orbit__ring--red"></span>
+          </div>
+
+          <figure class="phone" id="phone">
+            <div class="phone__screen">
+              <div class="mock" aria-hidden="true">
+                <div class="mock__top">
+                  <svg class="icon brand__glyph" focusable="false"><use href="#sz-brand"></use></svg>
+                  <span class="brand__name">Стрекоза <span class="brand__vpn">VPN</span></span>
+                </div>
+                <span class="chip chip--blue"><span class="chip__dot"></span>Защищено</span>
+                <p class="mock__headline">Защищён.<span>Летим.</span></p>
+                <div class="mock__dial">
+                  <svg class="icon" focusable="false"><use href="#sz-power"></use></svg>
+                </div>
+                <div class="mock__rows">
+                  <span></span><span></span><span></span>
+                </div>
+              </div>
+              <iframe class="phone__frame" id="demo" title="Демо приложения Стрекоза VPN" src="./app/index.html?autoplay=1" loading="lazy" width="375" height="760"></iframe>
+            </div>
+            <figcaption class="phone__caption">Живое демо. Кнопка на экране работает.</figcaption>
+          </figure>
+
+          <div class="orbit orbit--front" aria-hidden="true">
+            <span class="orbit__ring orbit__ring--blue"></span>
+            <span class="orbit__ring orbit__ring--red"></span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="facts" aria-label="Технические факты">
+      <dl class="container facts__grid">
+        <div class="facts__cell">
+          <dt>Протокол</dt>
+          <dd>WireGuard</dd>
+        </div>
+        <div class="facts__cell">
+          <dt>Шифрование</dt>
+          <dd>ChaCha20-Poly1305</dd>
+        </div>
+        <div class="facts__cell">
+          <dt>Ключи</dt>
+          <dd>Создаются на устройстве</dd>
+        </div>
+        <div class="facts__cell">
+          <dt>Журнал трафика</dt>
+          <dd>Не ведётся</dd>
+        </div>
+        <div class="facts__cell">
+          <dt>После обрыва сети</dt>
+          <dd>Подключается заново</dd>
+        </div>
+      </dl>
+    </section>
+
+    <section class="band how" id="how" aria-labelledby="how-title">
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">Как это работает</p>
+          <h2 class="h2" id="how-title"><span>Три шага.</span> <span>Ни одной формы.</span></h2>
+        </header>
+
+        <ol class="steps">
+          <li class="steps__item">
+            <span class="steps__beacon" aria-hidden="true"></span>
+            <span class="steps__num" aria-hidden="true">01</span>
+            <h3 class="h3">Скачайте</h3>
+            <p>Установщик для Android, Windows или Linux. Адрес сервера уже внутри приложения.</p>
+          </li>
+          <li class="steps__item">
+            <span class="steps__beacon" aria-hidden="true"></span>
+            <span class="steps__num" aria-hidden="true">02</span>
+            <h3 class="h3">Откройте</h3>
+            <p>Система один раз спросит разрешение на VPN. Это единственный вопрос.</p>
+          </li>
+          <li class="steps__item">
+            <span class="steps__beacon" aria-hidden="true"></span>
+            <span class="steps__num" aria-hidden="true">03</span>
+            <h3 class="h3">Готово</h3>
+            <p>Приложение само создаёт ключ, получает адрес у сервера и поднимает туннель. Дальше подключается при каждом запуске и после смены сети.</p>
+          </li>
+        </ol>
+
+        <p class="how__note">Отключиться можно в любой момент — одной кнопкой. Автоподключение выключается в настройках.</p>
+      </div>
+    </section>
+
+    <section class="band download" id="download" aria-labelledby="download-title">
+      <div class="container">
+        <header class="section-head">
+          <p class="eyebrow">Скачать</p>
+          <h2 class="h2" id="download-title"><span>Выберите устройство.</span> <span>Остальное сделает приложение.</span></h2>
+        </header>
+
+        <p class="notice download__notice" id="download-notice" hidden>
+          <svg class="icon icon--sm" aria-hidden="true" focusable="false"><use href="#sz-info"></use></svg>
+          <span><span class="notice__title">Список файлов недоступен</span>
+            <span class="notice__text" id="download-notice-text"></span></span>
+        </p>
+
+        <ul class="hangar panel panel--edge" id="hangar">
+          <li class="hangar__row" id="download-android" data-platform="android">
+            <span class="hangar__icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#sz-phone"></use></svg></span>
+            <div class="hangar__info">
+              <h3 class="h3 hangar__name">Android <span class="chip chip--blue hangar__yours" hidden><span class="chip__dot"></span>Ваше устройство</span></h3>
+              <p class="hangar__note">Android 7.0 и новее. Файл APK: при установке разрешите браузеру установку приложений.</p>
+            </div>
+            <div class="hangar__actions" data-actions>
+              <span class="btn btn--ghost" aria-disabled="true">Скоро</span>
+            </div>
+          </li>
+          <li class="hangar__row" id="download-windows" data-platform="windows">
+            <span class="hangar__icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#sz-monitor"></use></svg></span>
+            <div class="hangar__info">
+              <h3 class="h3 hangar__name">Windows <span class="chip chip--blue hangar__yours" hidden><span class="chip__dot"></span>Ваше устройство</span></h3>
+              <p class="hangar__note">Windows 10 и 11, 64 бита. Установщик сам добавит WireGuard и один раз попросит права администратора.</p>
+            </div>
+            <div class="hangar__actions" data-actions>
+              <span class="btn btn--ghost" aria-disabled="true">Скоро</span>
+            </div>
+          </li>
+          <li class="hangar__row" id="download-linux" data-platform="linux">
+            <span class="hangar__icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#sz-terminal"></use></svg></span>
+            <div class="hangar__info">
+              <h3 class="h3 hangar__name">Linux <span class="chip chip--blue hangar__yours" hidden><span class="chip__dot"></span>Ваше устройство</span></h3>
+              <p class="hangar__note">AppImage для любого дистрибутива или пакет .deb. При первом запуске один раз спросит пароль администратора.</p>
+            </div>
+            <div class="hangar__actions" data-actions>
+              <span class="btn btn--ghost" aria-disabled="true">Скоро</span>
+            </div>
+          </li>
+          <li class="hangar__row" id="download-wireguard" data-platform="wireguard">
+            <span class="hangar__icon hangar__icon--red" aria-hidden="true"><svg class="icon" focusable="false"><use href="#sz-qr"></use></svg></span>
+            <div class="hangar__info">
+              <h3 class="h3 hangar__name">iPhone, iPad, Mac, роутер <span class="chip chip--blue hangar__yours" hidden><span class="chip__dot"></span>Ваше устройство</span></h3>
+              <p class="hangar__note">Через официальное приложение WireGuard. Страница создаст конфигурацию и QR-код прямо в браузере.</p>
+            </div>
+            <div class="hangar__actions">
+              <a class="btn btn--tint-red" href="./setup/" data-setup-link>
+                Настроить
+                <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-arrow-right"></use></svg>
+              </a>
+            </div>
+          </li>
+        </ul>
+
+        <div class="invite" id="invite" hidden>
+          <p class="invite__text">Приложение спросило адрес сервера? Вставьте эту ссылку:</p>
+          <div class="invite__row">
+            <code class="invite__link mono" id="invite-link"></code>
+            <button class="btn btn--ghost btn--sm" id="invite-copy" type="button">
+              <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-copy"></use></svg>
+              Скопировать
+            </button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="band privacy" id="privacy" aria-labelledby="privacy-title">
+      <div class="container privacy__grid">
+        <header class="section-head">
+          <p class="eyebrow">Приватность</p>
+          <h2 class="h2" id="privacy-title"><span>Что знает сервер.</span> <span>И чего не знает.</span></h2>
+          <p class="privacy__lead">Сервер держит тот, кто дал вам ссылку. Как и с любым VPN, ему вы доверяете: трафик выходит в интернет с его адреса.</p>
+        </header>
+
+        <div class="ledger">
+          <div class="ledger__col ledger__col--knows">
+            <h3 class="eyebrow ledger__title">Знает</h3>
+            <ul class="ledger__list">
+              <li>Публичный ключ устройства и адрес, выданный ему в туннеле.</li>
+              <li>Название устройства и платформу, которые сообщило приложение.</li>
+              <li>Ваш IP-адрес, время последней связи и объём трафика — пока устройство подключено.</li>
+            </ul>
+          </div>
+          <div class="ledger__col ledger__col--blind">
+            <h3 class="eyebrow ledger__title">Не знает и не хранит</h3>
+            <ul class="ledger__list">
+              <li>Приватный ключ: он создаётся на устройстве и не покидает его.</li>
+              <li>Какие сайты вы открываете: журнал соединений и DNS-запросов не ведётся.</li>
+              <li>Имя, почту и телефон: регистрации нет.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer__row">
+      <div>
+        <p class="footer__note">Стрекоза VPN — клиент и сервер на WireGuard. Сервер хранит только список подключённых устройств и не записывает трафик. Рекламы и аккаунтов нет.</p>
+      </div>
+      <nav class="footer__links" aria-label="Служебные страницы">
+        <a href="./setup/" data-setup-link>Ручная настройка</a>
+        <a href="./app/">Демо приложения</a>
+        <a href="./admin/">Панель владельца</a>
+      </nav>
+      <p class="footer__legal">WireGuard — зарегистрированный товарный знак Джейсона А. Доненфельда.</p>
+    </div>
+  </footer>
+
+  <script src="shared/core.js"></script>
+  <script src="shared/icons.js"></script>
+  <script src="shared/drone.js"></script>
+  <script src="shared/backdrop.js"></script>
+  <script src="assets/site.js"></script>
+  <script src="assets/landing.js"></script>
+</body>
+</html>

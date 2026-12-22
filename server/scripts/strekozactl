@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# Administration of a Strekoza VPN server installed with install.sh.
+# Run on the server itself, as a user allowed to use Docker (usually root).
+set -euo pipefail
+
+# shellcheck source=server/scripts/lib.sh
+. "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/lib.sh"
+
+usage() {
+  cat <<'USAGE'
+Использование: strekozactl <команда>
+
+  peers            список устройств
+  revoke <ключ>    отключить устройство по публичному ключу
+  info             сведения о сервере
+  invite           показать ссылку-приглашение
+  summary          адрес сайта, приглашение, токен администратора
+                   и значения для сборки приложений
+  rotate-key       сменить ключ приглашения
+USAGE
+}
+
+summary() {
+  local key pubkey
+  key=$(env_get ENROLL_KEY)
+  pubkey=$(server_public_key) || true
+  [ -n "$pubkey" ] || die "сервер не отвечает. Проверьте: docker compose ps"
+
+  say "Сайт:                 $(site_url)"
+  say "Ссылка-приглашение:   $(invite_link)"
+  say "Панель управления:    $(site_url)/admin/"
+  say "Токен администратора: $(env_get ADMIN_TOKEN)"
+  say ""
+  say "Значения для сборки приложений (переменные CI):"
+  say "  VPN_SERVER_URL=$(site_url)"
+  say "  VPN_ENROLL_KEY=$key"
+  say "  VPN_SERVER_PUBKEY=$pubkey"
+  if [ -z "$(env_get DOMAIN)" ]; then
+    say ""
+    say "Внимание: домен не задан, сайт и регистрация устройств работают по"
+    say "незашифрованному HTTP. Обязательно укажите VPN_SERVER_PUBKEY при сборке"
+    say "приложений — тогда подменить сервер по дороге не получится."
+  fi
+}
+
+rotate_key() {
+  env_set ENROLL_KEY "$(random_hex 16)"
+  say "Перезапускаю сервер с новым ключом…"
+  compose up -d vpn
+  wait_healthy || die "сервер не запустился. Журнал: docker compose logs vpn"
+  say "Ключ приглашения сменён. Новая ссылка:"
+  say "  $(invite_link)"
+  say ""
+  say "Уже подключённые устройства останутся в списке, но приложения со старым"
+  say "ключом больше не смогут зарегистрироваться. Пересоберите их с"
+  say "VPN_ENROLL_KEY=$(env_get ENROLL_KEY)"
+}
+
+[ -f "$ENV_FILE" ] || die "не найден $ENV_FILE. Сначала запустите install.sh"
+
+case "${1:-}" in
+  peers | revoke | info)
+    in_vpn node src/ctl.js "$@"
+    ;;
+  invite)
+    say "$(invite_link)"
+    ;;
+  summary)
+    summary
+    ;;
+  rotate-key)
+    rotate_key
+    ;;
+  "" | help | -h | --help)
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

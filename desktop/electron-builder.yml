@@ -1,0 +1,101 @@
+appId: app.strekoza.vpn
+productName: Strekoza VPN
+copyright: Strekoza VPN
+# The app has no self-updater, so no update metadata or publishing is wanted.
+publish: null
+
+directories:
+  output: dist
+  buildResources: build
+
+files:
+  - src/**
+  - package.json
+  # Present only when a server was baked in (scripts/write-build-config.js).
+  - build-config.json
+
+# The UI is shared with the other clients and lives outside this package.
+# src/shell/paths.js is the one place that knows this layout.
+extraResources:
+  - from: ../web/app
+    to: web/app
+    filter:
+      - "**/*"
+      - "!test/**"
+  - from: ../web/shared
+    to: web/shared
+
+# Switch off the ways of turning the packaged binary into a general-purpose
+# Node.js runtime, and make it load its code from the packaged archive only.
+electronFuses:
+  runAsNode: false
+  enableNodeOptionsEnvironmentVariable: false
+  enableNodeCliInspectArguments: false
+  onlyLoadAppFromAsar: true
+
+protocols:
+  - name: Strekoza VPN
+    schemes:
+      - strekoza
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  extraResources:
+    - from: resources/windows
+      to: windows
+    # Fetched and hash-checked by scripts/fetch-wireguard-msi.js.
+    - from: resources/vendor
+      to: vendor
+      filter:
+        - wireguard-amd64-*.msi
+
+nsis:
+  oneClick: true
+  perMachine: false
+  # The app starts right after installation and connects by itself.
+  runAfterFinish: true
+  artifactName: strekoza-vpn-setup-${version}.${ext}
+  shortcutName: Стрекоза VPN
+  uninstallDisplayName: Стрекоза VPN
+  include: build/installer.nsh
+
+linux:
+  target:
+    - AppImage
+    - deb
+  executableName: strekoza-vpn
+  icon: build/icon.png
+  category: Network
+  synopsis: Strekoza VPN client
+  description: WireGuard-based VPN client that connects by itself.
+  artifactName: strekoza-vpn-${version}.${ext}
+  desktop:
+    entry:
+      Name: Strekoza VPN
+      "Name[ru]": Стрекоза VPN
+      "Comment[ru]": VPN, который подключается сам
+  extraResources:
+    - from: resources/linux
+      to: linux
+
+deb:
+  # Setting "depends" replaces electron-builder's default list, so it is repeated
+  # here with the two packages the tunnel needs: the WireGuard tools and pkexec
+  # (called policykit-1 on older Debian/Ubuntu releases).
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1
+    - libsecret-1-0
+    - wireguard-tools
+    - pkexec | policykit-1
+  afterRemove: build/linux/after-remove.tpl

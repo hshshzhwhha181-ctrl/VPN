@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <!-- RestoreService: a short foreground service that restores the tunnel after boot. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
+    <!-- Declared so the restore notification can be shown on Android 13+. The app never asks for
+         it at runtime: the service works without it, the notification is just not displayed. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- allowBackup=false and the extraction rules keep the device's WireGuard identity out of
+         cloud backups and device-to-device transfers; a restored copy could not be decrypted
+         anyway, because the wrapping key never leaves this device's keystore. -->
+    <application
+        android:name=".StrekozaApp"
+        android:allowBackup="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:enableOnBackInvokedCallback="true"
+        android:fullBackupContent="false"
+        android:icon="@mipmap/ic_launcher"
+        android:label="@string/app_name"
+        android:networkSecurityConfig="@xml/network_security_config"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Strekoza"
+        tools:targetApi="tiramisu">
+
+        <!-- The WebView only ever shows bundled pages: no usage metrics, no Safe Browsing lookups. -->
+        <meta-data
+            android:name="android.webkit.WebView.MetricsOptOut"
+            android:value="true" />
+        <meta-data
+            android:name="android.webkit.WebView.EnableSafeBrowsing"
+            android:value="false" />
+
+        <!-- configChanges: the page adapts to rotation, resizing and keyboards by itself, so the
+             WebView (and its animation state) is not torn down for them. -->
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|fontScale"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Invite links: strekoza://connect?server=...&key=... (confirmed by the user in-app). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="connect"
+                    android:scheme="strekoza" />
+            </intent-filter>
+        </activity>
+
+        <!-- Not exported: boot and package-replaced broadcasts come from the system itself. -->
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- "systemExempted" is the foreground service type Android 14+ reserves for, among others,
+             VPN apps the user has authorised: besides the permission declared above, the platform
+             requires SCHEDULE_EXACT_ALARM or USE_EXACT_ALARM or the "activate VPN" app-op, which
+             the user grants in the system VPN consent dialog. Lint only knows about the manifest
+             permissions and cannot see the app-op, hence the suppression. BootReceiver checks
+             the consent before this service is ever started. -->
+        <service
+            android:name=".RestoreService"
+            android:exported="false"
+            android:foregroundServiceType="systemExempted"
+            tools:ignore="ForegroundServicePermission" />
+
+        <!-- The VPN service itself (com.wireguard.android.backend.GoBackend$VpnService, guarded by
+             BIND_VPN_SERVICE) is declared by the WireGuard tunnel library's manifest. -->
+    </application>
+
+</manifest>

@@ -1,0 +1,71 @@
+# Strekoza VPN: WireGuard server with the enroll API ("vpn") behind Caddy,
+# which terminates HTTPS automatically when DOMAIN is set in .env.
+#
+#   cp .env.example .env    # or simply run ./install.sh
+#   docker compose up -d --build
+#
+# The build context is the repository root (..): the image needs ../web too.
+
+name: strekoza
+
+services:
+  vpn:
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      # Fixed inside the container; they override whatever .env says.
+      WG_BACKEND: kernel
+      HOST: 0.0.0.0
+      PORT: "8080"
+      DATA_DIR: /data
+      WEB_DIR: /app/web
+      DOWNLOADS_DIR: /downloads
+      # Caddy is the only client of the HTTP port, so its X-Forwarded-For is trusted.
+      TRUST_PROXY: "true"
+    cap_add:
+      - NET_ADMIN
+    devices:
+      # For wireguard-go, used when the host kernel has no WireGuard module.
+      - /dev/net/tun:/dev/net/tun
+    sysctls:
+      net.ipv4.ip_forward: "1"
+    ports:
+      - "${WG_PORT:-51820}:${WG_PORT:-51820}/udp"
+    volumes:
+      # Server key and the list of devices. Back this directory up.
+      - ./data:/data
+      # Installers offered on the site (.apk, .exe, .AppImage, .deb).
+      - ./downloads:/downloads:ro
+    stop_grace_period: 20s
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - vpn
+    environment:
+      SITE_ADDRESS: ${DOMAIN:-:80}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+# IPv6 for VPN clients is off by default, because Docker networks are IPv4-only
+# unless configured otherwise: clients then get no IPv6 address and their IPv6
+# traffic is blocked inside the tunnel instead of leaking past it. To serve
+# IPv6, enable it for this network (enable_ipv6 with a routable or ULA subnet)
+# and add to the vpn service the sysctls
+#   net.ipv6.conf.all.disable_ipv6: "0"
+#   net.ipv6.conf.all.forwarding: "1"
+# The entrypoint detects a working IPv6 default route and switches it on.
+
+volumes:
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Стрекоза VPN</string>
+
+    <string name="notif_channel_restore">Восстановление подключения</string>
+    <string name="notif_restore_text">Восстанавливаем защищённое подключение…</string>
+
+    <string name="invite_title">Подключить сервер?</string>
+    <string name="invite_message">Весь интернет-трафик устройства пойдёт через сервер %1$s. Подключайтесь только к серверам, которым доверяете.</string>
+    <string name="invite_insecure">Адрес сервера указан без шифрования (http). Параметры подключения могут подменить по пути.</string>
+    <string name="invite_confirm">Подключить</string>
+    <string name="invite_invalid">Не удалось распознать ссылку-приглашение</string>
+    <string name="cancel">Отмена</string>
+
+    <string name="no_app_for_link">Нет приложения, которое может открыть эту ссылку</string>
+    <string name="webview_missing">Приложению нужен системный компонент Android System WebView. Включите или обновите его и откройте приложение снова.</string>
+
+    <string name="err_network">Нет связи с сервером. Проверьте подключение к интернету.</string>
+    <string name="err_tls">Не удалось установить защищённое соединение с сервером.</string>
+    <string name="err_enroll_key_required">Этому серверу нужен ключ приглашения. Попросите ссылку у владельца сервера.</string>
+    <string name="err_enroll_key_invalid">Ключ приглашения не подошёл. Попросите у владельца сервера новую ссылку.</string>
+    <string name="err_rate_limited">Слишком много попыток подряд. Попробуем ещё раз чуть позже.</string>
+    <string name="err_pool_exhausted">На сервере не осталось свободных мест.</string>
+    <string name="err_server_error">Сервер временно недоступен. Скоро попробуем снова.</string>
+    <string name="err_rejected">Сервер отклонил запрос. Возможно, приложение пора обновить.</string>
+    <string name="err_bad_response">Сервер прислал некорректный ответ.</string>
+    <string name="err_server_key_mismatch">Ключ сервера не совпал с ожидаемым. Подключение отменено ради вашей безопасности.</string>
+    <string name="err_no_handshake">Сервер не отвечает. Скоро попробуем снова.</string>
+    <string name="err_dns">Не удалось найти адрес сервера. Проверьте подключение к интернету.</string>
+    <string name="err_tunnel">Не удалось запустить VPN-туннель.</string>
+    <string name="err_background_start">Система приостановила VPN в фоне. Восстанавливаем подключение…</string>
+    <string name="err_invalid_server">Не получилось разобрать адрес сервера или ссылку-приглашение.</string>
+    <string name="err_vpn_unavailable">На этом устройстве недоступен системный VPN.</string>
+</resources>

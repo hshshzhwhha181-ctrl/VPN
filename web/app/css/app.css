@@ -1,0 +1,921 @@
+/*
+ * Strekoza VPN - app screen. Requires ../shared/{fonts,tokens,base,components}.css.
+ * Layout: one column on phones and in the 400x720 desktop window (top bar,
+ * headline, stage with the power dial, telemetry deck); two columns on wide
+ * screens (text and telemetry left, stage right). State comes from
+ * body[data-status] and body[data-view]; nothing here depends on inline styles.
+ */
+
+html,
+body {
+  height: 100%;
+}
+
+.app {
+  --power-size: 168px;         /* diameter of the pressable face */
+  --ring-gap: 22px;            /* room around the face for rings and ticks */
+  --accent-text: #ff7a86;      /* colour of the second headline sentence */
+  --ring-blue-period: 16s;
+  --ring-red-period: 11s;
+  --ring-blue-opacity: .4;
+  --ring-red-opacity: .75;
+
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.app[data-status="connected"],
+.app[data-status="connecting"],
+.app[data-status="disconnecting"],
+.app[data-status="setup"],
+.app[data-status="permission"],
+.app[data-view="setup"] {
+  --accent-text: var(--c-blue);
+}
+
+.app[data-status="error"] {
+  --accent-text: var(--c-red);
+}
+
+.app[data-status="connecting"] {
+  --ring-blue-period: .95s;
+  --ring-red-period: 1.35s;
+  --ring-blue-opacity: 1;
+  --ring-red-opacity: 1;
+}
+
+.app[data-status="connected"] {
+  --ring-blue-period: 7s;
+  --ring-red-period: 13s;
+  --ring-blue-opacity: 1;
+  --ring-red-opacity: .4;
+}
+
+.app[data-status="disconnecting"] {
+  --ring-blue-period: 2.4s;
+  --ring-red-period: 3s;
+  --ring-blue-opacity: .6;
+  --ring-red-opacity: .6;
+}
+
+/* ---- Fixed layers -------------------------------------------------------- */
+
+.app__backdrop,
+.app__trail,
+.app__flight {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.app__backdrop { z-index: var(--z-backdrop); }
+.app__trail { z-index: 1; }
+.app__flight { z-index: var(--z-flight); }
+
+.shell {
+  position: relative;
+  z-index: var(--z-content);
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-width: 480px;
+  height: 100%;
+  margin: 0 auto;
+  padding: 0 16px;
+  padding: env(safe-area-inset-top, 0px) max(16px, env(safe-area-inset-right, 0px)) env(safe-area-inset-bottom, 0px) max(16px, env(safe-area-inset-left, 0px));
+}
+
+/* ---- Top bar ------------------------------------------------------------- */
+
+.top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  margin-right: auto;
+}
+
+.brand__glyph {
+  width: 26px;
+  height: 26px;
+  stroke-width: 2;
+}
+
+.brand__name {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: .05em;
+  line-height: 1;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.brand__vpn {
+  color: var(--c-blue);
+}
+
+.top__version {
+  color: var(--c-muted);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+}
+
+.top__settings {
+  --btn-h: 44px;
+  margin-right: -4px;
+}
+
+.top__settings .icon {
+  width: 22px;
+  height: 22px;
+  transition: transform var(--t-slow) var(--ease-out);
+}
+
+@media (hover: hover) {
+  .top__settings:hover .icon {
+    transform: rotate(60deg);
+  }
+}
+
+/* ---- Main grid ----------------------------------------------------------- */
+
+.main {
+  display: grid;
+  flex: 1 1 auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-areas: "head" "stage" "deck";
+  gap: 10px;
+  min-height: 0;
+  /* Side slack so glows and the sweep border are not cut by the scroll clip */
+  margin: 0 -8px;
+  padding: 0 8px 14px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.main::-webkit-scrollbar {
+  display: none;
+}
+
+.head { grid-area: head; }
+.stage { grid-area: stage; }
+.deck { grid-area: deck; }
+
+/* ---- Headline ------------------------------------------------------------ */
+
+.head {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  min-width: 0;
+  padding-top: 4px;
+}
+
+.headline {
+  font-family: var(--font-display);
+  font-size: 34px;
+  font-weight: 700;
+  letter-spacing: var(--ls-display);
+  line-height: 1.04;
+}
+
+.headline span {
+  display: block;
+}
+
+/* The longest first sentence ("Нужно разрешение.") must still fit on one line */
+.app[data-view="permission"] .headline {
+  font-size: 32px;
+}
+
+.headline__b {
+  color: var(--accent-text);
+}
+
+/* While the tunnel is being raised the second sentence runs blue to red */
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .app[data-status="connecting"] .headline__b,
+  .app[data-status="disconnecting"] .headline__b {
+    display: inline-block;
+    background: linear-gradient(90deg, var(--c-blue) 0%, var(--c-white-hot) 14%, var(--c-red) 30%, var(--c-red) 38%, var(--c-blue) 62%, var(--c-blue) 66%, var(--c-white-hot) 80%, var(--c-red) 96%);
+    background-size: 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: headline-run 1.8s linear infinite;
+  }
+}
+
+@keyframes headline-run {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
+}
+
+.subline {
+  /* Leaves the right edge free: the drone hovers there on short screens */
+  max-width: calc(100% - 84px);
+  min-height: 20px;
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+
+.app[data-status="error"] .subline,
+.app[data-view="setup"] .subline,
+.app[data-view="permission"] .subline {
+  max-width: none;
+}
+
+.app[data-status="error"] .subline {
+  color: var(--c-red-soft);
+}
+
+/* ---- Stage and power dial ------------------------------------------------ */
+
+.stage {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  min-height: calc(var(--power-size) + 2 * var(--ring-gap) + 8px);
+}
+
+.app[data-view="setup"] .stage,
+.app[data-view="permission"] .stage {
+  min-height: 132px;
+}
+
+.app[data-view="setup"] .power,
+.app[data-view="permission"] .power {
+  display: none;
+}
+
+.power {
+  position: relative;
+  flex: none;
+  width: calc(var(--power-size) + 2 * var(--ring-gap));
+  height: calc(var(--power-size) + 2 * var(--ring-gap));
+}
+
+/* Landing pad where the drone waits while the tunnel is down */
+.stage__pad {
+  position: absolute;
+  left: -54px;
+  bottom: -5px;
+  width: 76px;
+  height: 7px;
+  border: 1px solid var(--c-line-strong);
+  border-top: 0;
+  opacity: .55;
+  transition: opacity var(--t-slow) linear, border-color var(--t-slow) linear;
+}
+
+.stage__pad::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -1px;
+  width: 22px;
+  height: 2px;
+  margin-left: -11px;
+  background: var(--c-muted);
+  transition: background-color var(--t-slow) linear, box-shadow var(--t-slow) linear;
+}
+
+.app[data-status="disconnected"] .stage__pad,
+.app[data-status="error"] .stage__pad {
+  opacity: 1;
+}
+
+.app[data-status="disconnected"] .stage__pad::after,
+.app[data-status="error"] .stage__pad::after {
+  background: var(--c-red);
+  box-shadow: 0 0 12px 1px rgba(var(--rgb-red), .7);
+}
+
+@media (max-width: 339px) {
+  .stage__pad {
+    left: -38px;
+  }
+}
+
+.power__halo,
+.power__ticks,
+.power__ring {
+  position: absolute;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+/* Halos: soft colour pools behind the dial; only opacity ever animates */
+.power__halo {
+  top: -30%;
+  right: -30%;
+  bottom: -30%;
+  left: -30%;
+  opacity: 0;
+  transition: opacity var(--t-slow) linear;
+}
+
+/* The inner half hides behind the dial; the visible glow starts at its rim */
+.power__halo--blue {
+  background: radial-gradient(closest-side, rgba(var(--rgb-blue), .62) 50%, rgba(var(--rgb-blue-deep), .26) 70%, rgba(var(--rgb-blue-deep), 0) 100%);
+}
+
+.power__halo--red {
+  background: radial-gradient(closest-side, rgba(var(--rgb-red), .56) 50%, rgba(var(--rgb-red), .2) 70%, rgba(var(--rgb-red), 0) 100%);
+}
+
+.app[data-status="disconnected"] .power__halo--red {
+  opacity: .4;
+  animation: halo-breathe 4.2s var(--ease-in-out) infinite alternate;
+}
+
+.app[data-status="connected"] .power__halo--blue {
+  opacity: .95;
+  animation: halo-breathe 5s var(--ease-in-out) infinite alternate;
+}
+
+/* Base opacity is what reduced motion shows; the beacon keyframes override it */
+.app[data-status="connecting"] .power__halo--blue,
+.app[data-status="disconnecting"] .power__halo--blue {
+  opacity: .6;
+  animation: halo-beacon .9s var(--ease-in-out) infinite alternate;
+}
+
+.app[data-status="connecting"] .power__halo--red,
+.app[data-status="disconnecting"] .power__halo--red {
+  opacity: .45;
+  animation: halo-beacon .9s var(--ease-in-out) infinite alternate-reverse;
+}
+
+.app[data-status="error"] .power__halo--red {
+  opacity: .9;
+}
+
+@keyframes halo-breathe {
+  from { opacity: .55; }
+}
+
+@keyframes halo-beacon {
+  from { opacity: .05; }
+  to { opacity: .95; }
+}
+
+/* Bezel ticks */
+.power__ticks {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border: 1px dashed var(--c-line-strong);
+}
+
+/* Counter-rotating comet rings: blue runs clockwise, red the other way */
+.power__ring {
+  border: 3px solid transparent;
+  transition: opacity var(--t-slow) linear;
+  will-change: transform;
+}
+
+.power__ring--blue {
+  top: 9px;
+  right: 9px;
+  bottom: 9px;
+  left: 9px;
+  border-top-color: var(--c-blue);
+  border-right-color: rgba(var(--rgb-blue), .35);
+  opacity: var(--ring-blue-opacity);
+  animation: power-cw var(--ring-blue-period) linear infinite;
+}
+
+.power__ring--red {
+  top: 15px;
+  right: 15px;
+  bottom: 15px;
+  left: 15px;
+  border-width: 2px;
+  border-bottom-color: var(--c-red);
+  border-left-color: rgba(var(--rgb-red), .35);
+  opacity: var(--ring-red-opacity);
+  animation: power-ccw var(--ring-red-period) linear infinite;
+}
+
+@supports (background: conic-gradient(from 0deg, #000, #fff)) {
+  .power__ticks {
+    border: 0;
+    background: repeating-conic-gradient(from -.6deg, rgba(var(--rgb-white), .42) 0deg 1.2deg, rgba(var(--rgb-white), 0) 1.2deg 7.5deg);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5.5px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 6px), #000 calc(100% - 5.5px));
+  }
+
+  .power__ring {
+    border: 0;
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 3px));
+  }
+
+  .power__ring--blue {
+    background: conic-gradient(from 0deg, rgba(var(--rgb-blue-deep), 0) 0deg, rgba(var(--rgb-blue-deep), 0) 120deg, var(--c-blue-deep) 250deg, var(--c-blue) 335deg, var(--c-white-hot) 357deg, rgba(var(--rgb-blue), 0) 360deg);
+  }
+
+  .power__ring--red {
+    background: conic-gradient(from 0deg, rgba(var(--rgb-red), 0) 0deg, #ffd0d5 3deg, var(--c-red) 26deg, rgba(var(--rgb-red), 0) 200deg, rgba(var(--rgb-red), 0) 360deg);
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 2.5px), #000 calc(100% - 2px));
+  }
+}
+
+/* Error: both rings freeze into solid red */
+.app[data-status="error"] .power__ring {
+  background: var(--c-red);
+  border-color: var(--c-red);
+  opacity: 1;
+  animation: none;
+}
+
+.app[data-status="error"] .power {
+  animation: power-shake .5s var(--ease-out);
+}
+
+@keyframes power-cw {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes power-ccw {
+  to { transform: rotate(-360deg); }
+}
+
+@keyframes power-shake {
+  15% { transform: translateX(-9px); }
+  30% { transform: translateX(8px); }
+  45% { transform: translateX(-6px); }
+  60% { transform: translateX(4px); }
+  80% { transform: translateX(-2px); }
+}
+
+/* The pressable face */
+.power__btn {
+  position: absolute;
+  top: var(--ring-gap);
+  left: var(--ring-gap);
+  width: var(--power-size);
+  height: var(--power-size);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, .2);
+  border-radius: 50%;
+  background: radial-gradient(120% 120% at 50% 0%, #212835 0%, #10141b 48%, #06080b 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .3),
+    inset 0 -14px 26px rgba(0, 0, 0, .55),
+    0 22px 40px -14px #000,
+    0 0 0 5px rgba(0, 0, 0, .55);
+  color: var(--c-text);
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: transform var(--t-base) var(--ease-spring), box-shadow var(--t-base) var(--ease-out), border-color var(--t-base) linear;
+}
+
+.power__btn:focus {
+  outline-offset: 5px;
+}
+
+/* Sweep across the face while the tunnel is being raised */
+.power__scan {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 50%;
+  opacity: 0;
+  transition: opacity var(--t-base) linear;
+}
+
+@supports (background: conic-gradient(from 0deg, #000, #fff)) {
+  .power__scan {
+    background: conic-gradient(from 0deg, rgba(var(--rgb-blue), 0) 0deg, rgba(var(--rgb-blue), .42) 88deg, rgba(var(--rgb-blue), 0) 90deg, rgba(var(--rgb-red), 0) 180deg, rgba(var(--rgb-red), .36) 268deg, rgba(var(--rgb-red), 0) 270deg);
+  }
+
+  .app[data-status="connecting"] .power__scan,
+  .app[data-status="disconnecting"] .power__scan {
+    opacity: 1;
+    animation: power-cw 1.5s linear infinite;
+  }
+}
+
+/* Raised cap carrying the icon and the action word */
+.power__cap {
+  position: absolute;
+  top: 13px;
+  right: 13px;
+  bottom: 13px;
+  left: 13px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 50%;
+  background: radial-gradient(110% 110% at 50% 0%, #2a3240 0%, #151a23 46%, #0a0c10 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .28),
+    inset 0 -8px 18px rgba(0, 0, 0, .5),
+    0 8px 18px -4px rgba(0, 0, 0, .9);
+  transition: transform var(--t-base) var(--ease-spring), box-shadow var(--t-base) var(--ease-out), border-color var(--t-base) linear;
+}
+
+.power__icon {
+  width: 46px;
+  height: 46px;
+  stroke-width: 1.9;
+  color: #ff7a86;
+  transition: color var(--t-base) linear;
+}
+
+.power__label {
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: .14em;
+  line-height: 1;
+  text-indent: .14em;
+  text-transform: uppercase;
+  color: var(--c-muted);
+  transition: color var(--t-base) linear;
+}
+
+@media (hover: hover) {
+  .power__btn:hover {
+    border-color: rgba(255, 255, 255, .34);
+  }
+
+  .power__btn:hover .power__cap {
+    transform: translateY(-1px);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .36),
+      inset 0 -8px 18px rgba(0, 0, 0, .5),
+      0 12px 22px -4px rgba(0, 0, 0, .9);
+  }
+
+  .power__btn:hover .power__label {
+    color: var(--c-text);
+  }
+}
+
+/* Pressed: the cap sinks into the bezel */
+.power__btn:active {
+  transform: scale(.985);
+  transition-duration: var(--t-press);
+}
+
+.power__btn:active .power__cap {
+  transform: translateY(2px) scale(.972);
+  box-shadow:
+    inset 0 6px 16px rgba(0, 0, 0, .75),
+    inset 0 -2px 6px rgba(255, 255, 255, .04),
+    0 1px 2px rgba(0, 0, 0, .9);
+  transition-duration: var(--t-press);
+}
+
+.app[data-status="connecting"] .power__icon,
+.app[data-status="disconnecting"] .power__icon {
+  color: var(--c-text);
+}
+
+.app[data-status="connected"] .power__btn {
+  border-color: rgba(var(--rgb-blue), .65);
+}
+
+.app[data-status="connected"] .power__cap {
+  border-color: rgba(var(--rgb-blue), .5);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .3),
+    inset 0 0 30px rgba(var(--rgb-blue), .3),
+    0 8px 18px -4px rgba(0, 0, 0, .9);
+}
+
+.app[data-status="connected"] .power__icon {
+  color: var(--c-blue);
+  filter: drop-shadow(0 0 9px rgba(var(--rgb-blue), .75));
+}
+
+.app[data-status="connected"] .power__label {
+  color: var(--c-blue-soft);
+}
+
+.app[data-status="error"] .power__btn {
+  border-color: var(--c-red);
+}
+
+.app[data-status="error"] .power__icon {
+  color: var(--c-red);
+}
+
+.app[data-status="error"] .power__label {
+  color: var(--c-red-soft);
+}
+
+/* ---- Deck: telemetry / setup / permission -------------------------------- */
+
+.deck {
+  min-width: 0;
+}
+
+.view {
+  display: grid;
+}
+
+.tele {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.12fr);
+  margin: 0;
+  border-top: 1px solid var(--c-line);
+}
+
+.tele__cell {
+  min-width: 0;
+  padding: 11px 0;
+}
+
+.tele__cell:nth-child(odd) {
+  padding-right: 14px;
+}
+
+.tele__cell:nth-child(even) {
+  padding-left: 14px;
+  border-left: 1px solid var(--c-line-soft);
+}
+
+.tele__cell:nth-child(n + 3) {
+  border-top: 1px solid var(--c-line-soft);
+}
+
+.tele dd {
+  margin: 0;
+}
+
+.tele__timer {
+  margin-top: 7px;
+  font-family: var(--font-display);
+  font-size: 31px;
+  font-weight: 600;
+  letter-spacing: -.01em;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--c-dim);
+  transition: color var(--t-base) linear;
+}
+
+.app[data-status="connected"] .tele__timer {
+  color: var(--c-text);
+}
+
+.traffic {
+  display: grid;
+  gap: 9px;
+  align-content: center;
+  height: 100%;
+}
+
+.traffic__row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.traffic__row--down .icon {
+  color: var(--c-blue);
+}
+
+.traffic__row--up .icon {
+  color: var(--c-red);
+}
+
+.traffic__total {
+  font-family: var(--font-display);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+
+.traffic__rate {
+  color: var(--c-muted);
+  font-size: var(--fs-micro);
+  line-height: 1.1;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.tele__value {
+  margin-top: 5px;
+  font-size: var(--fs-small);
+  font-weight: 500;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.tele__auto {
+  border-top: 1px solid var(--c-line);
+  min-height: 52px;
+}
+
+.view--setup,
+.view--permission {
+  gap: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--c-line);
+}
+
+.view__actions {
+  display: grid;
+  gap: 10px;
+}
+
+.view--permission .btn {
+  margin-top: 4px;
+}
+
+.permission__text {
+  color: var(--c-muted);
+  font-size: 15px;
+  line-height: 1.45;
+}
+
+/* ---- Settings sheet ------------------------------------------------------ */
+
+.settings {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.settings__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-4);
+  margin-bottom: 4px;
+}
+
+.settings__head .btn {
+  --btn-h: 44px;
+  margin-right: -6px;
+}
+
+.settings__auto {
+  padding: 8px 0 12px;
+  border-bottom: 1px solid var(--c-line);
+}
+
+.settings__hint {
+  display: block;
+  margin-top: 3px;
+  color: var(--c-muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+
+.settings__info {
+  border-bottom: 1px solid var(--c-line);
+}
+
+.settings__info .kv__value {
+  -webkit-user-select: text;
+  user-select: text;
+  font-size: var(--fs-small);
+}
+
+.settings__actions {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.settings__privacy {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+  color: var(--c-muted);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.settings__privacy .icon {
+  margin-top: 1px;
+  color: var(--c-blue);
+}
+
+.settings__demo {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid rgba(var(--rgb-red), .5);
+  border-radius: var(--r-btn);
+  background: rgba(var(--rgb-red), .1);
+  color: var(--c-red-soft);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.noscript {
+  position: fixed;
+  top: 50%;
+  left: 16px;
+  right: 16px;
+  z-index: 50;
+  text-align: center;
+}
+
+/* ---- Size classes -------------------------------------------------------- */
+
+/* Narrow phones */
+@media (max-width: 359px) {
+  .headline { font-size: 30px; }
+  .app[data-view="permission"] .headline { font-size: 28px; }
+  .view .btn--lg { --btn-px: 12px; font-size: 16px; }
+  .tele__timer { font-size: 27px; }
+  .traffic__total { font-size: 15px; }
+  .brand__name { font-size: 15px; }
+}
+
+/* Short viewports: keep everything on one screen as long as possible */
+@media (max-height: 619px) {
+  .top { min-height: 48px; }
+  .main { gap: 6px; padding-bottom: 8px; }
+  .head { gap: 6px; padding-top: 0; }
+  .headline { font-size: 28px; }
+  .tele__cell { padding: 8px 0; }
+  .tele__auto { min-height: 46px; }
+}
+
+/* Tall phones: a larger dial and headline */
+@media (min-width: 375px) and (min-height: 740px) {
+  .app { --power-size: 196px; --ring-gap: 24px; }
+  .main { gap: 14px; padding-bottom: 20px; }
+  .head { padding-top: 12px; gap: 12px; }
+  .headline { font-size: 38px; }
+  .app[data-view="permission"] .headline { font-size: 33px; }
+  .subline { font-size: 15px; }
+  .power__icon { width: 54px; height: 54px; }
+  .power__label { font-size: 14px; }
+  .tele__cell { padding: 14px 0; }
+  .tele__timer { font-size: 34px; }
+}
+
+/* Wide screens: text and telemetry left, stage right */
+@media (min-width: 960px) and (min-height: 600px) {
+  .app { --power-size: 272px; --ring-gap: 30px; }
+
+  .shell {
+    max-width: 1120px;
+    padding-left: 32px;
+    padding-right: 32px;
+  }
+
+  .top { min-height: 72px; }
+
+  .main {
+    grid-template-columns: minmax(0, 520px) minmax(0, 1fr);
+    grid-template-rows: 1fr auto auto 1.2fr;
+    grid-template-areas: ". stage" "head stage" "deck stage" ". stage";
+    column-gap: 56px;
+    row-gap: 28px;
+    padding-bottom: 32px;
+  }
+
+  .headline { font-size: 58px; }
+  .app[data-view="permission"] .headline { font-size: 50px; }
+  .subline { max-width: none; font-size: 17px; }
+  .head { gap: 16px; }
+  .power__icon { width: 76px; height: 76px; }
+  .power__label { font-size: 17px; }
+  .power__cap { top: 20px; right: 20px; bottom: 20px; left: 20px; gap: 12px; }
+  .stage__pad { left: -84px; width: 96px; }
+  .tele__cell { padding: 16px 0; }
+  .tele__cell:nth-child(odd) { padding-right: 20px; }
+  .tele__cell:nth-child(even) { padding-left: 20px; }
+  .tele__timer { font-size: 38px; }
+  .traffic__total { font-size: 19px; }
+  .traffic__rate { font-size: 13px; }
+  .tele__value { font-size: 15px; }
+}

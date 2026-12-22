@@ -1,0 +1,41 @@
+package app.strekoza.vpn
+
+import android.content.Context
+import androidx.core.content.edit
+import app.strekoza.vpn.core.ServerRef
+
+/** Non-secret settings. Secrets (identity key, enrollment) live in [SecretStore]. */
+class Prefs(context: Context) {
+    private val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    var autoConnect: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_CONNECT, true)
+        set(value) = prefs.edit { putBoolean(KEY_AUTO_CONNECT, value) }
+
+    /** The user pressed "disconnect"; nothing reconnects until the user connects again. */
+    var userDisconnected: Boolean
+        get() = prefs.getBoolean(KEY_USER_DISCONNECTED, false)
+        set(value) = prefs.edit { putBoolean(KEY_USER_DISCONNECTED, value) }
+
+    /** The OS VPN consent dialog has been shown automatically once; after that only the user opens it. */
+    var consentPrompted: Boolean
+        get() = prefs.getBoolean(KEY_CONSENT_PROMPTED, false)
+        set(value) = prefs.edit { putBoolean(KEY_CONSENT_PROMPTED, value) }
+
+    /** A server entered by the user or taken from an invite link; overrides the baked-in one. */
+    var customServer: ServerRef?
+        get() = prefs.getString(KEY_SERVER_URL, null)?.let { ServerRef(it, prefs.getString(KEY_ENROLL_KEY, null)) }
+        set(value) = prefs.edit {
+            putString(KEY_SERVER_URL, value?.url)
+            putString(KEY_ENROLL_KEY, value?.enrollKey)
+        }
+
+    companion object {
+        const val FILE = "strekoza"
+        private const val KEY_AUTO_CONNECT = "auto_connect"
+        private const val KEY_USER_DISCONNECTED = "user_disconnected"
+        private const val KEY_CONSENT_PROMPTED = "consent_prompted"
+        private const val KEY_SERVER_URL = "server_url"
+        private const val KEY_ENROLL_KEY = "enroll_key"
+    }
+}

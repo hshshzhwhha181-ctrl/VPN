@@ -1,0 +1,327 @@
+package app.strekoza.vpn
+
+import android.annotation.SuppressLint
+import android.app.AlertDialog
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.ViewGroup.LayoutParams.MATCH_PARENT
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.FrameLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.activity.SystemBarStyle
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.net.toUri
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.withResumed
+import androidx.webkit.WebViewAssetLoader
+import app.strekoza.vpn.core.Invite
+import app.strekoza.vpn.core.ServerRef
+import app.strekoza.vpn.core.Status
+import app.strekoza.vpn.core.VpnEngine
+import app.strekoza.vpn.core.VpnState
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
+
+/**
+ * The only screen: a WebView showing the shared app UI that is packaged in the APK's assets.
+ * All VPN logic lives in [VpnEngine]; this class renders its state and forwards user intent.
+ */
+class MainActivity : ComponentActivity() {
+    private val vpn: VpnEngine get() = (application as StrekozaApp).vpn
+
+    private var webView: WebView? = null
+    private var pageReady = false
+
+    private val consentLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            vpn.onConsentResult(result.resultCode == RESULT_OK)
+        }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
+        super.onCreate(savedInstanceState)
+
+        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        setContentView(root)
+        // The window is edge-to-edge and black; the page itself is kept clear of the system
+        // bars, display cutouts and the keyboard, whatever the WebView version supports.
+        ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime()
+            )
+            view.updatePadding(left = bars.left, top = bars.top, right = bars.right, bottom = bars.bottom)
+            WindowInsetsCompat.CONSUMED
+        }
+
+        val web = createWebView()
+        if (web == null) {
+            showWebViewMissing(root)
+            return
+        }
+        webView = web
+        root.addView(web, FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT))
+        web.loadUrl(APP_URL)
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                // Leaving with "back" must not look like quitting a running VPN: keep the task.
+                if (vpn.state.value.tunnelActive) {
+                    moveTaskToBack(true)
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
+
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    vpn.state.collect { state ->
+                        pushState(state)
+                        if (state.status == Status.PERMISSION) maybeAskForConsent()
+                    }
+                }
+                // The contract asks for a fresh state at least every 2 s while the tunnel is
+                // active, even when nothing changed.
+                launch {
+                    while (true) {
+                        delay(STATE_PUSH_INTERVAL_MS)
+                        vpn.state.value.takeIf { it.tunnelActive }?.let(::pushState)
+                    }
+                }
+            }
+        }
+
+        if (savedInstanceState == null) handleInvite(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleInvite(intent)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        vpn.setUiVisible(true)
+    }
+
+    override fun onStop() {
+        vpn.setUiVisible(false)
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        webView?.let {
+            (it.parent as? FrameLayout)?.removeView(it)
+            it.removeJavascriptInterface(WebBridge.NAME)
+            it.destroy()
+        }
+        webView = null
+        super.onDestroy()
+    }
+
+    // ---- WebView --------------------------------------------------------------------------------
+
+    /** Null when the device has no usable WebView implementation (disabled or being updated). */
+    @SuppressLint("SetJavaScriptEnabled") // Only the app's own bundled pages are ever loaded.
+    private fun createWebView(): WebView? {
+        val web = try {
+            WebView(this)
+        } catch (e: RuntimeException) {
+            Log.e(TAG, "WebView is unavailable", e)
+            return null
+        }
+        web.setBackgroundColor(Color.BLACK)
+        web.overScrollMode = WebView.OVER_SCROLL_NEVER
+        web.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            allowFileAccess = false
+            allowContentAccess = false
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+            setSupportMultipleWindows(false)
+            setGeolocationEnabled(false)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) safeBrowsingEnabled = false
+        }
+        web.webViewClient = AppWebViewClient()
+        web.addJavascriptInterface(WebBridge(this, vpn), WebBridge.NAME)
+        return web
+    }
+
+    private inner class AppWebViewClient : WebViewClient() {
+        private val assets = WebViewAssetLoader.Builder()
+            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this@MainActivity))
+            .build()
+
+        /**
+         * The bundled UI is served from the APK under a fixed https origin. Every other http(s)
+         * request is answered with an empty 403, so the page can never pull in remote content.
+         */
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            val url = request.url
+            if (isAppUrl(url)) return assets.shouldInterceptRequest(url) ?: blocked()
+            return if (url.scheme == "data" || url.scheme == "blob" || url.scheme == "about") null else blocked()
+        }
+
+        /** Links leave the app: anything that is not the bundled UI opens in the system browser. */
+        override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+            if (isAppUrl(request.url)) return false
+            if (request.isForMainFrame) openExternal(request.url.toString())
+            return true
+        }
+
+        override fun onPageFinished(view: WebView, url: String) {
+            pageReady = true
+            pushState(vpn.state.value)
+            maybeAskForConsent()
+        }
+
+        /** The renderer was killed (low memory) or crashed: rebuild the screen instead of dying. */
+        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+            Log.w(TAG, "WebView renderer is gone, recreating the screen")
+            recreate()
+            return true
+        }
+
+        private fun isAppUrl(url: Uri): Boolean =
+            url.scheme == "https" && url.host == WebViewAssetLoader.DEFAULT_DOMAIN
+
+        private fun blocked() =
+            WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+    }
+
+    /** Pushes the state to the page as the contract prescribes. */
+    private fun pushState(state: VpnState) {
+        if (!pageReady) return
+        // org.json escapes all text; U+2028/2029 are the only characters valid in JSON strings
+        // that older JavaScript engines reject inside a literal.
+        val json = state.toJson(BuildConfig.VERSION_NAME).toString()
+            .replace("\u2028", "\\u2028")
+            .replace("\u2029", "\\u2029")
+        webView?.evaluateJavascript("window.__strekozaOnState && window.__strekozaOnState($json)", null)
+    }
+
+    private fun showWebViewMissing(root: FrameLayout) {
+        val padding = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 32f, resources.displayMetrics).toInt()
+        root.addView(
+            TextView(this).apply {
+                setText(R.string.webview_missing)
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+                gravity = Gravity.CENTER
+                setPadding(padding, padding, padding, padding)
+            },
+            FrameLayout.LayoutParams(MATCH_PARENT, MATCH_PARENT),
+        )
+    }
+
+    // ---- VPN consent ----------------------------------------------------------------------------
+
+    /**
+     * Opens the system "connection request" dialog when the engine asked for it: on the very
+     * first launch (automatic connection) or after the user pressed connect. It waits until the
+     * page is on screen so the user sees which app is asking and why.
+     */
+    private fun maybeAskForConsent() {
+        if (!pageReady || !vpn.takeConsentRequest()) return
+        lifecycleScope.launch {
+            delay(CONSENT_DELAY_MS)
+            withResumed { launchConsentDialog() }
+        }
+    }
+
+    private fun launchConsentDialog() {
+        val intent = try {
+            VpnService.prepare(this)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "VpnService.prepare failed", e)
+            vpn.onConsentUnavailable()
+            return
+        }
+        if (intent == null) {
+            vpn.onConsentResult(granted = true)
+            return
+        }
+        try {
+            consentLauncher.launch(intent)
+            vpn.onConsentDialogShown()
+        } catch (e: ActivityNotFoundException) {
+            vpn.onConsentUnavailable()
+        }
+    }
+
+    // ---- Links ------------------------------------------------------------------------------------
+
+    /** Opens a link outside the app. Only web and mail links are accepted. */
+    fun openExternal(url: String) {
+        val uri = url.toUri()
+        if (uri.scheme?.lowercase() !in EXTERNAL_SCHEMES) return
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+        } catch (e: ActivityNotFoundException) {
+            Toast.makeText(this, R.string.no_app_for_link, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    /**
+     * Handles strekoza://connect?server=...&key=... links. Any web page can fire such a link, and
+     * the server it names would carry all of the device's traffic, so nothing changes until the
+     * user has confirmed the exact host.
+     */
+    private fun handleInvite(intent: Intent?) {
+        val data = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.data ?: return
+        if (!data.scheme.equals(Invite.DEEP_LINK_SCHEME, ignoreCase = true)) return
+        val server = Invite.parse(data.toString())
+        if (server == null) {
+            Toast.makeText(this, R.string.invite_invalid, Toast.LENGTH_LONG).show()
+            return
+        }
+        confirmInvite(server)
+    }
+
+    private fun confirmInvite(server: ServerRef) {
+        val message = buildString {
+            append(getString(R.string.invite_message, server.displayHost))
+            if (server.url.startsWith("http://")) append("\n\n").append(getString(R.string.invite_insecure))
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(R.string.invite_title)
+            .setMessage(message)
+            .setPositiveButton(R.string.invite_confirm) { _, _ -> vpn.useServer(server) }
+            .setNegativeButton(R.string.cancel, null)
+            .show()
+    }
+
+    private companion object {
+        const val TAG = "Strekoza/Main"
+        const val APP_URL = "https://${WebViewAssetLoader.DEFAULT_DOMAIN}/assets/app/index.html"
+        const val STATE_PUSH_INTERVAL_MS = 2_000L
+        const val CONSENT_DELAY_MS = 900L
+        val EXTERNAL_SCHEMES = setOf("https", "http", "mailto")
+    }
+}

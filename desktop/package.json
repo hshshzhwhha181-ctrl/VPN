@@ -1,0 +1,32 @@
+{
+  "name": "strekoza-vpn",
+  "productName": "Strekoza VPN",
+  "version": "1.0.0",
+  "description": "Strekoza VPN desktop client for Windows and Linux",
+  "private": true,
+  "license": "UNLICENSED",
+  "author": "Strekoza VPN <support@strekoza.invalid>",
+  "homepage": "https://strekoza.invalid",
+  "main": "src/main.js",
+  "desktopName": "strekoza-vpn.desktop",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"test/*.test.js\"",
+    "lint": "eslint .",
+    "icons": "electron scripts/make-icons.js",
+    "build-config": "node scripts/write-build-config.js",
+    "fetch:wireguard": "node scripts/fetch-wireguard-msi.js",
+    "dist:win": "npm run build-config && npm run fetch:wireguard && electron-builder --win nsis --x64",
+    "dist:linux": "npm run build-config && electron-builder --linux AppImage deb"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0",
+    "eslint": "10.17.0",
+    "globals": "17.15.1"
+  }
+}

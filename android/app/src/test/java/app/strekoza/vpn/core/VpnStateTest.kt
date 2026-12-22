@@ -1,0 +1,178 @@
+package app.strekoza.vpn.core
+
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VpnStateTest {
+    private val url = Fixtures.SERVER_URL
+    private val idle = VpnState(status = Status.DISCONNECTED, server = ServerInfo(url = url))
+    private val error = VpnError("network", "Нет связи с сервером.")
+
+    private fun VpnState.on(vararg events: Event): VpnState = events.fold(this, ::reduce)
+
+    @Test
+    fun happyPath() {
+        val enrollment = Fixtures.enrollment()
+        val connecting = idle.on(Event.SessionStarted, Event.Enrolled(enrollment))
+        assertEquals(Status.CONNECTING, connecting.status)
+        assertEquals(ServerInfo(url, "Стрекоза", "Амстердам", "vpn.example.com:51820"), connecting.server)
+        assertEquals("10.66.0.7", connecting.assignedIp)
+        assertNull(connecting.connectedSince)
+
+        val connected = connecting.on(Event.Traffic(10, 20, 5_000), Event.Connected(6_000))
+        assertEquals(Status.CONNECTED, connected.status)
+        assertEquals(6_000L, connected.connectedSince)
+        assertEquals(10L, connected.rxBytes)
+        assertEquals(20L, connected.txBytes)
+        assertEquals(5_000L, connected.lastHandshake)
+
+        val stopping = connected.on(Event.Disconnecting)
+        assertEquals(Status.DISCONNECTING, stopping.status)
+        val stopped = stopping.on(Event.Disconnected)
+        assertEquals(Status.DISCONNECTED, stopped.status)
+        assertNull(stopped.connectedSince)
+        assertNull(stopped.lastHandshake)
+        // The server stays known and the last totals stay visible after disconnecting.
+        assertEquals("Стрекоза", stopped.server.name)
+        assertEquals(10L, stopped.rxBytes)
+    }
+
+    @Test
+    fun connectedIsReportedOnceAndKeepsItsTimestamp() {
+        val connected = idle.on(Event.SessionStarted, Event.Connected(1_000))
+        assertSame(connected, connected.on(Event.Connected(9_000)))
+    }
+
+    @Test
+    fun newSessionStartsCountersFromZero() {
+        val first = idle.on(Event.SessionStarted, Event.Connected(1), Event.Traffic(500, 600, 1), Event.Disconnected)
+        assertEquals(500L, first.rxBytes)
+        val second = first.on(Event.SessionStarted)
+        assertEquals(0L, second.rxBytes)
+        assertEquals(0L, second.txBytes)
+    }
+
+    @Test
+    fun reconnectingClearsTheSessionClockButKeepsTotals() {
+        val connected = idle.on(Event.SessionStarted, Event.Connected(1_000), Event.Traffic(7, 8, 900))
+        val reconnecting = connected.on(Event.Reconnecting)
+        assertEquals(Status.CONNECTING, reconnecting.status)
+        assertNull(reconnecting.connectedSince)
+        assertEquals(7L, reconnecting.rxBytes)
+        assertEquals(Status.CONNECTED, reconnecting.on(Event.Connected(2_000)).status)
+        assertEquals(2_000L, reconnecting.on(Event.Connected(2_000)).connectedSince)
+    }
+
+    @Test
+    fun failureShowsTheErrorAndRetryClearsIt() {
+        val failed = idle.on(Event.SessionStarted, Event.Failed(error))
+        assertEquals(Status.ERROR, failed.status)
+        assertEquals(error, failed.error)
+        assertNull(failed.connectedSince)
+
+        val retrying = failed.on(Event.Reconnecting)
+        assertEquals(Status.CONNECTING, retrying.status)
+        assertNull(retrying.error)
+
+        assertNull(failed.on(Event.SessionStarted).error)
+        assertEquals(Status.DISCONNECTED, failed.on(Event.Disconnecting, Event.Disconnected).status)
+    }
+
+    @Test
+    fun permissionRequired() {
+        val waiting = idle.on(Event.SessionStarted, Event.PermissionRequired)
+        assertEquals(Status.PERMISSION, waiting.status)
+        assertEquals(Status.CONNECTING, waiting.on(Event.SessionStarted).status)
+    }
+
+    @Test
+    fun lateEventsFromAnEndedSessionAreIgnored() {
+        assertSame(idle, idle.on(Event.Traffic(1, 2, 3)))
+        assertSame(idle, idle.on(Event.Connected(5)))
+        assertSame(idle, idle.on(Event.Reconnecting))
+        assertSame(idle, idle.on(Event.Disconnecting))
+        val other = Fixtures.enrollment().copy(serverUrl = "https://other.example.com")
+        assertSame(idle, idle.on(Event.Enrolled(other)))
+    }
+
+    @Test
+    fun setupStateOnlyLeavesWhenAServerIsSet() {
+        val setup = VpnState(status = Status.SETUP)
+        assertSame(setup, setup.on(Event.SessionStarted))
+        assertSame(setup, setup.on(Event.PermissionRequired))
+        assertSame(setup, setup.on(Event.Disconnected))
+        assertEquals(Status.SETUP, setup.on(Event.Failed(error)).status)
+
+        val rejected = setup.on(Event.InputRejected(error))
+        assertEquals(Status.SETUP, rejected.status)
+        assertEquals(error, rejected.error)
+
+        val configured = rejected.on(Event.ServerChanged(url))
+        assertEquals(Status.DISCONNECTED, configured.status)
+        assertNull(configured.error)
+        assertEquals(url, configured.server.url)
+    }
+
+    @Test
+    fun changingTheServerDropsEverythingAboutTheOldOne() {
+        val connected = idle.on(Event.SessionStarted, Event.Enrolled(Fixtures.enrollment()), Event.Connected(1), Event.Traffic(5, 6, 1))
+            .on(Event.AutoConnectChanged(false))
+        val changed = connected.on(Event.ServerChanged("https://other.example.com"))
+        assertEquals(VpnState(status = Status.DISCONNECTED, autoConnect = false, server = ServerInfo(url = "https://other.example.com")), changed)
+        assertEquals(Status.SETUP, changed.on(Event.ServerChanged(null)).status)
+    }
+
+    @Test
+    fun autoConnectToggleTouchesNothingElse() {
+        val connected = idle.on(Event.SessionStarted, Event.Connected(1))
+        assertEquals(connected.copy(autoConnect = false), connected.on(Event.AutoConnectChanged(false)))
+    }
+
+    @Test
+    fun jsonMatchesTheContract() {
+        val json = idle.on(Event.SessionStarted, Event.Enrolled(Fixtures.enrollment()), Event.Traffic(1, 2, 3_000), Event.Connected(4_000))
+            .toJson("1.2.3")
+        assertEquals(
+            setOf("status", "error", "autoConnect", "connectedSince", "rxBytes", "txBytes", "lastHandshake", "server", "assignedIp", "appVersion", "platform"),
+            json.keys().asSequence().toSet(),
+        )
+        assertEquals("connected", json.getString("status"))
+        assertTrue(json.isNull("error"))
+        assertEquals(true, json.getBoolean("autoConnect"))
+        assertEquals(4_000L, json.getLong("connectedSince"))
+        assertEquals(1L, json.getLong("rxBytes"))
+        assertEquals(2L, json.getLong("txBytes"))
+        assertEquals(3_000L, json.getLong("lastHandshake"))
+        assertEquals("10.66.0.7", json.getString("assignedIp"))
+        assertEquals("1.2.3", json.getString("appVersion"))
+        assertEquals("android", json.getString("platform"))
+        val server = json.getJSONObject("server")
+        assertEquals(setOf("url", "name", "location", "endpoint"), server.keys().asSequence().toSet())
+        assertEquals(url, server.getString("url"))
+    }
+
+    @Test
+    fun jsonUsesExplicitNullsAndEscapesHostileText() {
+        val setup = VpnState(status = Status.SETUP).toJson("1.0.0")
+        for (key in listOf("error", "connectedSince", "lastHandshake", "assignedIp")) assertTrue(key, setup.isNull(key) && setup.has(key))
+        for (key in listOf("url", "name", "location", "endpoint")) assertTrue(key, setup.getJSONObject("server").isNull(key))
+
+        val hostile = "\"); alert(1); (\"</script>\n\u2028"
+        val text = idle.on(Event.Failed(VpnError("x", hostile))).toJson("1.0.0").toString()
+        // Still one valid JSON document, and the text comes back unchanged.
+        assertEquals(hostile, JSONObject(text).getJSONObject("error").getString("message"))
+        assertTrue(!text.contains('\n'))
+    }
+
+    @Test
+    fun statusWireNamesMatchTheContract() {
+        assertEquals(
+            listOf("setup", "permission", "disconnected", "connecting", "connected", "disconnecting", "error"),
+            Status.entries.map { it.wire },
+        )
+    }
+}

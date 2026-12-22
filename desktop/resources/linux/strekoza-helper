@@ -1,0 +1,260 @@
+#!/bin/sh
+# Strekoza VPN root helper.
+#
+# This script is the only code of the product that runs as root on Linux.
+# It manages exactly one WireGuard tunnel (wg-quick@strekoza) and nothing else.
+#
+#   install on|off      first-time setup; config on stdin; "on" enables start at boot
+#   write-config        replace the tunnel config; config on stdin
+#   up | down           (re)start / stop the tunnel unit
+#   autostart on|off    enable / disable start at boot
+#   stats               print "<latest handshake> <rx bytes> <tx bytes>"
+#   remove              stop the tunnel and delete everything this script installed
+#
+# "install" is run once through pkexec from the application's own copy and asks
+# for administrator authentication. It installs this file to a root-owned path
+# together with a polkit action that lets the active local user run it without
+# a password. Because of that every action below must be safe to hand to an
+# unprivileged user: no action takes a path, a unit name or a command from the
+# caller, and the config is accepted only through the allow-list parser, which
+# admits no key that makes wg-quick run a command (PreUp, PostUp, PreDown,
+# PostDown) or touch other state (SaveConfig, Table, FwMark).
+#
+# What such a user still can do is point this machine's traffic at a WireGuard
+# peer of their choice. That is the same trust NetworkManager places in active
+# local users for system VPN connections.
+
+set -eu
+LC_ALL=C
+export LC_ALL
+
+TUNNEL=strekoza
+UNIT="wg-quick@${TUNNEL}.service"
+INSTALLED_PATH=/usr/local/lib/strekoza/strekoza-helper
+
+die() {
+  printf 'strekoza-helper: %s\n' "$1" >&2
+  exit 2
+}
+
+# Test hook: with STREKOZA_HELPER_TEST_ROOT set, every file lands under that
+# directory and system commands come from the caller's PATH. pkexec always sets
+# PKEXEC_UID and passes no caller-controlled environment, so the hook cannot be
+# reached through the privileged entry point.
+if [ -n "${STREKOZA_HELPER_TEST_ROOT:-}" ] && [ -z "${PKEXEC_UID:-}" ]; then
+  ROOT=$STREKOZA_HELPER_TEST_ROOT
+else
+  ROOT=
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+  export PATH
+  [ "$(id -u)" -eq 0 ] || die "must be run as root"
+fi
+
+CONF_DIR=$ROOT/etc/wireguard
+CONF=$CONF_DIR/$TUNNEL.conf
+INSTALLED=$ROOT$INSTALLED_PATH
+POLICY=$ROOT/usr/share/polkit-1/actions/app.strekoza.vpn.policy
+TMP_CONF=
+
+cleanup() {
+  [ -z "$TMP_CONF" ] || rm -f "$TMP_CONF"
+}
+trap cleanup EXIT
+
+have() {
+  command -v "$1" >/dev/null 2>&1
+}
+
+# check_value SECTION KEY VALUE - the allow-list of config keys and their alphabets.
+check_value() {
+  case "$1/$2" in
+    '[Interface]/PrivateKey' | '[Peer]/PublicKey' | '[Peer]/PresharedKey')
+      [ "${#3}" -eq 44 ] || die "bad key length in $2"
+      case $3 in *[!A-Za-z0-9+/=]*) die "bad characters in $2" ;; esac
+      ;;
+    '[Interface]/Address' | '[Interface]/DNS' | '[Peer]/AllowedIPs')
+      [ "${#3}" -le 400 ] || die "value of $2 is too long"
+      case $3 in '' | *[!0-9A-Fa-f.:/,\ ]*) die "bad address list in $2" ;; esac
+      ;;
+    '[Interface]/MTU' | '[Peer]/PersistentKeepalive')
+      [ "${#3}" -le 5 ] || die "bad number in $2"
+      case $3 in '' | *[!0-9]*) die "bad number in $2" ;; esac
+      ;;
+    '[Peer]/Endpoint')
+      [ "${#3}" -le 270 ] || die "endpoint is too long"
+      case $3 in '' | *[!]A-Za-z0-9.:[-]*) die "bad endpoint" ;; esac
+      ;;
+    *)
+      die "key is not allowed: $2"
+      ;;
+  esac
+}
+
+# read_config FILE - validate the config on stdin and write it to FILE.
+# Accepted lines: empty, "[Interface]", "[Peer]" (once each) and "Key = value"
+# with a key allowed in the current section (once each). Anything else aborts.
+read_config() {
+  section=
+  seen=' '
+  count=0
+  : >"$1"
+  while IFS= read -r line || [ -n "$line" ]; do
+    count=$((count + 1))
+    [ "$count" -le 32 ] || die "config is too long"
+    [ "${#line}" -le 512 ] || die "config line is too long"
+    case $line in
+      '') ;;
+      '[Interface]' | '[Peer]')
+        case $seen in *" $line "*) die "duplicate section $line" ;; esac
+        section=$line
+        seen="$seen$line "
+        ;;
+      *' = '*)
+        key=${line%% = *}
+        check_value "$section" "$key" "${line#* = }"
+        case $seen in *" $section/$key "*) die "duplicate key $key" ;; esac
+        seen="$seen$section/$key "
+        ;;
+      *)
+        die "unexpected line in config"
+        ;;
+    esac
+    printf '%s\n' "$line" >>"$1"
+  done
+  for required in '[Interface]/PrivateKey' '[Interface]/Address' '[Peer]/PublicKey' '[Peer]/Endpoint' '[Peer]/AllowedIPs'; do
+    case $seen in *" $required "*) ;; *) die "missing $required" ;; esac
+  done
+}
+
+write_config() {
+  mkdir -p "$CONF_DIR"
+  chmod 700 "$CONF_DIR"
+  umask 077
+  TMP_CONF=$(mktemp "$CONF_DIR/.$TUNNEL.XXXXXX")
+  read_config "$TMP_CONF"
+  mv -f "$TMP_CONF" "$CONF"
+  TMP_CONF=
+}
+
+pkg_install() {
+  if have apt-get; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$1" \
+      || { apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "$1"; }
+  elif have dnf; then
+    dnf install -y "$1"
+  elif have pacman; then
+    pacman -S --noconfirm --needed "$1"
+  elif have zypper; then
+    zypper --non-interactive install "$1"
+  else
+    return 1
+  fi
+}
+
+ensure_engine() {
+  have wg-quick || pkg_install wireguard-tools >&2 || true
+  have wg-quick || exit 20
+}
+
+# wg-quick applies the DNS line through resolvconf(8), which many desktop
+# installs lack. With systemd-resolved, resolvectl provides that interface when
+# it is invoked under the name "resolvconf"; otherwise openresolv is installed.
+ensure_resolvconf() {
+  have resolvconf && return 0
+  if have resolvectl && systemctl is-active --quiet systemd-resolved.service; then
+    mkdir -p "$ROOT/usr/local/sbin"
+    ln -sf "$(command -v resolvectl)" "$ROOT/usr/local/sbin/resolvconf"
+  else
+    pkg_install openresolv >&2 || true
+  fi
+  have resolvconf || exit 21
+}
+
+write_policy() {
+  mkdir -p "$(dirname "$POLICY")"
+  cat >"$POLICY" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Strekoza VPN</vendor>
+  <action id="app.strekoza.vpn.helper">
+    <description>Manage the Strekoza VPN tunnel</description>
+    <description xml:lang="ru">Управление туннелем «Стрекоза VPN»</description>
+    <message>Authentication is required to manage the Strekoza VPN tunnel</message>
+    <message xml:lang="ru">Для управления туннелем «Стрекоза VPN» нужно подтверждение</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>yes</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">$INSTALLED_PATH</annotate>
+  </action>
+</policyconfig>
+EOF
+  chmod 644 "$POLICY"
+}
+
+set_autostart() {
+  case $1 in
+    on) systemctl --quiet enable "$UNIT" ;;
+    off) systemctl --quiet disable "$UNIT" ;;
+    *) die "autostart expects on or off" ;;
+  esac
+}
+
+do_install() {
+  case ${1:-} in on | off) ;; *) die "install expects on or off" ;; esac
+  # The installed copy is callable without a password, so it must not be able
+  # to install packages: first-time setup is only reachable from the
+  # application's copy, which pkexec runs after administrator authentication.
+  [ "$(readlink -f "$0")" != "$(readlink -f "$INSTALLED" || true)" ] || die "install must be run from the application copy"
+  [ -d "$ROOT/run/systemd/system" ] || exit 22
+  write_config
+  ensure_engine
+  if grep -q '^DNS = ' "$CONF"; then ensure_resolvconf; fi
+  write_policy
+  set_autostart "$1"
+  systemctl restart "$UNIT" || exit 23
+  # Installed last: the application takes its presence as "setup is complete".
+  mkdir -p "$(dirname "$INSTALLED")"
+  install -m 755 "$0" "$INSTALLED.new"
+  mv -f "$INSTALLED.new" "$INSTALLED"
+}
+
+do_remove() {
+  systemctl stop "$UNIT" || true
+  systemctl --quiet disable "$UNIT" || true
+  rm -f "$CONF" "$POLICY" "$INSTALLED"
+  rmdir "$(dirname "$INSTALLED")" 2>/dev/null || true
+}
+
+case ${1:-} in
+  install)
+    do_install "${2:-}"
+    ;;
+  write-config)
+    write_config
+    ;;
+  up)
+    # restart, not start: the unit stays "active" when its interface was
+    # removed behind its back, and start would then do nothing.
+    systemctl restart "$UNIT" || exit 23
+    ;;
+  down)
+    systemctl stop "$UNIT"
+    ;;
+  autostart)
+    set_autostart "${2:-}"
+    ;;
+  stats)
+    # Field 5-7 of the peer line; the keys in the dump are never printed.
+    wg show "$TUNNEL" dump | awk -F '\t' 'NR == 2 { print $5, $6, $7 }'
+    ;;
+  remove)
+    do_remove
+    ;;
+  *)
+    die "unknown action"
+    ;;
+esac

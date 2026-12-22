@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Cleartext HTTP is permitted on purpose. The only request this app makes is the enrollment call
+  to the VPN server chosen by its owner, and owners may run a server that has an IP address but no
+  domain name, hence no TLS certificate. Invite links default to https; http is used only when it
+  is spelled out. The trade-off: over http the enroll key and the returned tunnel parameters can
+  be read or replaced on the way. Building the app with VPN_SERVER_PUBKEY pins the server's
+  WireGuard key, so a substituted response is refused and traffic cannot be redirected.
+-->
+<network-security-config xmlns:tools="http://schemas.android.com/tools">
+    <base-config
+        cleartextTrafficPermitted="true"
+        tools:ignore="InsecureBaseConfiguration">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

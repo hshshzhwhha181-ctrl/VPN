@@ -1,0 +1,4 @@
+# The repository root ignores every build/ directory; this one holds icon sources
+# and installer resources that the packaging step needs.
+!/build/
+/dist/
