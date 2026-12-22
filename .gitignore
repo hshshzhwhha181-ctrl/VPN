@@ -16,3 +16,4 @@ local.properties
 /desktop/resources/vendor/
 .DS_Store
 *.log
+/android/libs/*.aar
