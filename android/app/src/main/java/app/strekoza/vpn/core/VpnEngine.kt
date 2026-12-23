@@ -590,14 +590,15 @@ class VpnEngine(
 
         fun probedWithin(ms: Long, nowUptime: Long): Boolean = probedAtUptime.let { it != null && nowUptime - it <= ms }
 
+        /** Fills in what no answer of this process has told: a stored enrollment may be old. */
         fun describe(enrollment: Enrollment) {
-            enrollment.serverName?.let { name = it }
-            enrollment.serverLocation?.let { location = it }
+            name = name ?: enrollment.serverName
+            location = location ?: enrollment.serverLocation
             endpoint = enrollment.endpoint
         }
     }
 
-    private fun record(url: String): ServerRecord = records.getOrPut(url) { ServerRecord().apply { location = bakedLocations[url] } }
+    private fun record(url: String): ServerRecord = records.getOrPut(url) { ServerRecord() }
 
     /** The servers everything else is derived from: the user's own choice, else the baked-in list. */
     private fun rootServers(): List<ServerRef> = platform.customServer?.let(::listOf) ?: bakedServers
@@ -630,11 +631,16 @@ class VpnEngine(
     private fun showIdleServer() {
         val server = idleServer() ?: return
         dispatch(Event.ActiveServer(describe(server.url)))
-        enrollments.get(server.url, loadIdentity().publicKey.toBase64())?.let { dispatch(Event.Enrolled(it)) }
+        enrollments.get(server.url, loadIdentity().publicKey.toBase64())?.let(::showEnrolled)
+    }
+
+    private fun showEnrolled(enrollment: Enrollment) {
+        record(enrollment.serverUrl).describe(enrollment)
+        dispatch(Event.Enrolled(enrollment, describe(enrollment.serverUrl)))
     }
 
     private fun describe(url: String): ServerInfo =
-        record(url).let { ServerInfo(url = url, name = it.name, location = it.location, endpoint = it.endpoint) }
+        record(url).let { ServerInfo(url = url, name = it.name, location = it.location ?: bakedLocations[url], endpoint = it.endpoint) }
 
     private fun publishServers() {
         val now = platform.uptimeMs()
@@ -643,7 +649,7 @@ class VpnEngine(
             ServerEntry(
                 url = server.url,
                 name = record.name,
-                location = record.location,
+                location = record.location ?: bakedLocations[server.url],
                 latencyMs = record.latencyMs,
                 status = when {
                     server.url == activeUrl -> ServerStatus.ACTIVE
@@ -1383,8 +1389,7 @@ class VpnEngine(
         publishServers()
 
         var enrollment = enrollments.get(server.url, keys.publicKey.toBase64()) ?: enroll(server, keys)
-        record.describe(enrollment)
-        dispatch(Event.Enrolled(enrollment))
+        showEnrolled(enrollment)
         if (adopt && tunnelIsUp) signals.trySend(Signal.POKE) else tunnelUp(keys, enrollment)
 
         val monitor = HandshakeMonitor()
@@ -1504,9 +1509,8 @@ class VpnEngine(
                     // Otherwise the server may have forgotten this device: ask once more.
                     else -> {
                         enrollment = reenroll(server, keys, enrollment, timeoutMs = if (everConnected) REENROLL_TIMEOUT_MS else Long.MAX_VALUE)
-                        record.describe(enrollment)
                         serverKey = Key.fromBase64(enrollment.serverPublicKey)
-                        dispatch(Event.Enrolled(enrollment))
+                        showEnrolled(enrollment)
                         monitor.reset()
                         phase = Phase.REENROLLED
                         deadline = platform.uptimeMs() + handshakeWaitMs(everConnected)

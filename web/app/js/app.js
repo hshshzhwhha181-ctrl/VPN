@@ -305,6 +305,8 @@
     setText(el.timer, since ? Model.formatDuration(Date.now() - since) : '');
   }
 
+  var reached = 0;               // the part of the line that was cipher in this attempt
+
   function renderTele(state) {
     var connected = state.status === 'connected';
     updateRates(state);
@@ -312,14 +314,21 @@
     // The more traffic, the livelier the cipher; no figures
     var seen = Model.seen(state);
     var busy = Strekoza.Neon.level(Math.max(rates.rx, rates.tx));
+    var share = seen ? seen.share : 0;
+    if (state.status === 'connecting' && !state.step) {
+      share = Math.max(share, reached);   // between two steps nothing is lost
+    }
+    reached = state.status === 'connecting' ? share : 0;
     el.wireCell.classList.toggle('is-mute', !seen);
-    if (seen) {
+    if (!seen) {
+      wire.show({ plain: '', share: 0, busy: 0 });
+    } else {
       setText(el.wireName, seen.label);
-      wire.show({ plain: seen.plain, share: seen.share, busy: connected ? 0.03 + busy * 0.3 : 0.45 });
+      wire.show({ plain: seen.plain, share: share, busy: connected ? 0.03 + busy * 0.3 : 0.45 });
       setText(el.wireWords, connected ? 'только шифр' : seen.plain);
     }
     if (scene) {
-      scene.key(seen ? seen.share : 0);
+      scene.key(share);
     }
     if (connected && !timerId) {
       timerId = global.setInterval(renderTimer, 1000);
@@ -383,20 +392,21 @@
     setText(el.infoServer, place.line);
     setText(el.infoHandshake, state.status === 'connected' && state.lastHandshake ? Model.formatAgo(Date.now() - state.lastHandshake) : DASH);
     setText(el.infoVersion, demo ? 'демо' : (state.appVersion || DASH));
-    // A site without a domain would show its address in the browser
-    el.openSite.hidden = !state.server.url || /^https?:\/\/(\[|[\d.]+(:|\/|$))/.test(state.server.url);
+    el.openSite.hidden = !Model.hasSite(state.server.url);
   }
 
   // The row on the main screen: the server in use, or the one a connection would start with
   function renderRoute(state, newSample) {
-    var place = placeOf(state.server);
     var connected = state.status === 'connected';
-    var entry = state.servers.filter(function (server) { return server.url === state.server.url; })[0];
+    var row = Model.describe(state.servers, placeOf).filter(function (item) { return item.server.url === state.server.url; })[0];
+    var entry = row && row.server;
+    var place = row ? row.place : placeOf(state.server);
+    var sub = row ? row.sub : place.sub;
     var measured = entry && entry.status !== 'down' ? entry.latencyMs : null;
     setFlag(el.routeFlag, place.cc);
     setDecoded(el.routeTitle, place.title);
-    setDecoded(el.routeSub, place.sub, 0.08);
-    el.routeSub.hidden = !place.sub;
+    setDecoded(el.routeSub, sub, 0.08);
+    el.routeSub.hidden = !sub;
     el.routeMode.hidden = chosenUrl(state) !== '';
     var live = connected && state.pingAt !== null;
     setMs(el.routeMs, live ? state.pingMs : measured);
@@ -674,7 +684,7 @@
       switching: moving.switching,
       restoring: moving.restoring,
       mouse: !coarsePointer,
-      line: place.cc ? place.line : state.server.location || ''
+      line: place.cc ? place.line : Model.label(state.server.location) || ''
     });
 
     body.setAttribute('data-status', words.look);
@@ -712,7 +722,7 @@
     var bypass = words.help && state.bypassRoute;
     var retrying = !!state.error && state.error.retrying;
     el.tele.hidden = words.help || words.update;
-    el.act.hidden = !words.help && !(words.update && state.server.url);
+    el.act.hidden = !words.help && !(words.update && Model.hasSite(state.server.url));
     el.act.classList.toggle('is-checking', !!state.checking);
     el.actLine.hidden = !words.help || bypass || !retrying;
     el.bypassBtn.hidden = !bypass;

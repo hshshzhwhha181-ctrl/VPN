@@ -26,9 +26,9 @@ fun setting(name: String): String? =
 fun buildConfigString(value: String?): String =
     "\"" + (value ?: "").replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
-/** The comma-separated values of [listName] followed by the single value of its alias [singleName], without duplicates. */
+/** The comma-separated values of [listName] followed by the single value of its alias [singleName]. */
 fun settingList(listName: String, singleName: String): List<String> =
-    (setting(listName).orEmpty().split(',') + setting(singleName).orEmpty()).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    (setting(listName).orEmpty().split(',') + setting(singleName).orEmpty()).map { it.trim() }.filter { it.isNotEmpty() }
 
 // Baked-in client configuration. All of it is optional; without a server URL the result is a
 // developer build that starts in the "setup" state and asks for a server address.
@@ -37,7 +37,7 @@ fun settingList(listName: String, singleName: String): List<String> =
 //                       shows the flags before a server has answered
 //   VPN_ENROLL_KEY      the enroll key the fleet shares
 //   VPN_SERVER_PUBKEYS  server public keys the client accepts, comma-separated (VPN_SERVER_PUBKEY: one more)
-val vpnServerUrls = settingList("VPN_SERVER_URLS", "VPN_SERVER_URL").map { it.trimEnd('/') }.distinct().also { urls ->
+val vpnServerUrls = settingList("VPN_SERVER_URLS", "VPN_SERVER_URL").map { it.trimEnd('/') }.also { urls ->
     urls.forEach {
         if (!Regex("^https?://[^\\s/?#@,]+$").matches(it)) {
             throw GradleException("VPN_SERVER_URLS entries must look like https://host[:port], got: $it")

@@ -26,7 +26,7 @@ function listOf(value) {
 
 const unique = (items) => items.filter((item, index) => items.indexOf(item) === index);
 
-/** The places of the servers, by URL. */
+/** The places of the servers, by URL; serverUrls as given, before repeated ones are dropped. */
 function placesOf(value, serverUrls) {
   if (isPlainObject(value)) return value;
   const places = typeof value === 'string' && value ? value.split(',').map((place) => place.trim()) : [];
@@ -45,12 +45,13 @@ function placesOf(value, serverUrls) {
  */
 function normalizeBuildConfig(raw) {
   if (!isPlainObject(raw)) return {};
-  const serverUrls = unique([...listOf(raw.serverUrls), ...listOf(raw.serverUrl)].map((url) => normalizeServerUrl(url)));
+  const given = [...listOf(raw.serverUrls), ...listOf(raw.serverUrl)].map((url) => normalizeServerUrl(url));
+  const serverUrls = unique(given);
   if (serverUrls.length === 0) return {};
   if (serverUrls.length > MAX_KNOWN_SERVERS) throw new Error(`at most ${MAX_KNOWN_SERVERS} servers can be baked in`);
   const serverPublicKeys = unique([...listOf(raw.serverPublicKeys), ...listOf(raw.serverPublicKey)]);
   if (!serverPublicKeys.every(isKey)) throw new Error('VPN_SERVER_PUBKEYS holds something that is not a server public key');
-  const serverLocations = placesOf(raw.serverLocations, serverUrls);
+  const serverLocations = placesOf(raw.serverLocations, given);
   return {
     serverUrls,
     enrollKey: cleanKey(raw.enrollKey ?? null),

@@ -175,7 +175,11 @@ sealed interface Event {
     data object SessionStarted : Event
     /** The OS VPN consent is missing; the session cannot continue without the user. */
     data object PermissionRequired : Event
-    data class Enrolled(val enrollment: Enrollment) : Event
+    /** @param server how to show it: the enrollment may be old, the server may have said more since */
+    data class Enrolled(
+        val enrollment: Enrollment,
+        val server: ServerInfo = enrollment.run { ServerInfo(serverUrl, serverName, serverLocation, endpoint) },
+    ) : Event
     data class Connected(val atMs: Long) : Event
     /** The tunnel lost its peer, or a failed attempt is being retried. */
     data object Reconnecting : Event
@@ -227,15 +231,7 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
 
     is Event.Enrolled ->
         if (state.server.url != event.enrollment.serverUrl) state
-        else state.copy(
-            server = ServerInfo(
-                url = event.enrollment.serverUrl,
-                name = event.enrollment.serverName,
-                location = event.enrollment.serverLocation,
-                endpoint = event.enrollment.endpoint,
-            ),
-            assignedIp = event.enrollment.assignedIp,
-        )
+        else state.copy(server = event.server, assignedIp = event.enrollment.assignedIp)
 
     // An attempt may go on behind an error that has been explained already.
     is Event.Connected ->

@@ -304,8 +304,6 @@ class Controller {
   getState() {
     const known = this.#known();
     const current = this.#currentUrl(known);
-    const enrolled = current === null ? null : this.#data.enrollments[current]?.server;
-    const probed = current === null ? null : this.#probes.get(current);
     return {
       status: this.#status,
       error: this.#error,
@@ -320,9 +318,8 @@ class Controller {
       step: this.#status === 'connecting' ? this.#step : null,
       server: {
         url: current,
-        name: enrolled?.name ?? probed?.name ?? null,
-        location: enrolled?.location ?? probed?.location ?? this.#build.serverLocations?.[current] ?? null,
-        endpoint: enrolled?.endpoint ?? null,
+        ...this.#words(current),
+        endpoint: this.#data.enrollments[current]?.server.endpoint ?? null,
       },
       servers: this.#status === 'setup' ? [] : known.map((url) => this.#describeServer(url)),
       serverMode: this.#mode(known),
@@ -1378,9 +1375,18 @@ class Controller {
     return known[0] ?? null;
   }
 
-  #describeServer(url) {
+  /** What the server was last heard to say about itself, else what the build knows. */
+  #words(url) {
     const probed = this.#probes.get(url);
     const enrolled = this.#data.enrollments[url]?.server;
+    return {
+      name: probed?.name || enrolled?.name || null,
+      location: probed?.location || enrolled?.location || this.#build.serverLocations?.[url] || null,
+    };
+  }
+
+  #describeServer(url) {
+    const probed = this.#probes.get(url);
     const inUse = url === this.#activeUrl && (this.#status === 'connected' || this.#status === 'connecting');
     // A server that failed is "down" until it answers a later probe. Answering
     // makes it "available" to look at and to pick by hand; its cooldown still
@@ -1392,8 +1398,7 @@ class Controller {
     else if (probed?.ok === true) status = 'available';
     return {
       url,
-      name: probed?.name ?? enrolled?.name ?? null,
-      location: probed?.location ?? enrolled?.location ?? this.#build.serverLocations?.[url] ?? null,
+      ...this.#words(url),
       latencyMs: probed?.latencyMs ?? null,
       latencyAt: probed?.latencyAt ?? null,
       status,

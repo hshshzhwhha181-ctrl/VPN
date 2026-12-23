@@ -251,9 +251,13 @@ body {
 }
 
 /* A letter that has not been deciphered yet keeps its place, a digit stands over it */
+.cx-words,
+.cx {
+  font-style: normal;
+}
+
 .cx {
   position: relative;
-  font-style: normal;
   visibility: hidden;
 }
 
@@ -293,6 +297,7 @@ body {
   font-size: var(--fs-small);
   line-height: 1.42;
   text-wrap: pretty;
+  text-shadow: 0 0 3px #000, 0 0 8px #000, 0 0 16px #000;   /* digits pass behind it */
 }
 
 /* A round question mark: the disc is 32px, the touch area 44px */
@@ -953,7 +958,6 @@ body {
 /* The words of the line turn into cipher and back (cipher.js) */
 .wire {
   height: 24px;
-  padding-top: 0;
 }
 
 .wire__line {
@@ -965,8 +969,8 @@ body {
   font-weight: 500;
   line-height: 24px;
   white-space: pre;
-  -webkit-mask-image: linear-gradient(90deg, #000 72%, transparent);
-  mask-image: linear-gradient(90deg, #000 72%, transparent);
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 36px), transparent);
 }
 
 .app[data-status="connecting"] .wire__line,

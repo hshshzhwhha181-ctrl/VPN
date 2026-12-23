@@ -50,16 +50,23 @@
 
   /* ---- Servers -------------------------------------------------------------- */
 
-  // Addresses are never shown. A name that is one (12.0.0.1, vpn.example.com, [::1]:443)
-  // counts as no name.
+  // Addresses are never shown. Words that are one or hold one (12.0.0.1, vpn.example.com,
+  // [::1]:443) count as no words; "St. Gallen" and "Узел 2.0" are none.
   function label(text) {
     var words = (text || '').trim();
-    var address = /(\d{1,3}\.){3}\d{1,3}/.test(words) || (!/\s/.test(words) && /[^.]\.[^.]|:/.test(words));
+    var address = /(\d{1,3}\.){3}\d|[^\s.]{2}\.[^\s.]{2}|:\S*:|:\d/.test(words) ||
+      (!/\s/.test(words) && /[^.]\.[^.]|:/.test(words));
     return address ? null : words || null;
   }
 
-  // Where a server is, in Russian. An unknown place keeps the words of its owner, and
-  // `nameless` tells that there are none. geo: Strekoza.Geo or null.
+  // Has the server a site to send people to? Without a domain the browser would show
+  // its address.
+  function hasSite(url) {
+    return !!url && !/^https?:\/\/(\[|[\d.]+(:|\/|$))/i.test(url);
+  }
+
+  // Where a server is, in Russian. An unknown place keeps the words of its owner.
+  // geo: Strekoza.Geo or null.
   function place(server, geo) {
     var found = null;
     if (geo && (server.location || server.name)) {
@@ -74,8 +81,7 @@
         sub: city,
         line: found.country + (city ? ', ' + city : ''),
         lat: typeof found.lat === 'number' ? found.lat : null,
-        lon: typeof found.lon === 'number' ? found.lon : null,
-        nameless: false
+        lon: typeof found.lon === 'number' ? found.lon : null
       };
     }
     var where = label(server.location);
@@ -87,30 +93,44 @@
       sub: where && name ? name : '',
       line: title,
       lat: null,
-      lon: null,
-      nameless: !where && !name && !!server.url
+      lon: null
     };
+  }
+
+  // The servers in the order of the native, each as { server, place, sub }. Those that would
+  // look the same are told apart by their names, or by numbers when the names do not do it.
+  // A number stays with its server, whatever becomes of the others.
+  function describe(servers, placeOf) {
+    var rows = servers.map(function (server) {
+      var place = placeOf(server);
+      return { server: server, place: place, sub: place.sub, look: place.title + '\n' + place.sub };
+    });
+    rows.forEach(function (row) {
+      var alike = rows.filter(function (other) { return other.look === row.look; });
+      if (alike.length < 2) {
+        return;
+      }
+      var names = alike.map(function (other) { return label(other.server.name); });
+      var named = names.every(function (name, index) { return name && names.indexOf(name) === index; });
+      var mark = named ? label(row.server.name) : String(alike.indexOf(row) + 1);
+      if (row.place.cc || row.sub) {
+        row.sub = row.sub ? row.sub + ' · ' + mark : mark;
+      } else {
+        var title = row.place.title + ' ' + mark;
+        row.place = Object.assign({}, row.place, { title: title, line: title });
+      }
+    });
+    return rows;
   }
 
   // Order of the list: as the native sends it, the silent ones last. A country
   // with several cities is one block under its name; every other server is a
-  // block of its own. Servers that look the same are told apart by their names, those
-  // without one by numbers.
+  // block of its own.
   function arrange(servers, placeOf) {
-    var alive = servers.filter(function (server) { return server.status !== 'down'; });
-    var rows = alive.concat(servers.filter(function (server) { return server.status === 'down'; })).map(function (server) {
-      return { server: server, place: placeOf(server) };
-    });
+    var rows = describe(servers, placeOf);
+    var isDown = function (row) { return row.server.status === 'down'; };
+    rows = rows.filter(function (row) { return !isDown(row); }).concat(rows.filter(isDown));
     var cities = {};             // cc -> the different cities of that country
-    var twins = {};              // cc + city -> number of servers there
-    var counted = {};            // ... and how many of them have got a number
-    var nameless = rows.filter(function (row) { return row.place.nameless; });
-    if (nameless.length > 1) {
-      nameless.forEach(function (row, index) {
-        var title = row.place.title + ' ' + (index + 1);
-        row.place = Object.assign({}, row.place, { title: title, line: title });
-      });
-    }
     rows.forEach(function (row) {
       var cc = row.place.cc;
       if (cc) {
@@ -118,7 +138,6 @@
         if (cities[cc].indexOf(row.place.sub) === -1) {
           cities[cc].push(row.place.sub);
         }
-        twins[cc + row.place.sub] = (twins[cc + row.place.sub] || 0) + 1;
       }
     });
     var blocks = [];
@@ -126,13 +145,7 @@
     rows.forEach(function (row) {
       var cc = row.place.cc;
       var grouped = !!cc && cities[cc].length > 1;
-      var sub = row.place.sub;
-      if (cc && twins[cc + sub] > 1) {
-        counted[cc + sub] = (counted[cc + sub] || 0) + 1;
-        var mark = label(row.server.name) || String(counted[cc + sub]);
-        sub = sub ? sub + ' · ' + mark : mark;
-      }
-      var item = { server: row.server, place: row.place, sub: sub };
+      var item = { server: row.server, place: row.place, sub: row.sub };
       if (grouped && byCountry.hasOwnProperty(cc)) {
         byCountry[cc].items.push(item);
         return;
@@ -228,7 +241,7 @@
     switch (error.code) {
       case 'update_required':
         // Nothing is broken and a repeat would not help: the picture is that of rest
-        return { chip: 'Нужно обновление', tone: '', a: 'Старая версия.', b: 'Обновите.', sub: error.message, label: COPY.disconnected.label, update: true, look: 'disconnected' };
+        return { chip: 'Нужно обновление', tone: '', a: 'Старая версия.', b: 'Обновите.', sub: hasSite(state.server.url) ? error.message : 'Новую версию попросите у того, кто дал вам приложение.', label: COPY.disconnected.label, update: true, look: 'disconnected' };
       case 'offline':
         return {
           a: 'Нет интернета.',
@@ -284,7 +297,8 @@
     return out;
   }
 
-  // What somebody who listens on the network can read. plain: the words without a tunnel;
+  // What somebody who listens on the network can read; apps that go past the VPN are read
+  // as ever, and then the line speaks of the tunnel only. plain: the words without a tunnel;
   // share: how much of them is cipher, one more part with each step that is over. null
   // after a failure: some clients then keep the tunnel shut, others do not.
   var STEP_SHARE = { servers: 0.12, key: 0.4, handshake: 0.7 };
@@ -293,6 +307,9 @@
     var line = { label: 'Сеть видит', plain: 'какие сайты вы открываете', share: 0 };
     if (state.status === 'connected') {
       line.share = 1;
+      if (state.bypassApps && state.bypassApps.enabled && state.bypassApps.count > 0) {
+        line.label = 'В туннеле';
+      }
     } else if (state.status === 'connecting') {
       line.label = 'Шифрую';
       line.share = STEP_SHARE[state.step] || STEP_SHARE.servers;
@@ -455,7 +472,10 @@
   var Model = {
     formatDuration: formatDuration,
     formatAgo: formatAgo,
+    label: label,
+    hasSite: hasSite,
     place: place,
+    describe: describe,
     arrange: arrange,
     signalLevel: signalLevel,
     reading: reading,

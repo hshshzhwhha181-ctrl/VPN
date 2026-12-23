@@ -38,10 +38,10 @@ test('figures: duration, time ago', () => {
 });
 
 test('place: Russian names, a city state once, unknown places in the words of their owner', () => {
-  assert.deepEqual(placeOf(server('Stockholm')), { cc: 'SE', title: 'Швеция', sub: 'Стокгольм', line: 'Швеция, Стокгольм', lat: 59.3, lon: 18.1, nameless: false });
+  assert.deepEqual(placeOf(server('Stockholm')), { cc: 'SE', title: 'Швеция', sub: 'Стокгольм', line: 'Швеция, Стокгольм', lat: 59.3, lon: 18.1 });
   assert.equal(placeOf(server('Singapore')).line, 'Сингапур');
   assert.equal(placeOf(server('SE')).line, 'Швеция');
-  assert.deepEqual(placeOf({ url: 'https://a.example.com', name: 'Домашний', location: 'Гараж' }), { cc: null, title: 'Гараж', sub: 'Домашний', line: 'Гараж', lat: null, lon: null, nameless: false });
+  assert.deepEqual(placeOf({ url: 'https://a.example.com', name: 'Домашний', location: 'Гараж' }), { cc: null, title: 'Гараж', sub: 'Домашний', line: 'Гараж', lat: null, lon: null });
   assert.equal(placeOf({ url: 'https://a.example.com', name: null, location: null }).title, 'Сервер');
   assert.equal(placeOf({ url: null, name: null, location: null }).title, '—');
   // without the dictionary the label stays as it is
@@ -51,11 +51,36 @@ test('place: Russian names, a city state once, unknown places in the words of th
 test('place: an address is never shown, whoever wrote it', () => {
   for (const address of ['103.0.113.7', '103.0.113.7:51820', 'http://103.0.113.7', 'vpn.example.com', '[2001:db8::1]:443', '2001:db8::1', 'node 103.0.113.7']) {
     const place = placeOf({ url: 'http://103.0.113.7', name: address, location: address });
-    assert.deepEqual([place.title, place.sub, place.line, place.nameless], ['Сервер', '', 'Сервер', true], address);
+    assert.deepEqual([place.title, place.sub, place.line], ['Сервер', '', 'Сервер'], address);
   }
   for (const name of ['Домашний', 'strekoza-1', 'St. Petersburg', 'Мой сервер.']) {
     assert.equal(placeOf({ url: 'http://103.0.113.7', name, location: null }).title, name);
   }
+});
+
+test('label: an address inside a phrase is one too, ordinary dots are not', () => {
+  for (const words of ['vpn1.example.com (резерв)', 'Узел 2a01:4f8::1', 'main 2001:db8::7', 'сервер 192.0.2.1:443', 'порт :8443']) assert.equal(Model.label(words), null, words);
+  for (const words of ['St. Gallen', 'Frankfurt a.M.', 'г. Москва', 'Стрекоза 2.0', 'Зал: север']) assert.equal(Model.label(words), words);
+});
+
+test('hasSite: only a server with a domain has one', () => {
+  assert.deepEqual(['https://vpn.example.com', 'http://1.example.com:8080', 'http://192.0.2.1', 'http://192.0.2.1:8080/', 'https://[2001:db8::1]', '', null].map(Model.hasSite), [true, true, false, false, false, false, false]);
+  const old = (url) => Model.say(state({ status: 'error', error: { code: 'update_required', message: 'Обновите приложение.' }, server: { url } }), {}).sub;
+  assert.equal(old('https://vpn.example.com'), 'Обновите приложение.');
+  assert.match(old('http://192.0.2.1'), /попросите/);
+});
+
+test('describe: numbers stay with their servers, names count only when they differ', () => {
+  const rows = (list) => Model.describe(list, placeOf).map((row) => [row.place.title, row.sub]);
+  const bare = (status, more) => Object.assign({ url: 'https://a.example.com', name: null, location: null, latencyMs: 9, status }, more);
+  assert.deepEqual(rows([bare('down'), bare('active'), bare('available')]), [['Сервер 1', ''], ['Сервер 2', ''], ['Сервер 3', '']]);
+  const sheet = Model.arrange([bare('down'), bare('active'), bare('available')], placeOf);
+  assert.deepEqual(sheet.map((block) => block.items[0].place.title), ['Сервер 2', 'Сервер 3', 'Сервер 1']);
+  const same = { name: 'Стрекоза' };
+  assert.deepEqual(rows([server('Stockholm', 34, same), server('Stockholm', 36, same)]), [['Швеция', 'Стокгольм · 1'], ['Швеция', 'Стокгольм · 2']]);
+  assert.deepEqual(rows([bare('active', same), bare('available', same)]), [['Стрекоза 1', ''], ['Стрекоза 2', '']]);
+  assert.deepEqual(rows([bare('active', { location: 'Дача' }), bare('available', { location: 'Дача', name: '192.0.2.1' })]), [['Дача 1', ''], ['Дача 2', '']]);
+  assert.deepEqual(rows([bare('active', { location: 'Дача', name: 'А' }), bare('available', { location: 'Дача', name: 'Б' })]), [['Дача', 'А'], ['Дача', 'Б']]);
 });
 
 test('arrange: servers without a name or alike get numbers', () => {
@@ -73,6 +98,9 @@ test('seen: plain words without a tunnel, cipher step by step, nothing uncertain
   const steps = [null, 'servers', 'key', 'handshake'].map((step) => seen({ status: 'connecting', step }).share);
   assert.ok(steps[0] === steps[1] && steps[1] > 0 && steps[1] < steps[2] && steps[2] < steps[3] && steps[3] < 1, steps.join());
   assert.equal(seen({ status: 'connected' }).share, 1);
+  // Apps that go past the VPN are read as ever: the line must not speak for the network
+  const past = (count, enabled = true) => seen({ status: 'connected', bypassApps: { enabled, count } }).label;
+  assert.deepEqual([past(3), past(0), past(3, false)], ['В туннеле', 'Сеть видит', 'Сеть видит']);
   assert.equal(seen({ status: 'error', error: { code: 'offline', message: '' } }).plain, 'ничего: интернета нет');
   assert.equal(seen({ status: 'error', error: { code: 'all_servers_down', message: '' } }), null);
 });

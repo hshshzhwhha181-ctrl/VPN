@@ -129,6 +129,8 @@ test('write-build-config script: writes the file from the environment, removes i
   assert.equal(run({ ...placed, VPN_SERVER_LOCATIONS: 'Stockholm, ,Frankfurt am Main' }).status, 0);
   assert.deepEqual(loadBuildConfig(out).serverLocations, { 'http://192.0.2.1': 'Stockholm', 'http://192.0.2.3': 'Frankfurt am Main' });
   assert.equal(run({ ...placed, VPN_SERVER_LOCATIONS: 'a,b,c,d' }).status, 1, 'more places than servers');
+  assert.equal(run({ VPN_SERVER_URLS: 'http://192.0.2.1,http://192.0.2.1/,http://192.0.2.2', VPN_SERVER_LOCATIONS: 'Stockholm,Stockholm,Riga' }).status, 0);
+  assert.deepEqual(loadBuildConfig(out).serverLocations, { 'http://192.0.2.1': 'Stockholm', 'http://192.0.2.2': 'Riga' }, 'an address given twice does not shift the places');
 
   const invalid = run({ VPN_SERVER_URL: 'https://vpn.example.com', VPN_SERVER_PUBKEY: 'nope' });
   assert.equal(invalid.status, 1);
@@ -169,7 +171,7 @@ test('tray: the "Сервер" submenu appears with more than one server and ref
   assert.deepEqual(picked, [null, 'https://b.example.com']);
 
   const alike = serverMenu({ servers: [c, a, { ...c, url: 'http://10.0.0.9' }, { ...a, url: 'https://d.example.com' }], serverMode: 'auto', server: a }, () => {});
-  assert.deepEqual(alike.submenu.slice(2).map((item) => item.label), ['Сервер 1', 'Нидерланды, Амстердам 1', 'Сервер 2', 'Нидерланды, Амстердам 2']);
+  assert.deepEqual(alike.submenu.slice(2).map((item) => item.label), ['Сервер 1', 'Нидерланды, Амстердам · 1', 'Сервер 2', 'Нидерланды, Амстердам · 2']);
 
   const manual = serverMenu({ servers: [a, b, c], serverMode: 'manual', server: b }, () => {});
   assert.deepEqual(manual.submenu.filter((item) => item.type === 'radio').map((item) => item.checked), [false, false, true, false]);

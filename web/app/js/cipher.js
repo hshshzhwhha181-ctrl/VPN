@@ -89,19 +89,28 @@
       node.textContent = text;
       return;
     }
-    // The letters keep their places; a digit is drawn over each (.cx in app.css)
+    // The letters keep their places; a digit is drawn over each (.cx in app.css). Screen
+    // readers get the whole words at once.
     var letters = [];
+    var words = doc.createElement('i');
+    words.className = 'sr-only';
+    words.textContent = text;
+    var picture = doc.createElement('i');
+    picture.className = 'cx-words';
+    picture.setAttribute('aria-hidden', 'true');
     node.textContent = '';
+    node.appendChild(words);
+    node.appendChild(picture);
     text.split('').forEach(function (letter) {
       if (!/[0-9A-Za-zА-яЁё]/.test(letter)) {
-        node.appendChild(doc.createTextNode(letter));
+        picture.appendChild(doc.createTextNode(letter));
         return;
       }
       var place = doc.createElement('i');
       place.className = 'cx';
       place.textContent = letter;
       place.setAttribute('data-digit', randomDigit());
-      node.appendChild(place);
+      picture.appendChild(place);
       letters.push(place);
     });
     var time = -(delay || 0);

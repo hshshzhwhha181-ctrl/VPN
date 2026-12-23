@@ -13,18 +13,16 @@ const web = fs.existsSync(packed) ? packed : path.resolve(__dirname, '..', '..',
 const { Geo } = require(path.join(web, 'shared', 'geo.js'));
 const Model = require(path.join(web, 'app', 'js', 'model.js'));
 
+const placeOf = (server) => Model.place(server, Geo);
+
 /** "Нидерланды, Амстердам"; "Сервер" for one that nobody has described. */
 function serverLabel(server) {
-  return Model.place(server, Geo).line;
+  return placeOf(server).line;
 }
 
-/** The labels of a list; servers that would look the same get numbers. */
+/** The labels of a list, told apart the way the window does it. */
 function serverLabels(servers) {
-  const labels = servers.map(serverLabel);
-  return labels.map((label, index) => {
-    const same = labels.filter((other) => other === label).length;
-    return same > 1 ? `${label} ${labels.slice(0, index + 1).filter((other) => other === label).length}` : label;
-  });
+  return Model.describe(servers, placeOf).map(({ place, sub }) => (sub ? `${place.title}, ${sub}` : place.title));
 }
 
 module.exports = { serverLabel, serverLabels };

@@ -38,6 +38,9 @@ class BakedConfigTest {
             BakedConfig(urls, "", "", " Stockholm , ,Nowhere,Riga,Too many").locations(),
         )
         assertEquals(emptyMap<String, String>(), BakedConfig(urls, "", "").locations())
+        // An address given twice does not shift the places behind it
+        val twice = BakedConfig("https://a.example.com,https://a.example.com/,https://b.example.com", "", "", "Stockholm,Stockholm,Riga")
+        assertEquals(mapOf("https://a.example.com" to "Stockholm", "https://b.example.com" to "Riga"), twice.locations())
     }
 
     @Test

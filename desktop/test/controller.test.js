@@ -1295,6 +1295,14 @@ test('places: known from the build before a server answers, then in its own word
   assert.deepEqual(place(), ['Амстердам', 'Амстердам']);
 });
 
+test('places: a server that does not say where it is keeps the one from the build', async (t) => {
+  const h = harness(t, { servers: [A], buildConfig: { serverUrls: [A], serverLocations: { [A]: 'Рига' } } });
+  h.server.location = '';
+  await h.controller.start();
+  const { status, server, servers } = h.controller.getState();
+  assert.deepEqual([status, server.location, servers[0].location], ['connected', 'Рига', 'Рига']);
+});
+
 test('key pins: a server presenting another key is refused; with all of them refused nothing is retried', async (t) => {
   const pinned = { serverUrls: [A, B], serverPublicKeys: [serverKeys.publicKey] };
   const one = harness(t, { servers: [A, B], buildConfig: pinned });

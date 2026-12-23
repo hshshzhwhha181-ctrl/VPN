@@ -263,8 +263,10 @@
 
     // Cipher behind the grid, four by three digits in a cell: where a wave passes
     ' if(uDigits.x>0.){',
-    '  vec2 c=(q-bend*30.+uGrid.yz)/vec2(11.,14.6667);vec2 id=floor(c);',
+    '  vec2 c=(q-bend*11.+uGrid.yz)/vec2(11.,14.6667);vec2 id=floor(c);',
     '  float on=front*(.35+.65*hash(id+5.))+step(.93,hash(id+7.))*.16*uLight.z*exp(-r*.3);',
+    // The ring of digits and the marks stay readable
+    '  on*=mix(1.,smoothstep(1.5,1.95,r),uRing.w);',
     '  if(on>.012){float fresh;float ink2=digit(id,fract(c),1.5,1.,fresh);',
     '   col+=(ink*.8+mix(BLUE,RED,1.-half1)*.35)*ink2*on*(1.+fresh);}',
     ' }',
@@ -441,7 +443,9 @@
       return null;
     }
     container.appendChild(canvas);
-    loadDigits(gl);
+    if (options.cipher) {
+      loadDigits(gl);
+    }
 
     var handheld = isHandheld();
     var most = options.density || (handheld ? 1.5 : 2);
@@ -514,7 +518,7 @@
       gl.uniform4f(spots.uFx, flash, tear, pingAt, still ? 1 : drawn);
       gl.uniform4f(spots.uGrid, level.grid, drift.x + tilt.x * 14, drift.y + tilt.y * 14, options.marks === false ? 0 : 1);
       gl.uniform4f(spots.uCode, codeTurn, still ? 1 : settled, level.keyed, level.second);
-      gl.uniform2f(spots.uDigits, options.cipher ? 1 : 0, still ? 0 : 1);
+      gl.uniform2f(spots.uDigits, options.cipher && density >= 0.75 ? 1 : 0, still ? 0 : 1);
       for (var i = 0; i < WAVES; i++) {
         var wave = waves[i];
         var state = wave ? waveAt(clock - wave.born) : null;
@@ -637,7 +641,7 @@
         return;
       }
       spots = build(gl);
-      if (spots) {
+      if (spots && options.cipher) {
         loadDigits(gl);
       }
       relight(!!spots);
@@ -664,7 +668,6 @@
       setMood: function (name) {
         mood = MOODS[name] || MOODS.standby;
         if (mood === MOODS.active) {
-          key = 0;
           settled = 0;
         }
         refresh();

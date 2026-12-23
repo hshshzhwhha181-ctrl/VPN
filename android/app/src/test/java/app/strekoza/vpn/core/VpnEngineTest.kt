@@ -71,6 +71,29 @@ class VpnEngineTest {
         assertEquals("the server's own words count more", "Амстердам", engine.state.value.server.location)
     }
 
+    @Test
+    fun aServerThatDoesNotSayWhereItIsKeepsItsBakedInPlace() = runTest {
+        val world = world()
+        world.server(baked.url).location = null
+        val places = mapOf(baked.url to "Stockholm")
+        fun start() = VpnEngine(backgroundScope, world, world, world, listOf(baked), emptySet(), world, places)
+        fun VpnEngine.shown() = state.value.run { listOf(server.location, servers.single().location) }
+        val first = start().also { runCurrent() }
+        first.autoStart()
+        settle()
+        assertEquals(Status.CONNECTED, first.status)
+        assertEquals(listOf<String?>("Stockholm", "Stockholm"), first.shown())
+
+        world.processRestarted()
+        val second = start().also { runCurrent() }
+        assertEquals(listOf<String?>("Stockholm", "Stockholm"), second.shown())
+        // Its owner has filled the place in since: an old enrollment does not hide it
+        world.server(baked.url).location = "Рига"
+        second.autoStart()
+        settle()
+        assertEquals(listOf<String?>("Рига", "Рига"), second.shown())
+    }
+
     // ---- First launch, consent, automatic connection ------------------------------------------
 
     @Test
