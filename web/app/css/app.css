@@ -267,6 +267,7 @@ body {
 .headline.is-new span::before,
 .headline.is-new span::after {
   content: attr(data-text);
+  content: attr(data-text) / "";
   position: absolute;
   top: 0;
   left: 0;
@@ -274,6 +275,7 @@ body {
   text-shadow: none;
   white-space: nowrap;
   pointer-events: none;
+  mix-blend-mode: screen;
 }
 
 .headline.is-new span::before {
@@ -287,19 +289,19 @@ body {
 }
 
 @keyframes headline-in {
-  from { opacity: 0; }
-  60% { opacity: .75; }
+  from { opacity: .35; }
+  30% { opacity: 1; }
 }
 
 @keyframes headline-blue {
   from { opacity: .95; transform: translateX(-34px) skewX(-14deg); }
-  80% { opacity: .7; }
+  45% { opacity: .55; }
   to { opacity: 0; transform: none; }
 }
 
 @keyframes headline-red {
   from { opacity: .95; transform: translateX(34px) skewX(-14deg); }
-  80% { opacity: .7; }
+  45% { opacity: .55; }
   to { opacity: 0; transform: none; }
 }
 

@@ -38,6 +38,7 @@
   var subscribers = [];
   var frameId = 0;
   var lastTime = 0;
+  var resting = false;
   var MAX_DT = 0.05; // clamp long frames so physics never jumps after a stall
 
   function frame(now) {
@@ -53,7 +54,7 @@
   }
 
   function schedule() {
-    if (!frameId && subscribers.length && !doc.hidden) {
+    if (!frameId && subscribers.length && !doc.hidden && !resting) {
       frameId = global.requestAnimationFrame(frame);
     }
   }
@@ -87,6 +88,15 @@
           halt();
         }
       };
+    },
+    /** true: no frames at all until rest(false), for a page in a frame nobody sees. */
+    rest: function (on) {
+      resting = !!on;
+      if (resting) {
+        halt();
+      } else {
+        schedule();
+      }
     },
     /** Number of active subscribers (useful in tests). */
     size: function () {

@@ -55,6 +55,13 @@
   transform: translateY(34px);
 }
 
+@media print {
+  .is-ahead {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 /* Neon letters */
 .display,
 .h2 {
@@ -227,7 +234,8 @@
 }
 
 .phone__caption {
-  color: var(--c-muted);
+  color: rgba(var(--rgb-white), .85);
+  text-shadow: 0 0 6px #000, 0 0 14px #000;
   font-size: var(--fs-small);
   text-align: center;
 }

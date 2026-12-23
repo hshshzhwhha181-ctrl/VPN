@@ -283,10 +283,12 @@
     var screen = doc.querySelector('.phone__screen');
     var title = byId('hero-title');
     var handheld = media('(pointer: coarse)').matches;
-    var light = Strekoza.Neon.create(byId('hero-light'), { mood: 'calm', density: handheld ? 0.9 : Math.min(1.5, global.devicePixelRatio || 1) });
+    var light = Strekoza.Neon.create(byId('hero-light'), { mood: 'calm', density: handheld ? 0.9 : 1.5, marks: false });
     var drone = Strekoza.Drone.create(byId('hero-near'), { behind: byId('hero-far'), at: { x: -160, y: 200 } });
     var status = 'connected';
     var queued = false;
+    var resting = false;
+    var lastPlace = '';
 
     function place() {
       var home = box.getBoundingClientRect();
@@ -307,8 +309,16 @@
       };
     }
 
+    function spotOf(g) {
+      return [g.size, g.ring.x, g.ring.y, g.ring.radius, g.radius].map(Math.round).join(' ');
+    }
+
     function fly() {
+      if (resting) {
+        return;
+      }
       var g = place();
+      lastPlace = spotOf(g);
       drone.setSize(g.size);
       if (light) {
         light.setRing(g.ring.x, g.ring.y, g.ring.radius);
@@ -324,7 +334,10 @@
         queued = true;
         global.requestAnimationFrame(function () {
           queued = false;
-          fly();
+          // A bar of the browser that slides away moves nothing here: the flight goes on
+          if (spotOf(place()) !== lastPlace) {
+            fly();
+          }
         });
       }
     }
@@ -332,8 +345,15 @@
     fly();
     global.addEventListener('resize', relayout);
     Strekoza.Motion.onChange(relayout);
-    if (doc.fonts && doc.fonts.ready) {
-      doc.fonts.ready.then(relayout);
+    // Fonts, the line under the buttons and the button of the demo change its height
+    if ('ResizeObserver' in global) {
+      new global.ResizeObserver(function () {
+        if (light) {
+          light.resize();
+        }
+        drone.resize();
+        relayout();
+      }).observe(box);
     }
 
     return {
@@ -355,6 +375,7 @@
         }
       },
       rest: function (on) {
+        resting = on;
         if (light) {
           light.rest(on);
         }
@@ -394,6 +415,7 @@
           return;
         }
         app = target;
+        app.Strekoza.Ticker.rest(frame.classList.contains('is-paused'));
         app.VPN.subscribe(function (state) {
           if (launched) {
             scene.setStatus(state.status);
@@ -429,9 +451,12 @@
         seen = value;
         launch();
       },
-      // A frame that is not rendered gets no animation frames, so the demo rests
+      // Browsers may go on giving animation frames to a frame that is not rendered
       rest: function (value) {
         frame.classList.toggle('is-paused', value);
+        if (app) {
+          app.Strekoza.Ticker.rest(value);
+        }
       }
     };
   })();

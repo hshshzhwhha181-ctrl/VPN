@@ -30,6 +30,7 @@
  *   lights: 'off' | 'standby' | 'steady' | 'blink' | 'alternate' | 'alarm',
  *   trail: 0..1, cone: 0..1, brightness: 0..1, wobble: 0..1, rotor: 0..1 | null
  * })                                      rotor: null returns control to the behaviour
+ * drone.shift(dx, dy)                     the page moved: the whole flight moves with it
  * drone.setSize(px), drone.position() -> {x, y}, drone.jumpTo(point), drone.resize(),
  * drone.destroy(), drone.element (the root node)
  *
@@ -115,13 +116,14 @@
     var width = 0;
     var height = 0;
 
+    var dpr = 1;
+
     function resize() {
-      var dpr = Math.min(global.devicePixelRatio || 1, MAX_DPR);
+      dpr = Math.min(global.devicePixelRatio || 1, MAX_DPR);
       width = container.clientWidth;
       height = container.clientHeight;
       canvas.width = Math.max(1, Math.round(width * dpr));
       canvas.height = Math.max(1, Math.round(height * dpr));
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       dirty = null;
     }
 
@@ -166,6 +168,8 @@
 
     function step(dt) {
       clock += dt;
+      // Every time: a canvas that was lost with the GPU comes back without it
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (dirty) {
         ctx.clearRect(dirty.x, dirty.y, dirty.w, dirty.h);
         dirty = null;
@@ -278,14 +282,15 @@
     return '' +
       '<svg viewBox="0 0 ' + VIEW_W + ' ' + VIEW_H + '" width="100%" height="100%" focusable="false">' +
         '<defs>' + glow('blue', '#29b6f6', '#1e6bff') + glow('red', '#ff3b4e', '#ff1030') +
-          '<linearGradient id="' + id + '-cone" gradientUnits="userSpaceOnUse" x1="0" y1="' + CAMERA.y + '" x2="0" y2="290">' +
+          '<linearGradient id="' + id + '-cone" gradientUnits="userSpaceOnUse" x1="0" y1="' + CAMERA.y + '" x2="0" y2="240">' +
             '<stop offset="0" stop-color="#bfe8ff" stop-opacity=".55"/><stop offset=".4" stop-color="#29b6f6" stop-opacity=".16"/><stop offset="1" stop-color="#1e6bff" stop-opacity="0"/>' +
           '</linearGradient>' +
         '</defs>' +
-        // Light cone under the camera (two layers fake a soft edge without filters)
+        // Light cone under the camera (layers fake a soft edge without filters)
         '<g class="sz-drone__cone" opacity="0">' +
-          '<path d="M100 ' + CAMERA.y + 'L18 290h164z" fill="url(#' + id + '-cone)" opacity=".5"/>' +
-          '<path d="M100 ' + CAMERA.y + 'L58 290h84z" fill="url(#' + id + '-cone)"/>' +
+          [26, 38, 50, 62, 74, 86].map(function (half) {
+            return '<path d="M100 ' + CAMERA.y + 'L' + (100 - half) + ' 290h' + half * 2 + 'z" fill="url(#' + id + '-cone)" opacity=".26"/>';
+          }).join('') +
         '</g>' +
         rotorsOf(0, 2) +
         '<image href="' + Strekoza.asset(PICTURE.src) + '" x="' + PICTURE.x + '" y="' + PICTURE.y + '" width="' + PICTURE.w + '" height="' + PICTURE.h + '" preserveAspectRatio="none"/>' +
@@ -367,6 +372,7 @@
     var vy = 0;
     var bank = 0;
     var scale = 1;
+    var swell = 1;           // eases a new size in
     var z = 0;               // -1 far .. 1 near, on a ring only
     var vz = 0;
     var rolling = 0;         // seconds left of a roll
@@ -382,6 +388,7 @@
     var cone = 0;
     var brightness = 1;
     var wobble = 0;
+    var ink = 0;             // strength of the ribbons, follows look.trail
     var shown = { blue: -1, red: -1, cone: -1, disc: -1, opacity: -1 };
     var behaviour = null;
     var stopTicker = null;
@@ -402,6 +409,8 @@
         behaviour.arrive(false);
       }
       next.startedAt = time;
+      next.dx = 0;
+      next.dy = 0;
       behaviour = next;
       wake();
     }
@@ -416,7 +425,7 @@
     function writeTransform(px, py, angle) {
       root.style.transform = 'translate3d(' + (px - size / 2).toFixed(1) + 'px,' +
         (py - size * VIEW_H / VIEW_W / 2).toFixed(1) + 'px,0) rotate(' + angle.toFixed(2) +
-        'deg) scale(' + scale.toFixed(3) + ')';
+        'deg) scale(' + (scale * swell).toFixed(3) + ')';
     }
 
     function writeLook(lights) {
@@ -466,13 +475,15 @@
 
     function step(dt) {
       time += dt;
+      swell = approach(swell, 1, 7, dt);
       var b = behaviour;
       var fromX = x;
       var fromY = y;
       var fromVx = vx;
       var fromVy = vy;
       if (b) {
-        var target = b.point(time - b.startedAt);
+        var spot = b.point(time - b.startedAt);
+        var target = { x: spot.x + b.dx, y: spot.y + b.dy, z: spot.z, scale: spot.scale };
         var k = b.stiffness;
         var damping = 2 * Math.sqrt(k);
         vx += (k * (target.x - x) - damping * vx) * dt;
@@ -516,6 +527,7 @@
       cone = approach(cone, look.cone, 3, dt);
       brightness = approach(brightness, look.brightness, 3, dt);
       wobble = approach(wobble, look.wobble, 4, dt);
+      ink = approach(ink, look.trail, look.trail > ink ? 12 : 5, dt);
 
       for (var i = 0; i < rotorAngles.length; i++) {
         rotorAngles[i] = (rotorAngles[i] + ROTORS[i].dir * rotor * 2100 * dt) % 360;
@@ -535,7 +547,7 @@
       writeRotors();
       writeLook(LIGHT_PATTERNS[look.lights](time));
       if (trails.length) {
-        drawTrails(dt, flying && look.trail > 0.01, fromX, fromY, fromVx, fromVy, bob, angle * Math.PI / 180);
+        drawTrails(dt, flying && ink > 0.02, fromX, fromY, fromVx, fromVy, bob, angle * Math.PI / 180);
       }
 
       // Parked, rotors stopped, nothing left to fade: stop consuming frames.
@@ -561,7 +573,7 @@
     function drawTrails(dt, writing, fromX, fromY, fromVx, fromVy, bob, angle) {
       if (writing) {
         var trail = trails[layer];
-        var arm = size * scale / VIEW_W;
+        var arm = size * scale * swell / VIEW_W;
         // The end of a roll is the same attitude as its start
         var turned = (angle - penAngle) % (Math.PI * 2);
         turned = turned > Math.PI ? turned - Math.PI * 2 : turned < -Math.PI ? turned + Math.PI * 2 : turned;
@@ -584,7 +596,7 @@
               var start = pen[i] || { x: lx, y: ly };
               trail.push(i, start.x, start.y, size * 0.05 * scale, 0);
             }
-            trail.push(i, lx, ly, size * 0.05 * scale, look.trail);
+            trail.push(i, lx, ly, size * 0.05 * scale, ink);
             pen[i] = { x: lx, y: ly };
           }
           penDown = true;
@@ -601,8 +613,8 @@
       var b = behaviour;
       if (b) {
         var pose = b.rest;
-        x = pose.x;
-        y = pose.y;
+        x = pose.x + b.dx;
+        y = pose.y + b.dy;
         z = pose.z || 0;
         scale = (pose.scale || 1) * (1 + DEPTH * z);
         useLayer(options.behind && z < 0 ? 1 : 0);
@@ -621,6 +633,7 @@
       cone = look.cone;
       brightness = look.brightness;
       wobble = 0;
+      swell = 1;
       writeTransform(x, y, look.wobble > 0 ? -9 : 0);
       writeRotors();
       writeLook(LIGHT_STATIC[look.lights]);
@@ -795,9 +808,21 @@
         if (px === size) {
           return;
         }
+        swell = behaviour ? swell * size / px : 1;
         size = px;
         applySize();
         wake();
+      },
+
+      /** The page moved under the craft: the whole flight moves with it. */
+      shift: function (dx, dy) {
+        x += dx;
+        y += dy;
+        if (behaviour) {
+          behaviour.dx += dx;
+          behaviour.dy += dy;
+        }
+        writeTransform(x, y, bank);
       },
 
       position: function () {

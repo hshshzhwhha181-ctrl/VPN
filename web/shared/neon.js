@@ -7,8 +7,11 @@
  *                 page then shows its CSS rings over Strekoza.Backdrop
  *   container     positioned element the canvas fills
  *   options.mood  initial mood, see setMood (default 'standby')
- *   options.density  canvas pixels per CSS pixel to begin with (default: up to 1.5 on
- *                 phones, 2 elsewhere); lowered by itself when frames come late
+ *   options.density  most canvas pixels per CSS pixel (default: 1.5 on phones, 2
+ *                 elsewhere); fewer while frames come late
+ *   options.marks  false: a ring without the marks of the bezel around it
+ *   options.onLight(on)  the context was lost for now (false) or is back (true); the
+ *                 canvas hides meanwhile, so the page can show its CSS rings
  *
  * neon.setMood('standby' | 'active' | 'calm' | 'alert')
  *     standby  two slow comets, breathing red      (disconnected)
@@ -29,8 +32,9 @@
  * neon.resize()               re-measure (also runs on window resize)
  * neon.destroy()
  *
- * Cost control: 60 frames a second at most, 30 on phones while nothing but the slow
- * moods is on screen, none on a hidden page. Under prefers-reduced-motion one still
+ * Cost control: every frame up to 90 a second, every second one on faster screens, 30
+ * a second on phones while nothing but the slow moods is on screen, none on a hidden
+ * page. Under prefers-reduced-motion one still
  * is drawn per change.
  *
  * In Node (unit tests) the file exports its pure parts.
@@ -82,11 +86,7 @@
 
   // All lengths are CSS px with y down; r is measured in ring radii.
   var FRAGMENT = [
-    '#ifdef GL_FRAGMENT_PRECISION_HIGH',
     'precision highp float;',
-    '#else',
-    'precision mediump float;',
-    '#endif',
     '#define TAU 6.2831853',
     'uniform vec3 uView;',     // canvas height in px, px per CSS px, distance to the farthest corner
     'uniform vec4 uRing;',     // centre, radius, 0 or 1: is there a ring
@@ -94,7 +94,7 @@
     'uniform vec4 uTurn;',     // heads of the comets, angle of the two halves, time
     'uniform vec4 uRush;',     // streaks in and out: strength, strength, phase, phase
     'uniform vec4 uFx;',       // flash, glitch, ping 0..1 (-1: none), share of the ring drawn
-    'uniform vec4 uGrid;',     // level, offset x, offset y
+    'uniform vec4 uGrid;',     // level, offset x, offset y, 0 or 1: marks of the bezel
     'uniform vec4 uWave[' + WAVES + '];', // radius, strength, hue, thickness
     'const vec3 BLUE=vec3(.10,.60,1.);',
     'const vec3 DEEP=vec3(.05,.24,1.);',
@@ -146,7 +146,7 @@
 
     // The two halves of the light: blue on one side, red on the other
     ' float half1=smoothstep(.12,.88,.5+.5*dot(dir,vec2(cos(uTurn.z),sin(uTurn.z)))+(noise(p*1.4+t*.05)-.5)*.35);',
-    ' half1=mix(half1,step(uLight.y,uLight.x),step(min(uLight.x,uLight.y),.02));',
+    ' half1=mix(half1,step(uLight.y,uLight.x),1.-smoothstep(0.,.28,min(uLight.x,uLight.y)));',
     ' float n=cloud(p*1.15+vec2(t*.06,-t*.045));',
     ' float n2=cloud(p*1.8-vec2(t*.08,t*.05)+n*1.7);',
     ' float reach=exp(-max(r-1.,0.)*1.75)*smoothstep(.1,.9,r);',
@@ -176,7 +176,8 @@
     '  float px=1./uRing.z;',
     '  float headB=fract((uTurn.x-a)/TAU);',
     '  float headR=fract((a-uTurn.y)/TAU);',
-    '  float drawn=smoothstep(0.,.02,uFx.w*1.03-fract(a/TAU+.25));',
+    '  float lap=fract(a/TAU+.25);',
+    '  float drawn=smoothstep(0.,.02,uFx.w*1.03-lap)*mix(smoothstep(0.,.03,lap),1.,smoothstep(.85,1.,uFx.w));',
     // A strand may end sharply at the head, its glow must not
     '  vec2 edgeB=vec2(smoothstep(0.,.006,headB),smoothstep(0.,.07,headB));',
     '  vec2 edgeR=vec2(smoothstep(0.,.006,headR),smoothstep(0.,.07,headR));',
@@ -206,7 +207,7 @@
     '  float major=step(mod(floor(mark+.5),6.),.5);',
     '  float side=abs(fract(mark+.5)-.5)/72.*TAU*r*uRing.z;',
     '  float along=smoothstep(1.185,1.195,r)*(1.-smoothstep(1.225+.025*major,1.235+.025*major,r));',
-    '  float lit=along*(1.-smoothstep(.45,1.25,side))*drawn;',
+    '  float lit=along*(1.-smoothstep(.45,1.25,side))*drawn*uGrid.w;',
     '  float cb=tail(headB,3.2)*uLight.x;float cr=tail(headR,3.6)*uLight.y;',
     '  col+=lit*(vec3(.20,.23,.29)*(.55+.6*major)+mix(BLUE,HOT,.25)*(cb*1.3+uLight.w*uLight.x*.35)+RED*(cr*1.5+uLight.w*uLight.y*.25)+HOT*(uFx.x+stir));',
     // One ping: a spark from the top once around
@@ -217,8 +218,9 @@
     '   float ph=length(p-vec2(cos(turn),sin(turn)));',
     '   col+=HOT*gone*(exp(-s*20.)*smoothstep(0.,.006,s)*(exp(-d*40.)+lit*1.6)+exp(-ph*24.)*1.1+.22*exp(-ph*6.5));',
     '  }',
-    '  col+=HOT*uFx.x*(exp(-d*7.)*1.1+exp(-d*2.4)*.35);',
     ' }',
+    // The flash reaches farther than the ring's own light
+    ' if(uFx.x>0.&&uRing.w>0.)col+=HOT*uFx.x*(exp(-abs(r-1.)*7.)*1.1+exp(-abs(r-1.)*2.4)*.35);',
 
     // Down to black at the corners, and grain against bands in the dark
     ' float edge=length(q)/uView.z;',
@@ -279,14 +281,21 @@
       alpha: false, antialias: false, depth: false, stencil: false,
       powerPreference: 'low-power', failIfMajorPerformanceCaveat: false
     });
-    var spots = gl ? build(gl) : null;
+    // With 16-bit numbers the picture falls apart: such a GPU gets the CSS rings
+    var precise = gl && gl.getShaderPrecisionFormat(gl.FRAGMENT_SHADER, gl.HIGH_FLOAT);
+    var spots = precise && precise.precision ? build(gl) : null;
     if (!spots) {
       return null;
     }
     container.appendChild(canvas);
 
     var handheld = isHandheld();
-    var density = options.density || Math.min(global.devicePixelRatio || 1, handheld ? 1.5 : 2);
+    var most = options.density || (handheld ? 1.5 : 2);
+    var ratio = 1;              // devicePixelRatio of the last measure()
+    var density = 1;
+    var quality = 1;            // falls when frames come late, see watchPace
+    var patience = 15;          // s in time before the next try with more pixels
+    var inTime = 0;
     var width = 0;
     var height = 0;
     var ring = { x: 0, y: 0, radius: 0, set: false };
@@ -318,6 +327,8 @@
     var paints = 0;
 
     function measure() {
+      ratio = global.devicePixelRatio || 1;
+      density = Math.max(0.6, Math.min(ratio, most) * quality);
       width = container.clientWidth;
       height = container.clientHeight;
       canvas.width = Math.max(1, Math.round(width * density));
@@ -338,7 +349,7 @@
       var still = Strekoza.Motion.reduced;
       // Heart beat: a strong and a weak stroke, then a rest
       var beat = clock % 2.6;
-      var pulse = Math.exp(-beat * 3.2) + 0.55 * Math.exp(-Math.abs(beat - 0.42) * 5);
+      var pulse = Math.min(1, beat * 8) * 1.3 * Math.exp(-beat * 3) + 0.55 * Math.exp(-Math.abs(beat - 0.42) * 5);
       var swell = still ? 1 : 1 - level.breath * 0.42 + level.breath * 0.62 * pulse;
       gl.viewport(0, 0, canvas.width, canvas.height);
       gl.uniform3f(spots.uView, canvas.height, canvas.height / height, Math.sqrt(dx * dx + dy * dy));
@@ -347,7 +358,7 @@
       gl.uniform4f(spots.uTurn, headBlue, headRed, sides, clock);
       gl.uniform4f(spots.uRush, Math.max(level.rush, flow.down), Math.max(level.rush * 0.8, flow.up), phaseIn, phaseOut);
       gl.uniform4f(spots.uFx, flash, tear, pingAt, still ? 1 : drawn);
-      gl.uniform4f(spots.uGrid, level.grid, drift.x + tilt.x * 14, drift.y + tilt.y * 14, 0);
+      gl.uniform4f(spots.uGrid, level.grid, drift.x + tilt.x * 14, drift.y + tilt.y * 14, options.marks === false ? 0 : 1);
       for (var i = 0; i < WAVES; i++) {
         var wave = waves[i];
         var state = wave ? waveAt(clock - wave.born) : null;
@@ -360,33 +371,45 @@
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    // Late frames for a while: fewer pixels, the light is soft anyway
-    function watchPace(dt) {
-      if (dt > 0.045) {
+    // Late frames for a while: fewer pixels, the light is soft anyway. In time for a
+    // while: more again, after a pause that doubles with every step down.
+    function watchPace(dt, busy) {
+      if (dt > (busy ? 0.03 : 0.045)) {
         late += 1;
       }
       paints += 1;
-      if (paints >= 40) {
-        if (late > 18 && density > 0.6) {
-          density = Math.max(0.6, density * 0.72);
-          measure();
-        }
-        paints = 0;
-        late = 0;
+      inTime += dt;
+      if (paints < 40) {
+        return;
       }
+      if (late > 18 && density > 0.6) {
+        quality *= 0.72;
+        patience = Math.min(3600, patience * 2);
+        inTime = 0;
+        measure();
+      } else if (late > 4) {
+        inTime = 0;
+      } else if (quality < 1 && inTime > patience) {
+        quality = Math.min(1, quality / 0.72);
+        inTime = 0;
+        measure();
+      }
+      paints = 0;
+      late = 0;
     }
 
     function tick(dt) {
       owed += dt;
       var busy = !handheld || mood === MOODS.active || waves.length || flash > 0.02 || tear > 0 || drawn < 1;
-      if (owed < (busy ? 0.0145 : 0.031)) {
+      if (owed < (busy ? 0.0105 : 0.031)) {
         return;
       }
       var step = owed;
       owed = 0;
       clock += step;
-      if (busy) {
-        watchPace(step);
+      watchPace(step, busy);
+      if ((global.devicePixelRatio || 1) !== ratio) {
+        measure();
       }
       LEVELS.forEach(function (key) {
         level[key] += (mood[key] - level[key]) * Math.min(1, step * (key === 'spinBlue' || key === 'spinRed' ? 2 : 3.6));
@@ -429,6 +452,8 @@
           level[key] = mood[key];
         });
         waves.length = 0;
+        flow.down = 0;
+        flow.up = 0;
         flash = 0;
         tear = 0;
         pingAt = -1;
@@ -443,16 +468,24 @@
       paint();
     }
 
+    // A lost canvas would be painted white by the browser
+    function relight(on) {
+      lost = !on;
+      canvas.style.visibility = on ? '' : 'hidden';
+      refresh();
+      if (options.onLight) {
+        options.onLight(on);
+      }
+    }
+
     function onLost(event) {
       event.preventDefault();
-      lost = true;
-      refresh();
+      relight(false);
     }
 
     function onRestored() {
       spots = build(gl);
-      lost = !spots;
-      refresh();
+      relight(!!spots);
     }
 
     canvas.addEventListener('webglcontextlost', onLost);

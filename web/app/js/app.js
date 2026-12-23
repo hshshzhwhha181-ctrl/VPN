@@ -1155,6 +1155,14 @@
   /* ---- Boot ---------------------------------------------------------------------------- */
 
   global.addEventListener('resize', layout);
+  var scrolled = 0;
+  byId('main').addEventListener('scroll', function () {
+    var top = byId('main').scrollTop;
+    if (scene) {
+      scene.scroll(scrolled - top);
+    }
+    scrolled = top;
+  }, { passive: true });
   if (global.ResizeObserver) {
     new global.ResizeObserver(layout).observe(el.stage);
   }

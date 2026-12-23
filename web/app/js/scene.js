@@ -10,12 +10,13 @@
  *                         and the landing pad
  * scene.show(key)         a status of the State, or 'setup' | 'permission'
  * scene.layout()          places moved: resize, another font, another text
+ * scene.scroll(dy)        the page scrolled: light and drone go with it
  * scene.press()           the button was pressed
  * scene.ping()            one ping was measured
  * scene.flow(down, up)    bytes per second right now
  *
- * Without WebGL body gets the class "no-neon": app.css then draws the ring and the
- * halo, Strekoza.Backdrop the grid.
+ * Without WebGL, or while it is lost, body has the class "no-neon": app.css then draws
+ * the ring and the halo. Without WebGL from the start Strekoza.Backdrop draws the grid.
  */
 (function (global) {
   'use strict';
@@ -34,7 +35,10 @@
   };
 
   function create(nodes) {
-    var neon = Strekoza.Neon.create(nodes.backdrop, { mood: 'standby' });
+    var neon = Strekoza.Neon.create(nodes.backdrop, {
+      mood: 'standby',
+      onLight: function (on) { doc.body.classList.toggle('no-neon', !on); }
+    });
     var backdrop = neon ? null : Strekoza.Backdrop.create(nodes.backdrop);
     doc.body.classList.toggle('no-neon', !neon);
     var drone = Strekoza.Drone.create(nodes.near, {
@@ -48,14 +52,15 @@
     var queued = false;
 
     function geometry() {
+      var stage = nodes.stage.getBoundingClientRect();
       if (shown === 'setup' || shown === 'permission') {
-        var stage = nodes.stage.getBoundingClientRect();
         var middle = { x: stage.left + stage.width / 2, y: stage.top + stage.height * 0.46 };
         return { size: Math.max(150, Math.min(420, stage.height * 1.5, stage.width * 0.86)), centre: middle, hero: middle, ring: 0 };
       }
-      var box = nodes.dial.getBoundingClientRect();
-      var pad = nodes.pad.getBoundingClientRect();
-      var centre = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+      // The dial sits in the middle of the stage; its own rectangle would include the shake
+      var box = { width: nodes.dial.offsetWidth };
+      var centre = { x: stage.left + stage.width / 2, y: stage.top + stage.height / 2 };
+      var pad = nodes.pad;
       var size = box.width * DRONE;
       return {
         size: size,
@@ -67,7 +72,7 @@
           x: Math.min(centre.x + box.width * 0.36, global.innerWidth - size * 0.62),
           y: centre.y - box.width * 0.4
         },
-        pad: { x: pad.left + pad.width / 2, y: pad.bottom - size * 0.14 }
+        pad: { x: centre.x - box.width / 2 + pad.offsetLeft + pad.offsetWidth / 2, y: centre.y - box.width / 2 + pad.offsetTop + pad.offsetHeight - size * 0.14 }
       };
     }
 
@@ -92,9 +97,21 @@
       global.clearTimeout(trickTimer);
       drone.set({ lights: 'blink', trail: 0, cone: 0.95, brightness: 1, wobble: 0 });
       drone.hover(g.bay, { radius: g.size * 0.08 });
+      nextTrick();
+    }
+
+    function nextTrick() {
       if (!Strekoza.Motion.reduced) {
         trickTimer = global.setTimeout(trick, 5200 + Math.random() * 3600);
       }
+    }
+
+    // A roll at the bay; the lamps write two circles into the air
+    function whirl(g) {
+      drone.set({ lights: 'steady', trail: 1, cone: 0, brightness: 1, wobble: 0 });
+      drone.hover(g.bay, { radius: g.size * 0.08 });
+      drone.roll();
+      trickTimer = global.setTimeout(function () { hold(geometry()); }, 850);
     }
 
     function trick() {
@@ -102,14 +119,17 @@
         return;
       }
       var g = geometry();
+      if (!g.size) {
+        nextTrick();
+        return;
+      }
       trickCount += 1;
       if (trickCount % 3 === 0) {
-        drone.roll();
-        trickTimer = global.setTimeout(trick, 4200);
+        whirl(g);
         return;
       }
       drone.set({ lights: 'steady', trail: 0.9, cone: 0 });
-      drone.ring(g.centre, { radius: g.orbit, squash: 0.5, tilt: trickCount % 2 ? -0.32 : 0.36, period: 2.3, laps: 2.2 }).then(function (done) {
+      drone.ring(g.centre, { radius: g.orbit, squash: 0.5, tilt: trickCount % 2 ? -0.32 : 0.36, period: 2.3, laps: 1.95 }).then(function (done) {
         if (done && shown === 'connected') {
           hold(geometry());
         }
@@ -139,7 +159,10 @@
               neon.flash();
             }
             burst(0, 1);
-            drone.roll();
+            if (!Strekoza.Motion.reduced) {
+              whirl(g);
+              break;
+            }
           }
           hold(g);
           break;
@@ -153,7 +176,7 @@
             neon.glitch();
             neon.wave(1, 1);
           }
-          drone.set({ lights: 'alarm', trail: 0, cone: 0, brightness: 1, wobble: before ? 1 : 0 });
+          drone.set({ lights: 'alarm', trail: 0, cone: 0, brightness: 1, wobble: before ? 1 : undefined });
           drone.park(g.pad).then(function (landed) {
             if (landed && shown === 'error') {
               drone.set({ wobble: 0 });
@@ -186,12 +209,17 @@
       light(MOODS[key] || 'standby');
       if (!before) {
         var goal = g.hero || (key === 'connected' ? g.bay : key === 'connecting' ? g.centre : g.pad);
-        drone.jumpTo({ x: -g.size, y: goal.y - 40 });
+        // From the side that has no text
+        drone.jumpTo({ x: g.centre.x > global.innerWidth * 0.55 ? global.innerWidth + g.size : -g.size, y: goal.y - 40 });
       }
       play(key, before, g);
     }
 
     var lastPlace = '';
+
+    function spotOf(g) {
+      return [g.size, g.centre.x, g.centre.y, g.pad ? g.pad.y : 0].map(Math.round).join(' ');
+    }
 
     function layout() {
       if (queued || !shown) {
@@ -201,9 +229,13 @@
       global.requestAnimationFrame(function () {
         queued = false;
         var g = geometry();
+        if (!g.size) {
+          lastPlace = '';      // hidden: measure again when it is back
+          return;
+        }
         place(g);
         // The same scene again only where its points really moved
-        var spot = [g.size, g.centre.x, g.centre.y, g.pad ? g.pad.y : 0].map(Math.round).join(' ');
+        var spot = spotOf(g);
         if (spot !== lastPlace) {
           lastPlace = spot;
           play(shown, null, g);
@@ -229,10 +261,24 @@
         if (event.beta === null || event.gamma === null || Strekoza.Motion.reduced) {
           return;
         }
+        // Gravity along the sides of the screen: no jump when the phone passes upright
+        var beta = event.beta * Math.PI / 180;
+        var gx = Math.cos(beta) * Math.sin(event.gamma * Math.PI / 180);
+        var gy = Math.sin(beta);
+        var angle = (global.screen.orientation ? global.screen.orientation.angle : global.orientation) || 0;
+        var cos = Math.cos(angle * Math.PI / 180);
+        var sin = Math.sin(angle * Math.PI / 180);
+        var x = gx * cos + gy * sin;
+        var y = gy * cos - gx * sin;
+        if (tilt.angle !== angle) {
+          tilt.angle = angle;
+          tilt.restX = x;
+          tilt.restY = y;
+        }
         // However the phone is held becomes the level after a few seconds
-        tilt.restX = tilt.restX === null ? event.gamma : tilt.restX + (event.gamma - tilt.restX) * 0.01;
-        tilt.restY = tilt.restY === null ? event.beta : tilt.restY + (event.beta - tilt.restY) * 0.01;
-        lean((event.gamma - tilt.restX) / 22, (event.beta - tilt.restY) / 22);
+        tilt.restX += (x - tilt.restX) * 0.01;
+        tilt.restY += (y - tilt.restY) * 0.01;
+        lean((x - tilt.restX) / 0.375, (y - tilt.restY) / 0.375);
       });
     } else {
       global.addEventListener('pointermove', function (event) {
@@ -245,6 +291,15 @@
     return {
       show: show,
       layout: layout,
+      // The page scrolled by dy: light and craft go with it, the flight goes on
+      scroll: function (dy) {
+        if (shown) {
+          var g = geometry();
+          place(g);
+          lastPlace = spotOf(g);
+          drone.shift(0, dy);
+        }
+      },
       press: function () {
         if (neon) {
           neon.wave(shown === 'connected' || shown === 'connecting' ? 1 : 0, 0.6);
