@@ -1287,27 +1287,35 @@ body {
 }
 
 .app .sheet__head .btn {
+  --btn-h: 48px;
   --btn-bg: transparent;
   --btn-border: transparent;
   --btn-hilite: none;
-  margin-right: -11px;
+  margin-right: -13px;
   box-shadow: none;
 }
 
 /* Actions that stay in sight while the content above them scrolls */
-.apps__done {
+.direct__done {
   position: sticky;
   bottom: 0;
   z-index: 1;
-  margin: 16px calc(-1 * var(--sp-5)) 0;
+  margin: auto calc(-1 * var(--sp-5)) 0;
   padding: 12px var(--sp-5) var(--sp-5);
   padding-bottom: calc(var(--sp-5) + env(safe-area-inset-bottom, 0px));
   border-top: 1px solid var(--c-line-soft);
   background: var(--c-surface-1);
 }
 
-.app .apps {
+.app .direct {
   padding-bottom: 0;
+}
+
+/* No room to give away beside a keyboard or in landscape */
+@media (max-height: 479px) {
+  .direct__done {
+    position: static;
+  }
 }
 
 /* ---- Settings ------------------------------------------------------------- */
@@ -1689,7 +1697,58 @@ body {
   margin-top: 6px;
 }
 
-/* ---- Sheet "Приложения мимо VPN" ------------------------------------------- */
+/* ---- Sheet "Белый список" --------------------------------------------------- */
+
+/* A search must not make the sheet jump up and down under the finger */
+.direct {
+  --sheet-top: 10px;           /* its padding, see components.css */
+  display: flex;
+  flex-direction: column;
+  height: 92%;
+  scroll-padding: 80px 0 100px;
+}
+
+.direct > * {
+  flex: none;
+}
+
+@media (min-width: 600px) {
+  .direct {
+    --sheet-top: var(--sp-5);
+  }
+}
+
+/* The results get the room of what is not searched */
+.direct.is-searching .option,
+.direct.is-searching .stop {
+  display: none;
+}
+
+/* The system lets nothing past the VPN: this comes before everything else */
+.stop {
+  display: grid;
+  gap: 14px;
+  margin: 8px 0 6px;
+  padding: 14px 16px 16px;
+  border: 1px solid rgba(var(--rgb-red), .5);
+  border-radius: 18px;
+  background: linear-gradient(160deg, rgba(var(--rgb-red), .16), rgba(var(--rgb-red), .04));
+}
+
+.stop__text {
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+.stop__text strong {
+  display: block;
+  margin-bottom: 4px;
+  color: var(--c-text);
+  font-size: 16px;
+  font-weight: 600;
+}
 
 .search {
   position: relative;
@@ -1738,19 +1797,255 @@ body {
 }
 
 .apps__all {
-  min-height: 44px;
+  flex: none;
+  min-height: 48px;
   padding: 0 0 0 16px;
   color: var(--c-blue);
   font-size: var(--fs-small);
   font-weight: 500;
 }
 
-.apps__message {
-  padding: 28px 0 16px;
+.direct__message {
+  padding: 20px 0 4px;
   color: var(--c-muted);
   font-size: var(--fs-small);
   text-align: center;
+  text-wrap: pretty;
 }
+
+.direct__title {
+  color: var(--c-muted);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.direct__hint {
+  font-size: 13px;
+  text-wrap: pretty;
+}
+
+.direct__note {
+  padding: 20px 0 16px;
+  color: var(--c-muted);
+  font-size: 13px;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+/* A ready set: its head opens the names, the switch lets them all past */
+.sets {
+  margin-top: 8px;
+}
+
+.set {
+  border-bottom: 1px solid var(--c-line-soft);
+}
+
+/* Hundreds of banks: the head stays in sight, one tap closes them again. It stops under
+   the coloured edge of the sheet and carries on its light there. */
+.set__head {
+  position: sticky;
+  top: calc(2px - var(--sheet-top));
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 calc(-1 * var(--sp-5));
+  padding: 0 var(--sp-5);
+}
+
+.set.is-stuck .set__head {
+  border-bottom: 1px solid var(--c-line-soft);
+  background:
+    radial-gradient(70% 168px at 0 0, rgba(var(--rgb-blue), .2), rgba(var(--rgb-blue), 0)) no-repeat,
+    radial-gradient(70% 168px at 100% 0, rgba(var(--rgb-red), .17), rgba(var(--rgb-red), 0)) no-repeat,
+    var(--c-surface-1);
+}
+
+.set__open {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 68px;
+  text-align: left;
+  touch-action: manipulation;
+}
+
+.set__open:focus {
+  outline-offset: -2px;
+}
+
+.set__icon {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 42px;
+  height: 42px;
+  border: 1px solid transparent;
+  border-radius: 13px;
+  background:
+    linear-gradient(130deg, #0c2435, #10131a 52%, #2a0f16) padding-box,
+    linear-gradient(130deg, rgba(var(--rgb-blue), .8), rgba(var(--rgb-white), .16) 50%, rgba(var(--rgb-red), .75)) border-box;
+}
+
+.set__icon .icon {
+  width: 22px;
+  height: 22px;
+}
+
+.set__words {
+  display: grid;
+  flex: 1 1 auto;
+  gap: 2px;
+  min-width: 0;
+}
+
+.set__title {
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.set__count {
+  min-height: 18px;
+  color: var(--c-muted);
+  font-size: 13px;
+  line-height: 18px;
+}
+
+.set__chevron {
+  width: 16px;
+  height: 16px;
+  color: var(--c-dim);
+  transform: rotate(90deg);
+  transition: transform var(--t-base) var(--ease-out), opacity var(--t-fast) linear;
+}
+
+.set__open[aria-expanded="true"] .set__chevron {
+  transform: rotate(-90deg);
+}
+
+.set__open:disabled .set__chevron {
+  opacity: 0;
+}
+
+.set__switch {
+  flex: none;
+  min-height: 56px;
+  padding-left: 8px;
+}
+
+.set__list {
+  padding-bottom: 10px;
+}
+
+.site {
+  display: grid;
+  gap: 1px;
+  padding: 7px 0 7px 54px;
+}
+
+.site__name {
+  font-size: 15px;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+}
+
+.site__domains {
+  overflow: hidden;
+  color: var(--c-muted);
+  font-size: 13px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.own {
+  grid-template-columns: minmax(0, 1fr);
+  margin-top: 22px;
+}
+
+.own__line {
+  display: flex;
+  gap: 8px;
+}
+
+.app .own__input {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  min-height: 48px;
+}
+
+.own__add {
+  flex: none;
+  --btn-px: 16px;
+}
+
+.own__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.own__chip {
+  display: flex;
+  align-items: center;
+  max-width: 100%;
+  min-height: 40px;
+  padding-left: 14px;
+  border: 1px solid rgba(var(--rgb-blue), .4);
+  border-radius: var(--r-pill);
+  background: rgba(var(--rgb-blue), .1);
+  color: var(--c-blue-soft);
+  font-size: var(--fs-small);
+  font-weight: 500;
+}
+
+.own__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The cross is small, its touch area is 48px high */
+.own__remove {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 38px;
+  color: inherit;
+}
+
+.own__remove::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: 0;
+  bottom: -5px;
+  left: -4px;
+}
+
+.own__remove .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* Nothing goes past now: the choice stays to be seen, without its light */
+.is-off .set__switch input:checked + .switch__track,
+.is-off .app-row input:checked ~ .app-row__mark,
+.is-blocked .set__switch input:checked + .switch__track,
+.is-blocked .app-row input:checked ~ .app-row__mark {
+  border-color: transparent;
+  background: var(--c-dim);
+  box-shadow: none;
+}
+
 
 .app-row {
   position: relative;

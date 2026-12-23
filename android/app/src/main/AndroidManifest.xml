@@ -13,7 +13,7 @@
          it everything works, the notification is just not displayed. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
-    <!-- "Приложения мимо VPN" lists what the launcher shows. Android 11+ hides other apps from
+    <!-- The white list finds and shows what the launcher shows. Android 11+ hides other apps from
          this one unless it says which it needs to see; QUERY_ALL_PACKAGES is not needed for this. -->
     <queries>
         <intent>
@@ -123,9 +123,19 @@
                 android:value="true" />
         </service>
 
-        <!-- The VPN service itself (org.amnezia.awg.backend.GoBackend$VpnService, guarded by
-             BIND_VPN_SERVICE and not exported) is declared by the manifest of the AmneziaWG
-             tunnel library and merged in from its AAR. -->
+        <!-- The VPN service. TunnelService stands in for the one the AmneziaWG library declares in the
+             manifest of its AAR; two of them would leave it to chance which one Always-on VPN starts. -->
+        <service
+            android:name=".TunnelService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+        </service>
+        <service
+            android:name="org.amnezia.awg.backend.GoBackend$VpnService"
+            tools:node="remove" />
     </application>
 
 </manifest>

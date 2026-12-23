@@ -15,8 +15,14 @@
  *   testServers()            // measure the ping of every known server, in any state
  *   refreshServers()         // the older form of the same request
  *   setAdblock(enabled), setHoldOnBreak(enabled)
- *   requestApps() -> Promise<[{ id, label, recommended, selected }]>
- *   setBypassApps(enabled, ids), addTile(), bypassWhitelist()
+ *   requestDirect() -> Promise<{   // what can go past the VPN ('direct')
+ *     groups: [{ id: 'banks' | 'markets' | 'max', services: [{ name, domains }] }],
+ *     apps: [{ id, label, group: 'banks' | 'markets' | 'max' | 'services' | null, selected }] }>
+ *                            // domains: only what gets past the VPN on this device. A set that
+ *                            // is off may come without any
+ *   setDirect({ enabled, groups: { banks, markets, max }, apps: { id: boolean }, own: [domains] })
+ *                            // apps: only those that differ from what their group says
+ *   addTile(), bypassWhitelist()
  *   pause(minutes)           // off for 1..60 minutes, then on again by itself ('pause')
  *   openVpnSettings()        // the system's list of VPN apps (feature 'alwaysOn')
  *   copyReport()             // what a developer needs, to the clipboard ('report')
@@ -40,7 +46,7 @@
  *                        tunnel, only while connected; a new pingAt = a new sample,
  *                        with pingMs null when that sample got no answer
  *   testing: boolean     a ping test of all servers is running
- *   features: subset of ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report', 'hold',
+ *   features: subset of ['adblock', 'direct', 'tile', 'alwaysOn', 'report', 'hold',
  *                        'pause']; the page hides the rest
  *   pausedUntil: epoch ms | null   disconnected until then, on again by itself
  *   weak: 'offline' | 'servers' | null   only while connected: the tunnel is kept, but the
@@ -48,7 +54,10 @@
  *   holdOnBreak: boolean an interrupted connection keeps the other apps offline
  *   tunnelUp: boolean | null   a tunnel is up, working or not: all traffic goes into it;
  *                        null = the client does not say
- *   adblock: boolean, bypassApps: { enabled, count } | null
+ *   adblock: boolean
+ *   direct: { enabled, groups: { banks, markets, max }, own: [domains],
+ *             apps, sites: how many of them really go past the VPN,
+ *             blocked: the system lets nothing past the VPN } | null
  *   bypassRoute: boolean a way around a white list exists
  *   networkType: 'wifi' | 'cellular' | 'other' | null
  *   step: 'servers' | 'key' | 'handshake' | null     the real step while connecting
@@ -60,9 +69,10 @@
  * Native calls: Electron invoke('selectServer', { url: string | null }),
  * invoke('testServers'), invoke('refreshServers'), invoke('setAdblock', { enabled });
  * Android StrekozaAndroid.selectServer(url) with "" for automatic, testServers(),
- * refreshServers(), setAdblock(enabled), setBypassApps(enabled, jsonArrayOfIds),
- * addTile(), pause(minutes), openVpnSettings(), copyReport(), haptic(kind) and requestApps(), which is answered by a call of
- * window.__strekozaOnApps(list). A native without testServers gets refreshServers.
+ * refreshServers(), setAdblock(enabled), setDirect(json), addTile(), pause(minutes),
+ * openVpnSettings(), copyReport(), haptic(kind) and requestDirect(), which is answered by
+ * a call of window.__strekozaOnDirect({ groups, apps }). A native without testServers gets
+ * refreshServers.
  * Android hardware Back: native evaluates window.__strekozaOnBack(), which the
  * page (app.js) defines; true means the page handled it.
  *
@@ -84,10 +94,11 @@
  *   ?direct=0            the other servers cannot be measured while connected, as on
  *                        a computer whose whole traffic goes into the tunnel
  *   ?bypass=1            a way around the white list exists (bypassRoute)
- *   ?network=wifi|cellular|other, ?features=adblock,bypassApps,...
+ *   ?blocked=1           the system lets nothing past the VPN (direct.blocked)
+ *   ?network=wifi|cellular|other, ?features=adblock,direct,...
  *   (?sheet=... is read by app.js: opens a sheet at load)
  *
- * In Node the file exports { parseInvite, normalizeState, normalizeApps } for
+ * In Node the file exports { parseInvite, normalizeState, normalizeDirectList } for
  * unit tests.
  */
 (function (global) {
@@ -96,13 +107,16 @@
   var STATUSES = ['setup', 'permission', 'disconnected', 'connecting', 'connected', 'disconnecting', 'error'];
   var PLATFORMS = ['android', 'windows', 'linux', 'macos', 'demo'];
   var SERVER_STATUSES = ['active', 'available', 'down', 'unknown'];
-  var FEATURES = ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report', 'hold', 'pause'];
+  var FEATURES = ['adblock', 'direct', 'tile', 'alwaysOn', 'report', 'hold', 'pause'];
   var NETWORK_TYPES = ['wifi', 'cellular', 'other'];
   var STEPS = ['servers', 'key', 'handshake'];
   var WEAK = ['offline', 'servers'];
   var MAX_SERVERS = 16;
+  var DIRECT_GROUPS = ['banks', 'markets', 'max'];
   var MAX_APPS = 2000;
-  var APPS_TIMEOUT_MS = 15000;
+  var MAX_SERVICES = 2000;       // in one group
+  var MAX_OWN = 100;             // more than the page lets anybody add
+  var DIRECT_TIMEOUT_MS = 15000;
   var DEFAULT_ERROR_MESSAGE = 'Не удалось подключиться.';
   // Used when a native reports one of these codes without its own text
   var ERROR_MESSAGES = {
@@ -192,26 +206,38 @@
     return out;
   }
 
-  // { enabled, count } of the apps past the VPN, or null when the native has none
-  function normalizeBypassApps(raw) {
+  function isDomain(value) {
+    return typeof value === 'string' && value.length <= 253 && /^[^\s\/:@.]+(\.[^\s\/:@.]+)+$/.test(value) && !/\.\d+$/.test(value);
+  }
+
+  // What goes past the VPN, or null when the native has no such list
+  function normalizeDirect(raw) {
     if (!raw || typeof raw !== 'object') {
       return null;
     }
-    return { enabled: raw.enabled === true, count: Math.floor(count(raw.count)) };
+    var groups = {};
+    DIRECT_GROUPS.forEach(function (id) {
+      groups[id] = !!raw.groups && raw.groups[id] === true;
+    });
+    return {
+      enabled: raw.enabled === true,
+      groups: groups,
+      apps: Math.floor(count(raw.apps)),
+      sites: Math.floor(count(raw.sites)),
+      own: Array.isArray(raw.own) ? raw.own.filter(isDomain).slice(0, MAX_OWN) : [],
+      blocked: raw.blocked === true
+    };
   }
 
-  // The answer to requestApps(): an array or the same as JSON text
+  function normalizeServices(raw) {
+    return (Array.isArray(raw) ? raw : []).filter(function (item) {
+      return item && typeof item === 'object' && text(item.name);
+    }).slice(0, MAX_SERVICES).map(function (item) {
+      return { name: text(item.name), domains: Array.isArray(item.domains) ? item.domains.filter(isDomain) : [] };
+    });
+  }
+
   function normalizeApps(raw) {
-    if (typeof raw === 'string') {
-      try {
-        raw = JSON.parse(raw);
-      } catch (e) {
-        raw = null;
-      }
-    }
-    if (!Array.isArray(raw)) {
-      return null;
-    }
     var seen = {};
     var out = [];
     raw.forEach(function (item) {
@@ -220,9 +246,31 @@
         return;
       }
       seen['a:' + id] = true;
-      out.push({ id: id, label: text(item.label) || id, recommended: item.recommended === true, selected: item.selected === true });
+      out.push({ id: id, label: text(item.label) || id, group: oneOf(DIRECT_GROUPS.concat('services'), item.group), selected: item.selected === true });
     });
     return out;
+  }
+
+  // The answer to requestDirect(): an object or the same as JSON text. Every group is
+  // there, in the order of the page, if only without services.
+  function normalizeDirectList(raw) {
+    if (typeof raw === 'string') {
+      try {
+        raw = JSON.parse(raw);
+      } catch (e) {
+        raw = null;
+      }
+    }
+    if (!raw || !Array.isArray(raw.groups) || !Array.isArray(raw.apps)) {
+      return null;
+    }
+    return {
+      groups: DIRECT_GROUPS.map(function (id) {
+        var group = raw.groups.filter(function (item) { return item && item.id === id; })[0];
+        return { id: id, services: normalizeServices(group && group.services) };
+      }),
+      apps: normalizeApps(raw.apps)
+    };
   }
 
   function normalizeState(raw, fallbackPlatform) {
@@ -261,7 +309,7 @@
       holdOnBreak: raw.holdOnBreak === true,
       pausedUntil: status === 'disconnected' && raw.pausedUntil > 0 ? Number(raw.pausedUntil) : null,
       tunnelUp: typeof raw.tunnelUp === 'boolean' ? raw.tunnelUp : null,
-      bypassApps: normalizeBypassApps(raw.bypassApps),
+      direct: normalizeDirect(raw.direct),
       bypassRoute: raw.bypassRoute === true,
       networkType: networkType,
       appVersion: text(raw.appVersion) || '',
@@ -386,7 +434,7 @@
   }
 
   if (typeof module === 'object' && module.exports) {
-    module.exports = { parseInvite: parseInvite, normalizeState: normalizeState, normalizeApps: normalizeApps };
+    module.exports = { parseInvite: parseInvite, normalizeState: normalizeState, normalizeDirectList: normalizeDirectList };
   }
   if (!global) {
     return;
@@ -451,8 +499,8 @@
             return typeof android.testServers === 'function' ? android.testServers() : android.refreshServers();
           case 'setAdblock': return android.setAdblock(!!payload.enabled);
           case 'setHoldOnBreak': return android.setHoldOnBreak(!!payload.enabled);
-          case 'requestApps': return android.requestApps();   // answered by __strekozaOnApps
-          case 'setBypassApps': return android.setBypassApps(!!payload.enabled, JSON.stringify(payload.ids));
+          case 'requestDirect': return android.requestDirect();   // answered by __strekozaOnDirect
+          case 'setDirect': return android.setDirect(JSON.stringify(payload));
           case 'addTile': return android.addTile();
           case 'pause': return android.pause(payload.minutes);
           case 'openVpnSettings': return android.openVpnSettings();
@@ -515,14 +563,25 @@
         deadUntil: 0             // > 0: does not answer and is in cooldown until then
       };
     });
-    var apps = [
-      ['demo.bank', 'Банк', true], ['demo.services', 'Госуслуги', true], ['demo.market', 'Маркетплейс', true],
-      ['demo.operator', 'Мой оператор', true], ['demo.taxi', 'Такси', true], ['demo.browser', 'Браузер', false],
-      ['demo.photos', 'Галерея', false], ['demo.notes', 'Заметки', false], ['demo.camera', 'Камера', false],
-      ['demo.maps', 'Карты', false], ['demo.music', 'Музыка', false], ['demo.weather', 'Погода', false],
-      ['demo.mail', 'Почта', false], ['demo.messages', 'Сообщения', false]
+    // Kinds of services instead of names: the real ones come from the native
+    var shops = [
+      ['banks', 'Банк для зарплаты', 'zarplata-bank'], ['banks', 'Банк для вкладов', 'vklad-bank'], ['banks', 'Банк для бизнеса', 'dlya-biznesa'],
+      ['banks', 'Ипотечный банк', 'ipoteka-bank'], ['banks', 'Карта рассрочки', 'karta-rassrochki'], ['banks', 'Инвестиции', 'investicii'],
+      ['banks', 'Электронный кошелёк', 'koshelek'], ['banks', 'Оплата по QR-коду', 'oplata-qr'],
+      ['markets', 'Большой маркетплейс', 'vsyo-srazu'], ['markets', 'Объявления', 'obyavleniya'], ['markets', 'Одежда и обувь', 'odezhda-obuv'],
+      ['markets', 'Электроника', 'elektronika'], ['markets', 'Товары для дома', 'dlya-doma'], ['markets', 'Детские товары', 'detyam'],
+      ['markets', 'Автозапчасти', 'avtozapchasti'], ['markets', 'Аптеки', 'apteki'],
+      ['max', 'Max', 'max-messenger']
     ].map(function (row) {
-      return { id: row[0], label: row[1], recommended: row[2], selected: false };
+      return { group: row[0], name: row[1], domains: [row[2] + '.example'] };
+    });
+    var apps = [
+      ['demo.bank', 'Банк', 'banks'], ['demo.invest', 'Инвестиции', 'banks'], ['demo.market', 'Маркетплейс', 'markets'], ['demo.ads', 'Объявления', 'markets'],
+      ['demo.max', 'Max', 'max'], ['demo.services', 'Госуслуги', 'services'], ['demo.operator', 'Мой оператор', 'services'], ['demo.taxi', 'Такси', 'services'],
+      ['demo.browser', 'Браузер', null], ['demo.photos', 'Галерея', null], ['demo.notes', 'Заметки', null], ['demo.camera', 'Камера', null],
+      ['demo.music', 'Музыка', null], ['demo.weather', 'Погода', null], ['demo.mail', 'Почта', null], ['demo.messages', 'Сообщения', null]
+    ].map(function (row) {
+      return { id: row[0], label: row[1], group: row[2], selected: false };
     });
 
     var push = function () {};
@@ -561,7 +620,7 @@
       adblock: false,
       holdOnBreak: false,
       pausedUntil: null,
-      bypassApps: { enabled: false, count: 0 },
+      direct: null,              // see setDirect
       bypassRoute: query.bypass === '1',
       networkType: oneOf(NETWORK_TYPES, query.network) || 'cellular',
       appVersion: '1.4.0',
@@ -865,13 +924,33 @@
       });
     }
 
-    function setBypassApps(payload) {
+    function setDirect(payload) {
       apps.forEach(function (app) {
-        app.selected = payload.ids.indexOf(app.id) !== -1;
+        app.selected = payload.apps.hasOwnProperty(app.id) ? payload.apps[app.id] : payload.groups[app.group] === true;
       });
-      state.bypassApps = { enabled: payload.enabled, count: payload.ids.length };
+      var ready = shops.filter(function (shop) { return payload.groups[shop.group]; });
+      var passes = payload.enabled && query.blocked !== '1';
+      state.direct = {
+        enabled: payload.enabled,
+        groups: payload.groups,
+        apps: passes ? apps.filter(function (app) { return app.selected; }).length : 0,
+        sites: passes ? ready.length + payload.own.length : 0,
+        own: payload.own,
+        blocked: query.blocked === '1'
+      };
       emit();
     }
+
+    function answerDirect() {
+      global.__strekozaOnDirect({
+        groups: DIRECT_GROUPS.map(function (id) {
+          return { id: id, services: shops.filter(function (shop) { return shop.group === id; }) };
+        }),
+        apps: apps
+      });
+    }
+
+    setDirect({ enabled: true, groups: { banks: true, markets: true, max: true }, apps: {}, own: [] });
 
     // Initial state: pinned by ?state=..., otherwise the normal lifecycle.
     var pin = STATUSES.indexOf(query.state) !== -1 ? query.state : null;
@@ -933,12 +1012,12 @@
           case 'setHoldOnBreak':
             state.holdOnBreak = payload.enabled;
             return emit();
-          case 'requestApps':
-            global.setTimeout(function () { global.__strekozaOnApps(apps); }, 250);
+          case 'requestDirect':
+            global.setTimeout(answerDirect, 250);
             return undefined;
-          case 'setBypassApps': return setBypassApps(payload);
-          case 'addTile':
+          case 'setDirect': return setDirect(payload);
           case 'pause': return pause(payload.minutes);
+          case 'addTile':
           case 'openVpnSettings':
           case 'copyReport': return undefined;
           case 'bypassWhitelist':
@@ -1000,39 +1079,54 @@
     });
   }
 
-  /* Installed apps arrive through a callback of their own; every open request gets the answer */
-  var appsWaiters = [];
+  /* The list arrives through a callback of its own; every open request gets the answer */
+  var directWaiters = [];
 
-  global.__strekozaOnApps = function (raw) {
-    var list = normalizeApps(raw);
-    var waiting = appsWaiters;
-    appsWaiters = [];
+  global.__strekozaOnDirect = function (raw) {
+    var list = normalizeDirectList(raw);
+    var waiting = directWaiters;
+    directWaiters = [];
     waiting.forEach(function (waiter) {
       waiter(list);
     });
   };
 
-  function requestApps() {
+  function requestDirect() {
     return new Promise(function (resolve, reject) {
       var timer = global.setTimeout(function () {
         settle(null);
-      }, APPS_TIMEOUT_MS);
+      }, DIRECT_TIMEOUT_MS);
 
       function settle(list) {
         global.clearTimeout(timer);
-        appsWaiters = appsWaiters.filter(function (waiter) { return waiter !== settle; });
+        directWaiters = directWaiters.filter(function (waiter) { return waiter !== settle; });
         if (list) {
           resolve(list);
         } else {
-          reject(new Error('The list of apps is not available'));
+          reject(new Error('The list is not available'));
         }
       }
 
-      appsWaiters.push(settle);
-      call('requestApps').catch(function () {
+      directWaiters.push(settle);
+      call('requestDirect').catch(function () {
         settle(null);
       });
     });
+  }
+
+  // The choice in the exact form of the contract, or null when it is not one
+  function directChoice(raw) {
+    var apps = raw && raw.apps;
+    var known = raw && raw.groups && apps && typeof apps === 'object' && Array.isArray(raw.own) && raw.own.every(isDomain) &&
+      Object.keys(apps).every(function (id) { return typeof apps[id] === 'boolean'; });
+    if (!known) {
+      return null;
+    }
+    var groups = {};
+    DIRECT_GROUPS.forEach(function (id) {
+      groups[id] = !!raw.groups[id];
+    });
+    return { enabled: !!raw.enabled, groups: groups, apps: apps, own: raw.own };
   }
 
   backend.listen(emit);
@@ -1090,12 +1184,13 @@
     setHoldOnBreak: function (enabled) {
       return call('setHoldOnBreak', { enabled: !!enabled });
     },
-    requestApps: requestApps,
-    setBypassApps: function (enabled, ids) {
-      if (!Array.isArray(ids) || !ids.every(function (id) { return typeof id === 'string'; })) {
-        return Promise.reject(new Error('setBypassApps expects a list of app ids'));
+    requestDirect: requestDirect,
+    setDirect: function (choice) {
+      var checked = directChoice(choice);
+      if (!checked) {
+        return Promise.reject(new TypeError('setDirect expects { enabled, groups, apps, own }'));
       }
-      return call('setBypassApps', { enabled: !!enabled, ids: ids });
+      return call('setDirect', checked);
     },
     addTile: function () {
       return call('addTile');

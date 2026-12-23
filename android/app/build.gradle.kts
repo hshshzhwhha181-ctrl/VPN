@@ -228,6 +228,8 @@ androidComponents {
 // LiveServerContractTest runs only against a server named in the environment; declaring the
 // variables as task inputs re-runs the tests when they change instead of reusing an old result.
 tasks.withType<Test>().configureEach {
+    // DirectListTest reads the shipped list from here, which Gradle would not notice.
+    inputs.dir("src/main/res/raw").withPathSensitivity(PathSensitivity.RELATIVE)
     listOf("STREKOZA_TEST_SERVER_URL", "STREKOZA_TEST_ENROLL_KEY").forEach { name ->
         inputs.property(name, providers.environmentVariable(name).orElse(""))
     }

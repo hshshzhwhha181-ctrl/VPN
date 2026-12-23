@@ -7,15 +7,17 @@ import org.amnezia.awg.config.Peer
 import org.amnezia.awg.crypto.Key
 import org.amnezia.awg.crypto.KeyFormatException
 import org.amnezia.awg.crypto.KeyPair
+import java.net.URL
 
 /** Builds the AmneziaWG configuration for the single "strekoza" tunnel. */
 object TunnelConfig {
     const val TUNNEL_NAME = "strekoza"
 
     /**
-     * The device's traffic follows the server's allowedIPs, except for the applications the user
-     * excluded in [options]: those behave as if there were no VPN. The enrollment has already been
-     * validated, so a failure here means a bug or tampering.
+     * The device's traffic follows the server's allowedIPs, except for the applications that [options]
+     * lets past the tunnel: those behave as if there were no VPN. The library has no word for the
+     * addresses that go past it; TunnelService adds them. The enrollment has already been validated,
+     * so a failure here means a bug or tampering.
      *
      * The obfuscation parameters come from [AwgParams], which only exists in validated form:
      * the library copies the header and special-packet strings verbatim into the engine's
@@ -23,12 +25,11 @@ object TunnelConfig {
      */
     @Throws(BadConfigException::class, KeyFormatException::class)
     fun build(identity: KeyPair, enrollment: Enrollment, options: TunnelOptions = TunnelOptions()): Config {
-        val dns = if (options.adblock) AdBlockDns.SERVERS else enrollment.dns
         val iface = Interface.Builder()
             .setKeyPair(identity)
             .parseAddresses(listOfNotNull(enrollment.address, enrollment.address6).joinToString(", "))
-            .parseDnsServers(dns.joinToString(", "))
-            .excludeApplications(options.excludedApps)
+            .parseDnsServers(nameServers(enrollment, options).joinToString(", "))
+            .excludeApplications(options.direct.apps)
             .setMtu(enrollment.mtu)
             .applyAwg(enrollment.awg)
             .build()
@@ -41,6 +42,21 @@ object TunnelConfig {
             .apply { enrollment.presharedKey?.let { setPreSharedKey(Key.fromBase64(it)) } }
             .build()
         return Config.Builder().setInterface(iface).addPeer(peer).build()
+    }
+
+    /** The name servers of the tunnel. */
+    fun nameServers(enrollment: Enrollment, options: TunnelOptions): List<String> = if (options.adblock) AdBlockDns.SERVERS else enrollment.dns
+
+    /**
+     * What stays behind the tunnel, whoever its neighbours are: the name servers, the VPN servers with
+     * these [serverUrls], and the address whose answers tell that the tunnel works. Past the tunnel they
+     * would say so of a dead one.
+     */
+    fun alwaysInside(enrollment: Enrollment, options: TunnelOptions, serverUrls: List<String>): List<IpBlock> {
+        val servers = (serverUrls + enrollment.serverUrl).map { URL(it).host.removeSurrounding("[", "]") }
+        val others = nameServers(enrollment, options) + listOfNotNull(NetAddr.parseHostPort(enrollment.endpoint)?.host, enrollment.pokeAddress)
+        // Names are not looked up for this.
+        return (servers + others).filter(NetAddr::isIp).mapNotNull(IpBlock::parse)
     }
 
     @Throws(BadConfigException::class)

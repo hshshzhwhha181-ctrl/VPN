@@ -17,6 +17,7 @@
  *   seen(state) -> { label, plain, share } | null, what the network can read and how
  *                     much of it is cipher
  *   whitelistAdvice(networkType) -> { who, way }, each [sentence, explanation]
+ *   directHint(state.direct) -> what the row "Белый список" of the settings says
  *   createAttempts() -> { ask(bypass), show(state) -> state }
  *   createWish() -> { ask() -> true | false | null, on(), drop(), show(state) -> state }
  *   createPingLog(limit) -> { values, push(state) -> boolean }
@@ -386,8 +387,8 @@
     return out;
   }
 
-  // What somebody who listens on the network can read; apps that go past the VPN are read
-  // as ever, and then the line speaks of the tunnel only. plain: the words without a tunnel;
+  // What somebody who listens on the network can read; what goes past the VPN is read as
+  // ever, and then the line speaks of the tunnel only. plain: the words without a tunnel;
   // share: how much of them is cipher, one more part with each step that is over. null
   // after a failure, unless the client says that no tunnel is up.
   var STEP_SHARE = { servers: 0.12, key: 0.4, handshake: 0.7 };
@@ -398,7 +399,8 @@
       line.plain = 'ничего: сети нет';
     } else if (state.status === 'connected') {
       line.share = 1;
-      if (state.bypassApps && state.bypassApps.enabled && state.bypassApps.count > 0) {
+      var direct = state.direct;
+      if (direct && direct.enabled && !direct.blocked && direct.apps + direct.sites > 0) {
         line.label = 'В туннеле';
       }
     } else if (state.status === 'connecting') {
@@ -411,6 +413,23 @@
       line.plain = 'ничего: интернета нет';
     }
     return line;
+  }
+
+  function directHint(direct) {
+    if (!direct || !direct.enabled) {
+      return 'Для банков, маркетплейсов и Max.';
+    }
+    if (direct.blocked) {
+      return 'Не действует: Android не пускает мимо VPN.';
+    }
+    var names = [['banks', 'банки'], ['markets', 'маркетплейсы'], ['max', 'Max']].filter(function (set) {
+      return direct.groups[set[0]];
+    }).map(function (set) { return set[1]; });
+    if (!names.length) {
+      return direct.apps + direct.sites > 0 ? 'Напрямую открывается то, что вы добавили.' : 'Пока в нём ничего нет.';
+    }
+    var line = names.length > 1 ? names.slice(0, -1).join(', ') + ' и ' + names[names.length - 1] : names[0];
+    return line.charAt(0).toUpperCase() + line.slice(1) + (line === 'Max' ? ' открывается' : ' открываются') + ' напрямую.';
   }
 
   // Who has switched the white list on and what helps, in the words of the headline:
@@ -655,6 +674,7 @@
     say: say,
     seen: seen,
     whitelistAdvice: whitelistAdvice,
+    directHint: directHint,
     createAttempts: createAttempts,
     createWish: createWish,
     createPingLog: createPingLog,

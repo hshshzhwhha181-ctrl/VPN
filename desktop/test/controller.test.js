@@ -298,7 +298,7 @@ test('first launch: enrolls, runs the one-time setup and connects by itself', as
     networkType: null,
     features: ['adblock'],
     adblock: false,
-    bypassApps: null,
+    direct: null,
     bypassRoute: false,
     appVersion: '1.0.0',
     platform: 'linux',

@@ -40,7 +40,7 @@ test('ipc: rejects everything else with a Russian message', () => {
   const bad = [
     ['remove'], ['__proto__'], [undefined], [42], ['getState '],
     ['setAutoConnect'], ['setAutoConnect', { enabled: 'yes' }], ['setAutoConnect', [true]],
-    ['setAdblock'], ['setAdblock', { enabled: 1 }], ['setAdblock', true], ['bypassWhitelist'], ['setBypassApps', {}],
+    ['setAdblock'], ['setAdblock', { enabled: 1 }], ['setAdblock', true], ['bypassWhitelist'], ['setDirect', {}],
     ['setServer'], ['setServer', { url: '' }], ['setServer', { url: 'file:///etc/passwd' }], ['setServer', { url: 'javascript:alert(1)' }],
     ['setServer', { url: 'https://vpn.example.com', enrollKey: { a: 1 } }], ['setServer', { url: 'x'.repeat(5000) }],
     ['openExternal'], ['openExternal', { url: 'file:///etc/passwd' }], ['openExternal', { url: 'javascript:alert(1)' }],

@@ -289,22 +289,22 @@ class MainActivity : ComponentActivity() {
      */
     private fun literal(json: String): String = json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
-    // ---- Applications past the VPN, quick settings tile -----------------------------------------
+    // ---- White list, quick settings tile ----------------------------------------------------------
 
-    /** Hands the page the list of applications it asked for; see [WebBridge.requestApps]. */
-    fun sendApps() {
+    /** Hands the page the white list it asked for; see [WebBridge.requestDirect]. */
+    fun sendDirect() {
         val controller = (application as StrekozaApp).controller
         lifecycleScope.launch {
             val json = try {
-                withContext(Dispatchers.IO) { controller.apps.list(controller.bypassApps.packages).toString() }
+                withContext(Dispatchers.IO) { controller.directAccess.page().toString() }
             } catch (e: RuntimeException) {
-                // The system service is in trouble. An empty list would be a lie, and saving it would
-                // wipe the selection: the page says by itself that no answer has come.
+                // The system service is in trouble. A list without applications would be a lie: the page
+                // says by itself that no answer has come.
                 if (e is CancellationException) throw e
                 Log.w(TAG, "The applications could not be listed", e)
                 return@launch
             }
-            webView?.evaluateJavascript("window.__strekozaOnApps && window.__strekozaOnApps(${literal(json)})", null)
+            webView?.evaluateJavascript("window.__strekozaOnDirect && window.__strekozaOnDirect(${literal(json)})", null)
         }
     }
 

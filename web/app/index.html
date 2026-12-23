@@ -36,7 +36,7 @@
         </h1>
         <div class="head__more">
           <p class="subline" id="subline">Трафик идёт напрямую.</p>
-          <button class="help" id="open-whitelist" type="button" aria-label="Что такое белый список" aria-haspopup="dialog" hidden>?</button>
+          <button class="help" id="open-whitelist" type="button" aria-label="Что такое белый список оператора" aria-haspopup="dialog" hidden>?</button>
           <button class="rest" id="open-pause" type="button" aria-haspopup="dialog" hidden>
             <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-pause"></use></svg>
             Пауза
@@ -160,11 +160,11 @@
         </span>
       </label>
 
-      <button class="option option--link" id="open-apps" type="button" aria-haspopup="dialog" hidden>
-        <span class="option__text">Приложения мимо VPN
-          <span class="option__hint" id="apps-hint"></span>
+      <button class="option option--link" id="open-direct" type="button" aria-haspopup="dialog" hidden>
+        <span class="option__text">Белый список
+          <span class="option__hint" id="direct-hint"></span>
         </span>
-        <span class="option__value" id="apps-value"></span>
+        <span class="option__value" id="direct-value"></span>
         <svg class="icon option__chevron" aria-hidden="true" focusable="false"><use href="#sz-chevron-right"></use></svg>
       </button>
 
@@ -237,33 +237,57 @@
 
   <div class="scrim" id="scrim"></div>
 
-  <section class="sheet apps" id="apps-sheet" role="dialog" aria-modal="true" aria-labelledby="apps-title" tabindex="-1">
+  <section class="sheet direct" id="direct-sheet" role="dialog" aria-modal="true" aria-labelledby="direct-title" tabindex="-1">
     <div class="sheet__handle"></div>
     <header class="sheet__head">
-      <h2 class="sheet__title" id="apps-title">Приложения мимо VPN</h2>
-      <button class="btn btn--ghost btn--icon" id="close-apps" type="button" aria-label="Назад к настройкам">
+      <h2 class="sheet__title" id="direct-title">Белый список</h2>
+      <button class="btn btn--ghost btn--icon" id="close-direct" type="button" aria-label="Назад к настройкам">
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-close"></use></svg>
       </button>
     </header>
 
+    <div class="stop" id="direct-stop" hidden>
+      <p class="stop__text"><strong>Сейчас всё идёт через VPN.</strong> В настройках Android у «Стрекоза VPN» включена «Постоянная VPN» с пунктом «Блокировать соединения без VPN». Пока он включён, список не действует.</p>
+      <button class="btn btn--ghost btn--block" id="direct-system" type="button">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-external"></use></svg>
+        Открыть настройки Android
+      </button>
+    </div>
+
     <label class="switch option">
-      <input type="checkbox" role="switch" id="apps-enabled">
+      <input type="checkbox" role="switch" id="direct-enabled">
       <span class="switch__track"></span>
-      <span class="switch__text">Пускать напрямую
-        <span class="option__hint">Банки и Госуслуги часто не работают через VPN. Отмеченные приложения пойдут напрямую.</span>
+      <span class="switch__text">Открывать напрямую
+        <span class="option__hint">Сайты и приложения из списка работают как без VPN и видят ваш обычный адрес.</span>
       </span>
     </label>
 
-    <label class="search" id="apps-search-row">
-      <span class="sr-only">Найти приложение</span>
+    <label class="search">
+      <span class="sr-only">Найти сайт или приложение</span>
       <svg class="search__icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l4 4"></path></svg>
-      <input class="input search__input" id="apps-search" type="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Найти приложение">
+      <input class="input search__input" id="direct-search" type="search" enterkeyhint="search" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="Сайт или приложение">
     </label>
 
-    <div class="apps__list" id="apps-list"></div>
-    <p class="servers__note">Некоторые приложения всё равно замечают включённый VPN.</p>
-    <div class="apps__done">
-      <button class="btn btn--primary btn--block" id="apps-done" type="button">Готово</button>
+    <p class="direct__message" id="direct-message" role="status" hidden></p>
+
+    <div class="sets" id="direct-sets"></div>
+
+    <form class="own field" id="own-form" novalidate>
+      <label class="direct__title" for="own-input">Свои сайты</label>
+      <div class="own__line">
+        <input class="input own__input" id="own-input" type="text" inputmode="url" enterkeyhint="done" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="example.ru" aria-describedby="own-hint own-error">
+        <button class="btn btn--ghost own__add" type="submit">Добавить</button>
+      </div>
+      <p class="direct__hint field__hint" id="own-hint">Можно вставить ссылку. Сайты за Cloudflare и похожими сетями останутся в VPN.</p>
+      <p class="field__error" id="own-error" role="alert"></p>
+      <ul class="own__list" id="own-list" aria-label="Добавленные сайты"></ul>
+    </form>
+
+    <div id="direct-apps"></div>
+
+    <p class="direct__note">Некоторые приложения всё равно замечают VPN. Тогда поможет пауза на главном экране.</p>
+    <div class="direct__done">
+      <button class="btn btn--primary btn--block" id="direct-done" type="button">Готово</button>
     </div>
   </section>
 
@@ -283,21 +307,21 @@
       <button class="length" type="button" data-minutes="15"><span class="length__n num">15</span> минут</button>
       <button class="length" type="button" data-minutes="60"><span class="length__n num">60</span> минут</button>
     </div>
-    <div class="whitelist__actions" id="pause-apps-row">
-      <button class="btn btn--ghost btn--block" id="pause-apps" type="button">Всегда пускать их мимо VPN</button>
+    <div class="whitelist__actions" id="pause-direct-row">
+      <button class="btn btn--ghost btn--block" id="pause-direct" type="button">Всегда пускать их мимо VPN</button>
     </div>
   </section>
 
   <section class="sheet whitelist" id="whitelist-sheet" role="dialog" aria-modal="true" aria-labelledby="whitelist-title" tabindex="-1">
     <div class="sheet__handle"></div>
     <header class="sheet__head">
-      <h2 class="sheet__title" id="whitelist-title">Что такое белый список</h2>
+      <h2 class="sheet__title" id="whitelist-title">Белый список оператора</h2>
       <button class="btn btn--ghost btn--icon" id="close-whitelist" type="button" aria-label="Закрыть">
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-close"></use></svg>
       </button>
     </header>
     <div class="whitelist__text">
-      <p><strong>Открываются только избранные сайты.</strong> Крупные российские сервисы работают, остальной интернет не отвечает. Наших серверов в списке нет.</p>
+      <p><strong>Открываются только избранные сайты.</strong> Крупные российские сервисы работают, остальной интернет не отвечает. Наших серверов в этом списке нет.</p>
       <p id="whitelist-who"><strong>Его включает оператор, а не приложение.</strong> <span>Обычно только в мобильной сети и на время.</span></p>
       <p id="whitelist-way"><strong>Домашний Wi-Fi обычно работает.</strong> <span>Если он рядом, переключитесь на него.</span></p>
       <p id="whitelist-wait"><strong>Ждать у экрана не нужно.</strong> Приложение проверяет связь само и подключится, как только ограничение снимут.</p>
@@ -319,7 +343,7 @@
   <script src="../shared/drone.js"></script>
   <script src="js/bridge.js"></script>
   <script src="js/model.js"></script>
-  <script src="js/apps.js"></script>
+  <script src="js/direct.js"></script>
   <script src="js/cipher.js"></script>
   <script src="img/banner.js"></script>
   <script src="js/banner.js"></script>

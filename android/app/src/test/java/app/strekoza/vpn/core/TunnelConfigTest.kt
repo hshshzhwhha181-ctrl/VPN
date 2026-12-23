@@ -67,10 +67,22 @@ class TunnelConfigTest {
         assertEquals(plain.peers, filtered.peers)
     }
 
+    /** The answer to the poke is what tells a dead tunnel from a working one, whichever name servers are in use. */
+    @Test
+    fun whatTheTunnelLivesByStaysInside() {
+        val enrollment = Fixtures.enrollment(Fixtures.response(server = { put("endpoint", "[2001:db8::1]:51820") }))
+        val servers = listOf("https://203.0.113.5:8443", "http://[2001:db8::2]", "https://name.example.com")
+        val filter = AdBlockDns.SERVERS.toTypedArray()
+        val always = DirectFixtures.blocks("203.0.113.5", "2001:db8::1", "2001:db8::2")
+        assertEquals((always + DirectFixtures.blocks("1.1.1.1", "1.0.0.1")).toSet(), TunnelConfig.alwaysInside(enrollment, TunnelOptions(), servers).toSet())
+        val poked = DirectFixtures.blocks(enrollment.pokeAddress!!, *filter)
+        assertEquals((always + poked).toSet(), TunnelConfig.alwaysInside(enrollment, TunnelOptions(adblock = true), servers).toSet())
+    }
+
     @Test
     fun excludedApplicationsStayOutsideAndNothingElseDoes() {
         val apps = setOf("ru.example.bank", "ru.example.shop")
-        val config = TunnelConfig.build(identity, Fixtures.enrollment(), TunnelOptions(excludedApps = apps))
+        val config = TunnelConfig.build(identity, Fixtures.enrollment(), TunnelOptions(direct = DirectFixtures.plan(DirectChoice(apps = apps.associateWith { true }), installed = apps)))
         assertEquals(apps, config.`interface`.excludedApplications)
         // Both lists at once would make the system refuse the tunnel.
         assertTrue(config.`interface`.includedApplications.isEmpty())

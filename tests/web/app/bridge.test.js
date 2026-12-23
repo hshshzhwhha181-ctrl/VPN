@@ -10,7 +10,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const BRIDGE = path.join(__dirname, '../../../web/app/js/bridge.js');
-const { parseInvite, normalizeState, normalizeApps } = require(BRIDGE);
+const { parseInvite, normalizeState, normalizeDirectList } = require(BRIDGE);
 const SOURCE = fs.readFileSync(BRIDGE, 'utf8');
 
 // Boots the bridge the way a webview does and returns its window.
@@ -164,7 +164,7 @@ test('normalizeState: fills every field from an empty object', () => {
     holdOnBreak: false,
     pausedUntil: null,
     tunnelUp: null,
-    bypassApps: null,
+    direct: null,
     bypassRoute: false,
     networkType: null,
     appVersion: '',
@@ -367,14 +367,13 @@ test('normalizeState: the new error codes have Russian fallback messages', () =>
 test('normalizeState: the v3 fields pass through, only known features stay', () => {
   const state = normalizeState({
     status: 'connected', pingMs: 33.6, pingAt: 1700000002000, testing: true, features: ['tile', 'warp', 'adblock', 'tile', 7],
-    adblock: true, bypassApps: { enabled: true, count: 3 }, bypassRoute: true, networkType: 'cellular'
+    adblock: true, bypassRoute: true, networkType: 'cellular'
   }, 'android');
   assert.equal(state.pingMs, 34);
   assert.equal(state.pingAt, 1700000002000);
   assert.equal(state.testing, true);
   assert.deepEqual(state.features, ['adblock', 'tile']);
   assert.equal(state.adblock, true);
-  assert.deepEqual(state.bypassApps, { enabled: true, count: 3 });
   assert.equal(state.bypassRoute, true);
   assert.equal(state.networkType, 'cellular');
 });
@@ -403,12 +402,9 @@ test('normalizeState: a tunnel can be weak only while connected, and only in the
 
 test('normalizeState: malformed v3 values fall back to "off" and "unknown"', () => {
   const state = normalizeState({
-    status: 'connected', pingMs: '30', pingAt: 'now', testing: 1, features: 'adblock', adblock: 'yes', bypassApps: [], bypassRoute: 1, networkType: 'pigeon', step: 'key'
+    status: 'connected', pingMs: '30', pingAt: 'now', testing: 1, features: 'adblock', adblock: 'yes', bypassRoute: 1, networkType: 'pigeon', step: 'key'
   });
   assert.deepEqual([state.pingMs, state.pingAt, state.testing, state.features, state.adblock, state.bypassRoute, state.networkType, state.step], [null, null, false, [], false, false, null, null]);
-  assert.deepEqual(state.bypassApps, { enabled: false, count: 0 });
-  assert.equal(normalizeState({ bypassApps: 'all' }).bypassApps, null);
-  assert.deepEqual(normalizeState({ bypassApps: { enabled: 1, count: 2.7 } }).bypassApps, { enabled: false, count: 2 });
 });
 
 test('normalizeState: a step is taken from the native only, and only while connecting', () => {
@@ -428,23 +424,46 @@ test('normalizeState: texts for the white list depend on the network', () => {
   assert.match(normalizeState({ status: 'error', error: { code: 'offline' } }).error.message, /^Нет интернета/);
 });
 
-test('normalizeApps: list or JSON text, bad ids and duplicates dropped', () => {
-  const list = [
-    { id: 'ru.example.bank', label: ' Банк ', recommended: true, selected: true },
-    { id: 'ru.example.bank', label: 'Ещё раз' },
-    { id: 'org.example.notes', recommended: 1 },
-    { id: '../secret', label: 'x' }, { id: 7 }, null, 'org.example'
-  ];
-  const expected = [
-    { id: 'ru.example.bank', label: 'Банк', recommended: true, selected: true },
-    { id: 'org.example.notes', label: 'org.example.notes', recommended: false, selected: false }
-  ];
-  assert.deepEqual(normalizeApps(list), expected);
-  assert.deepEqual(normalizeApps(JSON.stringify(list)), expected);
-  assert.deepEqual(normalizeApps([]), []);
-  for (const raw of [null, undefined, 'not json', '{}', 5]) {
-    assert.equal(normalizeApps(raw), null, String(raw));
-  }
+test('normalizeState: the white list keeps its shape, nonsense falls back to "nothing goes past"', () => {
+  const direct = (raw) => normalizeState({ direct: raw }).direct;
+  const full = { enabled: true, groups: { banks: true, markets: false, max: true }, apps: 4, sites: 350, own: ['example.ru', 'xn--e1afmkfd.xn--p1ai', 'пример.рф'], blocked: false };
+  assert.deepEqual(direct(full), full);
+  assert.deepEqual(direct({}), { enabled: false, groups: { banks: false, markets: false, max: false }, apps: 0, sites: 0, own: [], blocked: false });
+  assert.deepEqual(direct({ enabled: 1, groups: { banks: 'yes', pets: true }, apps: 2.7, sites: -1, own: 'example.ru', blocked: 1 }), direct({ apps: 2 }));
+  assert.deepEqual(direct({ own: ['example.ru', 'ru', '1.2.3.4', 'a b.ru', 'https://example.ru', 'x@example.ru', '.ru', 7, null] }).own, ['example.ru']);
+  for (const none of [undefined, null, 'all', 1]) assert.equal(direct(none), null);
+});
+
+test('normalizeDirectList: an object or JSON text, every group in its place, bad entries dropped', () => {
+  const raw = {
+    groups: [
+      { id: 'max', services: [{ name: 'Max', domains: ['max.example'] }] },
+      { id: 'banks', services: [{ name: ' Банк ', domains: ['bank.example', 'банк.рф', 'no site', 5] }, { name: '' }, null, { name: 'Без сайта' }] },
+      { id: 'pets', services: [{ name: 'Котики', domains: ['cat.example'] }] }
+    ],
+    apps: [
+      { id: 'ru.example.bank', label: ' Банк ', group: 'banks', selected: true },
+      { id: 'ru.example.bank', label: 'Ещё раз' },
+      { id: 'ru.example.taxi', group: 'services' },
+      { id: 'ru.example.cat', label: 'Котики', group: 'pets', selected: 'yes' },
+      { id: 'bad id' }, { label: 'Без имени' }, null, 'ru.example'
+    ]
+  };
+  const expected = {
+    groups: [
+      { id: 'banks', services: [{ name: 'Банк', domains: ['bank.example', 'банк.рф'] }, { name: 'Без сайта', domains: [] }] },
+      { id: 'markets', services: [] },
+      { id: 'max', services: [{ name: 'Max', domains: ['max.example'] }] }
+    ],
+    apps: [
+      { id: 'ru.example.bank', label: 'Банк', group: 'banks', selected: true },
+      { id: 'ru.example.taxi', label: 'ru.example.taxi', group: 'services', selected: false },
+      { id: 'ru.example.cat', label: 'Котики', group: null, selected: false }
+    ]
+  };
+  assert.deepEqual(normalizeDirectList(raw), expected);
+  assert.deepEqual(normalizeDirectList(JSON.stringify(raw)), expected);
+  for (const nonsense of [null, undefined, 'oops', '[]', [], {}, { groups: [] }, { apps: [] }]) assert.equal(normalizeDirectList(nonsense), null);
 });
 
 /* ---- window.VPN on the native adapters -------------------------------------- */
@@ -570,49 +589,60 @@ test('testServers: the new call where it exists, refreshServers otherwise', asyn
   assert.deepEqual(seen, ['testServers', 'refreshServers']);
 });
 
-test('adblock, apps past the VPN, tile and the way around reach the native', async () => {
+test('adblock, tile and the way around reach the native', async () => {
   const { android } = fakeAndroid({});
   const calls = [];
-  for (const name of ['setAdblock', 'setHoldOnBreak', 'setBypassApps', 'addTile', 'bypassWhitelist']) {
+  for (const name of ['setAdblock', 'setHoldOnBreak', 'addTile', 'bypassWhitelist']) {
     android[name] = (...args) => { calls.push([name, ...args]); };
   }
   const { VPN } = boot({ StrekozaAndroid: android });
   await VPN.setAdblock(1);
   await VPN.setHoldOnBreak(true);
-  await VPN.setBypassApps(true, ['ru.example.bank']);
-  await VPN.setBypassApps(false, []);
   await VPN.addTile();
   await VPN.bypassWhitelist();
-  assert.deepEqual(calls, [['setAdblock', true], ['setHoldOnBreak', true], ['setBypassApps', true, '["ru.example.bank"]'], ['setBypassApps', false, '[]'], ['addTile'], ['bypassWhitelist']]);
-  await assert.rejects(VPN.setBypassApps(true, 'ru.example.bank'));
-  await assert.rejects(VPN.setBypassApps(true, [7]));
+  assert.deepEqual(calls, [['setAdblock', true], ['setHoldOnBreak', true], ['addTile'], ['bypassWhitelist']]);
 
   const { native, calls: invoked } = fakeElectron({});
   await boot({ strekozaNative: native }).VPN.setAdblock(true);
   assert.deepEqual(plain(invoked), [['setAdblock', { enabled: true }]]);
 });
 
-test('requestApps: answered through __strekozaOnApps, rejects on nonsense and on an old native', async () => {
+test('requestDirect: answered through __strekozaOnDirect, rejects on nonsense and on an old native', async () => {
   const { android } = fakeAndroid({});
   let asked = 0;
-  android.requestApps = () => { asked++; };
+  android.requestDirect = () => { asked++; };
   const window = boot({ StrekozaAndroid: android });
-  const first = window.VPN.requestApps();
-  const second = window.VPN.requestApps();
-  window.__strekozaOnApps('[{"id":"ru.example.bank","label":"Банк","recommended":true,"selected":false}]');
-  assert.deepEqual(plain(await first), [{ id: 'ru.example.bank', label: 'Банк', recommended: true, selected: false }]);
+  const first = window.VPN.requestDirect();
+  const second = window.VPN.requestDirect();
+  window.__strekozaOnDirect('{"groups":[],"apps":[{"id":"ru.example.bank","label":"Банк","group":"banks","selected":true}]}');
+  assert.deepEqual(plain((await first).apps), [{ id: 'ru.example.bank', label: 'Банк', group: 'banks', selected: true }]);
   assert.deepEqual(plain(await second), plain(await first));
   assert.equal(asked, 2);
 
-  const broken = window.VPN.requestApps();
-  window.__strekozaOnApps('oops');
+  const broken = window.VPN.requestDirect();
+  window.__strekozaOnDirect('oops');
   await assert.rejects(broken);
-  window.__strekozaOnApps([]);           // an answer nobody waits for is ignored
-  await assert.rejects(boot({ StrekozaAndroid: fakeAndroid({}).android }).VPN.requestApps());
+  window.__strekozaOnDirect({ groups: [], apps: [] });   // an answer nobody waits for is ignored
+  await assert.rejects(boot({ StrekozaAndroid: fakeAndroid({}).android }).VPN.requestDirect());
+});
+
+test('setDirect: the choice reaches the native as one JSON text, nothing else does', async () => {
+  const { android } = fakeAndroid({});
+  const calls = [];
+  android.setDirect = (...args) => { calls.push(args); };
+  const { VPN } = boot({ StrekozaAndroid: android });
+  const choice = { enabled: true, groups: { banks: true, markets: false, max: true }, apps: { 'ru.example.bank': false }, own: ['example.ru'] };
+  await VPN.setDirect(choice);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].length, 1);
+  assert.deepEqual(JSON.parse(calls[0][0]), choice);
+  const wrong = [undefined, null, {}, { ...choice, groups: null }, { ...choice, apps: { 'ru.example.bank': 'no' } }, { ...choice, apps: null }, { ...choice, own: 'example.ru' }, { ...choice, own: ['203.0.113.7'] }];
+  for (const value of wrong) await assert.rejects(VPN.setDirect(value), { name: 'TypeError' }, JSON.stringify(value));
+  assert.equal(calls.length, 1);
 });
 
 test('demo back end: live ping, features, ping test and up to ten servers', async (t) => {
-  // The demo answers requestApps after a moment, and boot() lets the process end meanwhile
+  // The demo answers requestDirect after a moment, and boot() lets the process end meanwhile
   const hold = setTimeout(() => {}, 5000);
   t.after(() => clearTimeout(hold));
 
@@ -621,7 +651,7 @@ test('demo back end: live ping, features, ping test and up to ten servers', asyn
   assert.equal(state.servers.length, 10);
   assert.equal(typeof state.pingMs, 'number');
   assert.equal(typeof state.pingAt, 'number');
-  assert.deepEqual(plain(state.features), ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report', 'hold', 'pause']);
+  assert.deepEqual(plain(state.features), ['adblock', 'direct', 'tile', 'alwaysOn', 'report', 'hold', 'pause']);
   assert.equal((await boot({}, '?servers=99').VPN.getState()).servers.length, 10);
   assert.deepEqual(plain((await boot({}, '?features=adblock').VPN.getState()).features), ['adblock']);
 
@@ -633,10 +663,30 @@ test('demo back end: live ping, features, ping test and up to ten servers', asyn
 
   await VPN.setAdblock(true);
   assert.equal((await VPN.getState()).adblock, true);
-  const apps = await VPN.requestApps();
-  assert.ok(apps.length > 8 && apps.some((app) => app.recommended));
-  await VPN.setBypassApps(true, [apps[0].id]);
-  assert.deepEqual(plain((await VPN.getState()).bypassApps), { enabled: true, count: 1 });
+  await VPN.addTile();
+});
+
+test('demo back end: the white list is filled and on from the start, a set takes its apps along', async (t) => {
+  const hold = setTimeout(() => {}, 5000);
+  t.after(() => clearTimeout(hold));
+
+  const { VPN } = boot({}, '?state=connected');
+  const list = await VPN.requestDirect();
+  const before = (await VPN.getState()).direct;
+  assert.deepEqual(plain(before.groups), { banks: true, markets: true, max: true });
+  assert.ok(before.enabled && !before.blocked && list.groups.every((group) => group.services.length));
+  assert.equal(before.sites, list.groups.reduce((sum, group) => sum + group.services.length, 0));
+  const chosen = (apps) => plain(apps.filter((app) => app.selected).map((app) => app.id));
+  assert.deepEqual(chosen(list.apps), plain(list.apps.filter((app) => app.group && app.group !== 'services').map((app) => app.id)));
+
+  await VPN.setDirect({ enabled: true, groups: { banks: false, markets: true, max: true }, apps: { 'demo.max': false, 'demo.taxi': true }, own: ['example.ru'] });
+  const after = (await VPN.getState()).direct;
+  assert.deepEqual(chosen((await VPN.requestDirect()).apps), ['demo.market', 'demo.ads', 'demo.taxi']);
+  assert.deepEqual([after.apps, after.own.length], [3, 1]);
+  assert.ok(after.sites < before.sites);
+
+  const blocked = (await boot({}, '?state=connected&blocked=1').VPN.getState()).direct;
+  assert.deepEqual([blocked.blocked, blocked.apps, blocked.sites], [true, 0, 0]);
 });
 
 test('pause: minutes go to the native, nonsense does not; the demo shows until when', async () => {

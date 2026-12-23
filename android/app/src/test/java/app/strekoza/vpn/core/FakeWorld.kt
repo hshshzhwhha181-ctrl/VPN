@@ -65,13 +65,13 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
     override var lastServer: String? = null
     override var adblock = false
     override var pausedUntil: Long? = null
-    override var bypassApps = BypassApps()
+    override var direct = DirectChoice()
     override var holdOnBreak = false
 
     /** "Always-on VPN" in the system settings; the system says so only while a tunnel is up. */
     var systemAlwaysOn = false
     override val alwaysOn: Boolean get() = systemAlwaysOn && tunnelIsUp
-    override val features = listOf("adblock", "bypassApps")
+    override val features = listOf("adblock", "direct")
     override var online = true
     override var networkType: NetworkType? = NetworkType.WIFI
     override val deviceName = "Test Phone"
@@ -210,7 +210,21 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         logged += message
     }
 
-    override fun installed(packages: Set<String>): Set<String> = packages.filterTo(LinkedHashSet()) { it in installedApps }
+    /** "Block connections without VPN" in the system settings. */
+    var lockdown = false
+    var directList = DirectList.EMPTY
+    var learned = LearnedAddresses.NONE
+
+    /** Of [installedApps], but gone. The device notices when a tunnel is to be started with it. */
+    var removedUnnoticed: String? = null
+
+    /** Whether the plan has been made; at the start of a process it takes a moment. */
+    var planMs = 0L
+
+    override suspend fun directPlan(): DirectPlan {
+        if (planMs > 0) delay(planMs).also { planMs = 0 }
+        return DirectPlan.of(direct, directList, installedApps.toSet(), lockdown, sdk = 33, learned, SiteTrust(directList, { IpRanges.NONE }, { IpRanges.NONE }), today = 100)
+    }
 
     override suspend fun tunnelUp(identity: KeyPair, enrollment: Enrollment, options: TunnelOptions) {
         ops += "up"
@@ -218,6 +232,10 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         note("up ${server(enrollment.serverUrl).label}")
         if (tunnelIsUp) violations += "tunnel for ${enrollment.serverUrl} brought up over a tunnel that was still up"
         upFailure?.let { throw it }
+        removedUnnoticed?.takeIf { it in options.direct.apps }?.let {
+            installedApps -= it
+            throw VpnFailure(ErrorCode.TUNNEL, retryable = true)
+        }
         if (!consent) throw ConsentRequiredException()
         TunnelConfig.build(identity, enrollment, options)
         this.options += options

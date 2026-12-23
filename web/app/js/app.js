@@ -10,7 +10,7 @@
  *
  * window.__strekozaOnBack() is the Android hardware Back hook: it closes the open
  * sheet, returns to the first page or leaves the server form and returns true, false
- * otherwise. In the browser demo ?sheet=servers|settings|apps|whitelist opens a page
+ * otherwise. In the browser demo ?sheet=servers|settings|direct|whitelist opens a page
  * or a sheet at load.
  */
 (function (global) {
@@ -42,8 +42,8 @@
     pauseSheet: byId('pause-sheet'),
     closePause: byId('close-pause'),
     lengths: byId('lengths'),
-    pauseApps: byId('pause-apps'),
-    pauseAppsRow: byId('pause-apps-row'),
+    pauseDirect: byId('pause-direct'),
+    pauseDirectRow: byId('pause-direct-row'),
     timerName: byId('timer-name'),
     stage: byId('stage'),
     dial: byId('dial'),
@@ -86,9 +86,9 @@
     adblock: byId('adblock'),
     holdRow: byId('hold-row'),
     hold: byId('hold'),
-    openApps: byId('open-apps'),
-    appsValue: byId('apps-value'),
-    appsHint: byId('apps-hint'),
+    openDirect: byId('open-direct'),
+    directValue: byId('direct-value'),
+    directHint: byId('direct-hint'),
     tileRow: byId('tile-row'),
     addTile: byId('add-tile'),
     helpGroup: byId('help-group'),
@@ -105,9 +105,11 @@
     serversChecked: byId('servers-checked'),
     serversOld: byId('servers-old'),
     serversNote: byId('servers-note'),
-    appsSheet: byId('apps-sheet'),
-    closeApps: byId('close-apps'),
-    appsDone: byId('apps-done'),
+    directSheet: byId('direct-sheet'),
+    closeDirect: byId('close-direct'),
+    directStop: byId('direct-stop'),
+    directSystem: byId('direct-system'),
+    directDone: byId('direct-done'),
     whitelistSheet: byId('whitelist-sheet'),
     closeWhitelist: byId('close-whitelist'),
     whitelistWho: byId('whitelist-who'),
@@ -394,15 +396,6 @@
   var renderAdblock = createToggle(el.adblock, 'adblock', VPN.setAdblock);
   var renderHold = createToggle(el.hold, 'holdOnBreak', VPN.setHoldOnBreak);
 
-  function plural(n, one, few, many) {
-    var tail = n % 100;
-    if (tail > 10 && tail < 20) {
-      return many;
-    }
-    tail %= 10;
-    return tail === 1 ? one : tail > 1 && tail < 5 ? few : many;
-  }
-
   function renderSettings(state) {
     var has = function (feature) { return state.features.indexOf(feature) !== -1; };
     var demo = state.platform === 'demo';
@@ -416,11 +409,13 @@
     renderAdblock(state);
     el.holdRow.hidden = !has('hold');
     renderHold(state);
-    el.openApps.hidden = !has('bypassApps');
-    var apps = state.bypassApps;
-    var direct = apps && apps.enabled ? apps.count : 0;
-    setText(el.appsValue, apps && apps.enabled ? 'Вкл.' : 'Выкл.');
-    setText(el.appsHint, direct ? 'Напрямую: ' + direct + '\u00a0' + plural(direct, 'приложение', 'приложения', 'приложений') + '.' : 'Для банков и Госуслуг.');
+    el.openDirect.hidden = !has('direct') || !state.direct;
+    setText(el.directValue, state.direct && state.direct.enabled ? 'Вкл.' : 'Выкл.');
+    setText(el.directHint, Model.directHint(state.direct));
+    var blocked = !!state.direct && state.direct.blocked;
+    el.directStop.hidden = !blocked;
+    el.directSheet.classList.toggle('is-blocked', blocked);
+    el.directSystem.hidden = !has('alwaysOn');
     el.tileRow.hidden = !has('tile');
     el.openAlways.hidden = !has('alwaysOn');
     el.copyReport.hidden = !has('report');
@@ -814,7 +809,7 @@
     el.openWhitelist.hidden = !words.help;
     el.openPause.hidden = view !== 'tele' || state.status !== 'connected' || state.features.indexOf('pause') === -1;
     el.endPause.hidden = view !== 'tele' || state.status !== 'disconnected' || !state.pausedUntil;
-    el.pauseAppsRow.hidden = state.features.indexOf('bypassApps') === -1;
+    el.pauseDirectRow.hidden = state.features.indexOf('direct') === -1 || !state.direct;
 
     // Power switch: the word, the picture and the tap say the same, see isOn() in model.js
     var on = Model.isOn(state);
@@ -1041,11 +1036,11 @@
     }
   });
 
-  el.pauseApps.addEventListener('click', function () {
+  el.pauseDirect.addEventListener('click', function () {
     setSheet(null);
     setPage('settings');
-    bypassApps.open(current && current.bypassApps);
-    setSheet('apps');
+    direct.open(current.direct);
+    setSheet('direct');
   });
 
   /* ---- Pages ------------------------------------------------------------------------------ */
@@ -1113,14 +1108,20 @@
 
   var SHEETS = {
     pause: { node: el.pauseSheet, opener: el.openPause, close: el.closePause },
-    apps: { node: el.appsSheet, opener: el.openApps, close: el.closeApps },
+    direct: { node: el.directSheet, opener: el.openDirect, close: el.closeDirect },
     whitelist: { node: el.whitelistSheet, opener: el.openWhitelist, close: el.closeWhitelist }
   };
-  var bypassApps = Strekoza.Apps.create({
-    list: byId('apps-list'),
-    search: byId('apps-search'),
-    searchRow: byId('apps-search-row'),
-    enabled: byId('apps-enabled')
+  var direct = Strekoza.Direct.create({
+    sheet: el.directSheet,
+    enabled: byId('direct-enabled'),
+    search: byId('direct-search'),
+    message: byId('direct-message'),
+    sets: byId('direct-sets'),
+    ownForm: byId('own-form'),
+    ownInput: byId('own-input'),
+    ownError: byId('own-error'),
+    ownList: byId('own-list'),
+    apps: byId('direct-apps')
   });
 
   function focusable(sheet) {
@@ -1130,8 +1131,8 @@
     );
   }
 
-  function saveApps() {
-    bypassApps.save().catch(fail);
+  function saveDirect() {
+    direct.save().catch(fail);
   }
 
   // name: a key of SHEETS or null (close). One sheet at a time.
@@ -1141,8 +1142,8 @@
     }
     var previous = openSheet ? SHEETS[openSheet] : null;
     var next = name ? SHEETS[name] : null;
-    if (openSheet === 'apps') {
-      saveApps();
+    if (openSheet === 'direct') {
+      saveDirect();
     }
     openSheet = name;
     if (previous) {
@@ -1216,14 +1217,19 @@
 
   Object.keys(SHEETS).forEach(function (name) { makePullable(SHEETS[name].node); });
 
-  el.openApps.addEventListener('click', function () { bypassApps.open(current && current.bypassApps); });
-  el.appsDone.addEventListener('click', closeSheet);
+  el.openDirect.addEventListener('click', function () { direct.open(current.direct); });
+  el.directDone.addEventListener('click', function () {
+    if (direct.finish()) {
+      closeSheet();
+    }
+  });
+  el.directSystem.addEventListener('click', openVpnSettings);
   el.scrim.addEventListener('click', closeSheet);
 
-  // The app may be closed right from the list of apps
+  // The app may be closed right from the white list
   doc.addEventListener('visibilitychange', function () {
-    if (doc.hidden && openSheet === 'apps') {
-      saveApps();
+    if (doc.hidden && openSheet === 'direct') {
+      saveDirect();
     }
   });
 
@@ -1277,11 +1283,13 @@
     }
   });
 
-  el.openAlways.addEventListener('click', function () {
+  function openVpnSettings() {
     if (!debounced()) {
       VPN.openVpnSettings().catch(fail);
     }
-  });
+  }
+
+  el.openAlways.addEventListener('click', openVpnSettings);
 
   el.copyReport.addEventListener('click', function () {
     if (!debounced()) {
@@ -1416,9 +1424,9 @@
     if (wanted && PAGES.hasOwnProperty(wanted[1])) {
       setPage(wanted[1]);
     } else if (wanted && SHEETS.hasOwnProperty(wanted[1])) {
-      if (wanted[1] === 'apps') {
+      if (wanted[1] === 'direct') {
         setPage('settings');
-        bypassApps.open(current.bypassApps);
+        direct.open(current.direct);
       }
       setSheet(wanted[1]);
     }

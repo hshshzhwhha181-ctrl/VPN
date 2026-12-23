@@ -80,9 +80,6 @@ enum class Weak(val wire: String) {
     SERVERS("servers"),
 }
 
-/** The applications that bypass the tunnel, as the settings show them. */
-data class BypassInfo(val enabled: Boolean, val count: Int)
-
 /** The state the UI renders; mirrors the `State` object of the UI <-> native contract. */
 data class VpnState(
     val status: Status,
@@ -118,7 +115,8 @@ data class VpnState(
      * into it. With any other [status] than connected that means no internet for the other apps.
      */
     val tunnelUp: Boolean = false,
-    val bypassApps: BypassInfo? = null,
+    /** What goes past the VPN; null until that is known. */
+    val direct: DirectInfo? = null,
     /** What the device is connected through, below the tunnel. */
     val networkType: NetworkType? = null,
     /** Only while [status] is connecting, and null even then while none of the steps is running. */
@@ -181,7 +179,7 @@ data class VpnState(
         .put("adblock", adblock)
         .put("holdOnBreak", holdOnBreak)
         .put("tunnelUp", tunnelUp)
-        .put("bypassApps", bypassApps?.let { JSONObject().put("enabled", it.enabled).put("count", it.count) } ?: JSONObject.NULL)
+        .put("direct", direct?.toJson() ?: JSONObject.NULL)
         // No version of this client knows a way around a white list yet.
         .put("bypassRoute", false)
         .put("networkType", networkType?.wire ?: JSONObject.NULL)
@@ -226,7 +224,7 @@ sealed interface Event {
     data class HoldChanged(val enabled: Boolean) : Event
     /** The tunnel's network interface came up or went down. */
     data class TunnelUp(val up: Boolean) : Event
-    data class BypassChanged(val apps: BypassInfo) : Event
+    data class DirectChanged(val direct: DirectInfo) : Event
     data class NetworkDescribed(val type: NetworkType?) : Event
     /** A pause begins, or (null) the user does not want the VPN back. */
     data class Paused(val untilMs: Long?) : Event
@@ -245,7 +243,7 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
         features = state.features,
         adblock = state.adblock,
         holdOnBreak = state.holdOnBreak,
-        bypassApps = state.bypassApps,
+        direct = state.direct,
         networkType = state.networkType,
     )
 
@@ -305,7 +303,7 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
         if (event.up) state.copy(tunnelUp = true)
         else state.copy(tunnelUp = false, weak = null, connectedSince = state.connectedSince.takeIf { state.status == Status.CONNECTED })
 
-    is Event.BypassChanged -> state.copy(bypassApps = event.apps)
+    is Event.DirectChanged -> state.copy(direct = event.direct)
 
     is Event.NetworkDescribed -> state.copy(networkType = event.type)
 

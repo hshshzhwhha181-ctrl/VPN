@@ -72,8 +72,15 @@ interface VpnPlatform {
     /** Whether the tunnel uses [AdBlockDns]. */
     var adblock: Boolean
 
-    /** The applications the user lets past the tunnel. */
-    var bypassApps: BypassApps
+    /** What the user wants to go past the tunnel. */
+    var direct: DirectChoice
+
+    /**
+     * What of it goes past the tunnel on this device now: nothing while "Block connections without
+     * VPN" of the system settings is on, because the system cuts off whatever does. Prepared ahead, so
+     * that no tunnel waits for it.
+     */
+    suspend fun directPlan(): DirectPlan
 
     /** When a pause ends, epoch milliseconds; it outlives the process. See [VpnEngine.pause]. */
     var pausedUntil: Long?
@@ -89,9 +96,6 @@ interface VpnPlatform {
 
     /** What this device can do beyond the basics, in the words of [VpnState.features]. */
     val features: List<String>
-
-    /** Those of [packages] that are installed. */
-    fun installed(packages: Set<String>): Set<String>
 
     // Secrets, encrypted at rest. A value that cannot be read any more is reported as null.
     fun readSecret(name: String): String?
@@ -323,7 +327,6 @@ class VpnEngine(
             features = platform.features,
             adblock = platform.adblock,
             holdOnBreak = platform.holdOnBreak,
-            bypassApps = platform.bypassApps.let { BypassInfo(it.enabled, it.packages.size) },
             networkType = platform.networkType,
             pausedUntil = platform.pausedUntil.takeIf { pauseLeftMs() > 0 },
         )
@@ -340,7 +343,8 @@ class VpnEngine(
             showIdleServer()
             publishServers()
         }
-        command { showBypass() }
+        // Not a command: at the start of the process the plan takes a moment, and nobody is to wait for it.
+        scope.launch { showDirect() }
         // One that has ended meanwhile is up to [autoStart]: only that knows that a VPN may be started now.
         if (pauseLeftMs() > 0) watchPause()
         scope.launch {
@@ -520,13 +524,27 @@ class VpnEngine(
     }
 
     /**
-     * Sets which applications bypass the tunnel. A running tunnel is restarted, but not before the
-     * user has stopped choosing for a moment: a list is ticked one entry at a time.
+     * Sets what goes past the tunnel. A running tunnel is restarted, but only after a moment: the
+     * address of a site that was just added is looked up in it, and one restart is enough for both.
      */
-    fun setBypassApps(enabled: Boolean, packages: Set<String>): Job = command {
-        platform.bypassApps = BypassApps(enabled, packages)
-        showBypass()
+    fun setDirect(choice: DirectChoice): Job = command {
+        platform.direct = choice
+        showDirect()
         settle(quietMs = CHOOSING_MS)
+    }
+
+    /**
+     * Something else than the user's choice has changed [VpnPlatform.directPlan]: an application was
+     * installed, the addresses of a site were found, the system's lockdown was switched. A running
+     * tunnel is restarted if it matters.
+     *
+     * @param removed an application that is gone. The tunnel need not hear of that, but if it comes
+     *   back, Android takes it for another one, and the tunnel has to be told again.
+     */
+    fun onDirectChanged(removed: String? = null): Job = command {
+        if (removed != null) upOptions = upOptions?.run { copy(direct = direct.without(removed)) }
+        showDirect()
+        settle(quietMs = CHOOSING_MS, Signal.DIRECT)
     }
 
     /**
@@ -578,8 +596,6 @@ class VpnEngine(
             // and throw out the VPN app that may be using it (see VpnPlatform.hasVpnConsent).
             command {
                 if (!probedOnce && platform.lastServer != null) startRefresh()
-                // Applications may have been removed since the last visit.
-                showBypass()
             }
         }
     }
@@ -1851,7 +1867,7 @@ class VpnEngine(
         /** The server was asked for this device's parameters again and the tunnel restarted with them. */
         REENROLLED,
 
-        /** A working tunnel was restarted because the user changed a setting. */
+        /** A working tunnel was restarted because its settings have changed. */
         RECONFIGURED,
     }
 
@@ -1919,9 +1935,13 @@ class VpnEngine(
         )
 
         while (true) {
+            // A restart that nobody was told about is no secret any more once it takes long.
+            val untold = phase != Phase.CONNECTED && _state.value.status == Status.CONNECTED
+            if (untold && platform.uptimeMs() - tunnelUpAtUptime >= UNTOLD_MS) dispatch(Event.Reconnecting)
             // Without a network it is the network that is being waited for.
             if (phase != Phase.CONNECTED) dispatch(Event.StepChanged(Step.HANDSHAKE.takeIf { platform.online }))
-            when (awaitSignal(pollIntervalMs(path))) {
+            val signal = awaitSignal(if (untold) FAST_POLL_MS else pollIntervalMs(path))
+            when (signal) {
                 Signal.REVOKED -> {
                     // Restarting the tunnel can, rarely, hand the new tunnel to a service instance
                     // that the system is already destroying; that looks exactly like a revocation
@@ -1934,11 +1954,12 @@ class VpnEngine(
                     if (phase != Phase.CONNECTED) deadline = platform.uptimeMs() + handshakeWaitMs(everConnected)
                     continue
                 }
-                Signal.SETTINGS -> {
+                Signal.SETTINGS, Signal.DIRECT -> {
                     if (tunnelOptions() == upOptions) continue
                     platform.log("Settings changed, restarting the tunnel")
                     if (phase == Phase.CONNECTED) phase = Phase.RECONFIGURED
-                    dispatch(Event.Reconnecting)
+                    // It takes a moment, and whoever has not asked for it need not wonder about it.
+                    if (signal == Signal.SETTINGS) dispatch(Event.Reconnecting)
                     restartTunnel(keys, enrollment)
                     monitor.reset()
                     path.reset()
@@ -2270,7 +2291,7 @@ class VpnEngine(
                     Signal.REVOKED -> if (heldKey != null && !revokedByRestart()) outcome = Retry.REVOKED
                     // Once it comes back to life, the held tunnel would go on with the old settings.
                     // And if nothing is to be held any more, the tunnel goes down.
-                    Signal.SETTINGS -> if (heldKey != null && (!holding || tunnelOptions() != upOptions)) outcome = Retry.NOW
+                    Signal.SETTINGS, Signal.DIRECT -> if (heldKey != null && (!holding || tunnelOptions() != upOptions)) outcome = Retry.NOW
                     Signal.POKE -> Unit
                 }
                 if (outcome == null && heldKey != null && platform.tunnelStats(heldKey)?.lastHandshakeMs != null) outcome = Retry.ALIVE
@@ -2405,10 +2426,28 @@ class VpnEngine(
         dispatch(Event.TunnelUp(false))
     }
 
-    private suspend fun tunnelUp(keys: KeyPair, enrollment: Enrollment) {
+    /**
+     * An application that was to go past the tunnel may have been removed this very moment. Then there
+     * is another plan as soon as the first one has failed, and nobody has to wait for the next attempt.
+     *
+     * @return what the tunnel was started with
+     */
+    private suspend fun start(keys: KeyPair, enrollment: Enrollment): TunnelOptions {
         val options = tunnelOptions()
         try {
             platform.tunnelUp(keys, enrollment, options)
+            return options
+        } catch (e: VpnFailure) {
+            val latest = tunnelOptions()
+            if (e.code != ErrorCode.TUNNEL || latest == options) throw e
+            platform.tunnelUp(keys, enrollment, latest)
+            return latest
+        }
+    }
+
+    private suspend fun tunnelUp(keys: KeyPair, enrollment: Enrollment) {
+        val options = try {
+            start(keys, enrollment)
         } catch (e: VpnFailure) {
             // Parameters the tunnel library refuses are of no use to anybody: forget them.
             if (e.code == ErrorCode.BAD_RESPONSE) enrollments.remove(enrollment.serverUrl)
@@ -2426,30 +2465,35 @@ class VpnEngine(
         // A tunnel that comes up on the heels of another one is a restart, whatever the reason
         // for it was (repair, new parameters, another server).
         restartedAtUptime = now.takeIf { tunnelDownAtUptime.let { downAt -> downAt != null && now - downAt <= RESTART_GLITCH_WINDOW_MS } }
+        // How many sites fit may depend on whether the server carries IPv6.
+        scope.launch { showDirect() }
     }
 
     // ---- Settings of the tunnel ---------------------------------------------------------------
 
-    private fun tunnelOptions(): TunnelOptions = TunnelOptions(
-        adblock = platform.adblock,
-        // An application may be gone since it was chosen.
-        excludedApps = platform.bypassApps.let { if (it.enabled) platform.installed(it.packages) else emptySet() },
-    )
+    private suspend fun tunnelOptions(): TunnelOptions = TunnelOptions(adblock = platform.adblock, direct = platform.directPlan())
 
-    private fun showBypass() {
-        val apps = platform.bypassApps
-        dispatch(Event.BypassChanged(BypassInfo(apps.enabled, platform.installed(apps.packages).size)))
-    }
+    private suspend fun showDirect() = dispatch(Event.DirectChanged(platform.directPlan().info(ipv6 = upEnrollment?.address6 != null)))
 
-    private fun settle(quietMs: Long) {
+    private fun settle(quietMs: Long, signal: Signal = Signal.SETTINGS) {
         settling?.cancel()
         settling = scope.launch {
             delay(quietMs)
-            signals.trySend(Signal.SETTINGS)
+            signals.trySend(signal)
         }
     }
 
-    private enum class Signal { REVOKED, NETWORK, POKE, SETTINGS }
+    private enum class Signal {
+        REVOKED,
+        NETWORK,
+        POKE,
+
+        /** The user has changed a setting. */
+        SETTINGS,
+
+        /** What goes past the tunnel has changed without the user asking for it. */
+        DIRECT,
+    }
 
     companion object {
         const val SECRET_IDENTITY = "identity"
@@ -2510,8 +2554,11 @@ class VpnEngine(
         /** The same where the attempt ends with that: the engine in the tunnel repeats a lost first message after five seconds. */
         private const val ONE_LOSS_MS = 7_000L
 
-        /** How long the user has to leave the list of applications alone before it is applied. */
+        /** How long a change of what goes past the tunnel waits for the next one, because each costs a restart. */
         private const val CHOOSING_MS = 1_500L
+
+        /** How long a tunnel that was restarted without the user's doing may take before it is said. */
+        private const val UNTOLD_MS = 1_500L
 
         /** How long the results of a probe are good enough to choose the next server by. */
         private const val PROBE_REUSE_MS = 5_000L

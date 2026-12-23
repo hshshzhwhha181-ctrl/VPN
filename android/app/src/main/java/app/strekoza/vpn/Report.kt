@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.Process
 import android.util.Log
 import android.widget.Toast
+import app.strekoza.vpn.core.DirectInfo
 import app.strekoza.vpn.core.EventLog
 import app.strekoza.vpn.core.NetAddr
 import app.strekoza.vpn.core.Redactor
@@ -64,10 +65,16 @@ object Report {
         appendLine(if (online) "" else ", нет сети")
         appendLine("Автоподключение: ${if (state.autoConnect) "да" else "нет"}, выбор сервера: ${state.serverMode.wire}")
         appendLine("Сеть: ${state.networkType?.wire ?: "?"}, пинг через туннель: ${state.pingMs ?: "?"} мс, фильтр рекламы: ${if (state.adblock) "да" else "нет"}")
-        // Only how many: which applications somebody uses is nobody's business.
-        appendLine("Приложения мимо VPN: ${state.bypassApps?.let { if (it.enabled) it.count.toString() else "выключено" } ?: "нет"}")
+        // Only how many: which applications and sites somebody uses is nobody's business.
+        appendLine("Белый список: ${state.direct?.let(::describe) ?: "?"}")
         appendLine("Принято ${state.rxBytes}, отправлено ${state.txBytes}, рукопожатие ${state.lastHandshake?.let(EventLog::format) ?: "нет"}")
         for (server in state.servers) appendLine("Сервер ${server.url}: ${server.status.wire}, ${server.latencyMs ?: "?"} мс")
+    }
+
+    private fun describe(direct: DirectInfo): String = when {
+        !direct.enabled -> "выключен"
+        direct.blocked -> "не действует, система запрещает соединения без VPN"
+        else -> "приложений ${direct.apps}, сайтов ${direct.sites}, своих ${direct.own.size}, наборы ${direct.groups.joinToString("+") { it.wire }.ifEmpty { "нет" }}"
     }
 
     private fun StringBuilder.section(title: String, lines: List<String>) {

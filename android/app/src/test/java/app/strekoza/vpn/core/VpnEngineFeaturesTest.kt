@@ -17,7 +17,7 @@ import org.junit.Test
 
 /**
  * What version 1.1 added around the connection: live ping, the test of all servers, the
- * advertising filter, applications past the tunnel, the running step, and the reason why no
+ * advertising filter, the white list, the running step, and the reason why no
  * server answers.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -469,45 +469,226 @@ class VpnEngineFeaturesTest {
         assertTrue(engine.state.value.servers.none { it.status == ServerStatus.DOWN })
     }
 
-    // ---- Applications past the tunnel --------------------------------------------------------------------
+    // ---- White list ----------------------------------------------------------------------------------
+
+    /** Three applications and two sites of the list are there, and one application that is not on it. */
+    private fun TestScope.directWorld() = world().apply {
+        directList = DirectFixtures.list
+        installedApps += listOf("ru.bank", "ru.shop", "ru.chat", "ru.other")
+    }
+
+    private val DirectPlan.leaving get() = routes(ipv6 = true, never = emptyList()).leaving
 
     @Test
-    fun applicationsAreAppliedOnceTheUserHasStoppedChoosing() = runTest {
-        val world = world().apply { installedApps += listOf("ru.a", "ru.b", "ru.c") }
+    fun theListIsAppliedToTheFirstTunnel() = runTest {
+        val world = directWorld()
         val engine = connected(world)
-        for (chosen in listOf(setOf("ru.a"), setOf("ru.a", "ru.b"), setOf("ru.a", "ru.b", "ru.c"))) {
-            engine.setBypassApps(true, chosen)
+        val direct = world.options.single().direct
+        assertEquals(setOf("ru.bank", "ru.shop", "ru.chat"), direct.apps)
+        assertTrue(DirectFixtures.block("45.10.0.0/19") in direct.leaving)
+        assertEquals(DirectInfo(enabled = true, apps = 3, sites = 5), engine.state.value.direct)
+    }
+
+    @Test
+    fun aListThatIsNotReadyDelaysNothingButTheTunnel() = runTest {
+        val world = directWorld().apply { planMs = 400 }
+        val engine = VpnEngine(backgroundScope, world, world, world, listOf(ServerRef(a, "key")), emptySet(), world)
+        val seen = states(engine)
+        assertNull("not known yet", engine.state.value.direct)
+        engine.connect()
+        settle(100)
+        assertEquals("the servers are asked all the same", Status.CONNECTING, engine.status)
+        assertTrue("${world.log}", world.log.any { it.startsWith("enroll") })
+        settle(2_000)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(3, world.options.single().direct.apps.size)
+        assertTrue(seen.none { it.status == Status.ERROR })
+    }
+
+    @Test
+    fun aChoiceIsAppliedOnceTheUserHasStoppedChoosing() = runTest {
+        val world = directWorld()
+        val engine = connected(world)
+        val choices = listOf(DirectChoice(apps = mapOf("ru.bank" to false)), DirectChoice(groups = setOf(DirectGroup.MAX)), DirectChoice(groups = setOf(DirectGroup.MAX), apps = mapOf("ru.other" to true)))
+        for ((choice, apps) in choices.zip(listOf(2, 1, 2))) {
+            engine.setDirect(choice)
             settle(700)
-            assertEquals("shown at once", chosen.size, engine.state.value.bypassApps?.count)
+            assertEquals("shown at once", apps, engine.state.value.direct?.apps)
         }
         assertEquals("not a restart per tick", emptyList<String>(), world.log)
         settle(2_000)
         assertEquals(listOf("down", "up a"), world.log)
-        assertEquals(setOf("ru.a", "ru.b", "ru.c"), world.options.last().excludedApps)
+        assertEquals(setOf("ru.chat", "ru.other"), world.options.last().direct.apps)
+        assertEquals(DirectFixtures.blocks("45.10.0.0/19"), world.options.last().direct.leaving)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals("kept for the next start", choices.last(), world.direct)
+    }
+
+    @Test
+    fun switchedOffTheListIsKeptAndEverythingGoesThroughTheTunnel() = runTest {
+        val world = directWorld()
+        val engine = connected(world)
+        engine.setDirect(DirectChoice(enabled = false, own = listOf("mine.example")))
+        settle(3_000)
+        assertEquals(TunnelOptions(), world.options.last())
+        assertEquals(DirectInfo(enabled = false, own = listOf("mine.example")), engine.state.value.direct)
+        world.clearHistory()
+        engine.setDirect(DirectChoice(enabled = false, groups = emptySet()))
+        settle(3_000)
+        assertEquals("a change without effect", emptyList<String>(), world.log)
+    }
+
+    @Test
+    fun anApplicationInstalledMeanwhileGoesPastTheTunnelWithoutAnybodyNoticing() = runTest {
+        val world = directWorld()
+        val engine = connected(world)
+        val since = engine.state.value.connectedSince
+        val seen = states(engine)
+        world.installedApps += "ru.small"
+        engine.onDirectChanged()
+        settle(3_000)
+        assertEquals("one restart", listOf("down", "up a"), world.log)
+        assertEquals(setOf("ru.bank", "ru.shop", "ru.chat", "ru.small"), world.options.last().direct.apps)
+        assertEquals(4, engine.state.value.direct?.apps)
+        assertEquals("shown as connected all the time", setOf(Status.CONNECTED), seen.map { it.status }.toSet())
+        assertEquals(since, engine.state.value.connectedSince)
+
+        world.clearHistory()
+        world.installedApps += "org.example.unknown"
+        engine.onDirectChanged()
+        settle(60_000)
+        assertEquals("one that is not concerned", emptyList<String>(), world.log)
+    }
+
+    @Test
+    fun aRestartThatTakesLongIsShownAndRepaired() = runTest {
+        val world = directWorld()
+        val engine = connected(world)
+        world.installedApps += "ru.small"
+        world.server(a).alive = false
+        engine.onDirectChanged()
+        settle(2_900)
+        assertEquals(Status.CONNECTED, engine.status)
+        settle(1_500)
+        assertEquals(Status.CONNECTING, engine.status)
+        settle(60_000)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals("another server has taken over", b, engine.state.value.server.url)
+    }
+
+    /** Android refuses a tunnel that names an application it does not know, and says so before it tells anybody of the removal. */
+    @Test
+    fun anApplicationRemovedThisVeryMomentHoldsUpNoTunnel() = runTest {
+        val world = directWorld().apply { removedUnnoticed = "ru.shop" }
+        val engine = engine(world)
+        val seen = states(engine)
+        engine.connect()
+        settle()
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(setOf("ru.bank", "ru.chat"), world.options.single().direct.apps)
+        world.installedApps += "ru.small"
+        world.removedUnnoticed = "ru.chat"
+        engine.onDirectChanged()
+        settle(3_000)
+        assertEquals(setOf("ru.bank", "ru.small"), world.options.last().direct.apps)
+        assertTrue(seen.none { it.status == Status.ERROR })
+        world.clearHistory()
+        engine.onDirectChanged(removed = "ru.chat")
+        settle(5_000)
+        assertEquals("nothing is left to do once the news arrives", emptyList<String>(), world.log)
+    }
+
+    @Test
+    fun aPhoneBeingSetUpCostsOneRestart() = runTest {
+        val world = directWorld()
+        val engine = connected(world)
+        for (n in 0 until 120) {
+            world.installedApps += "ru.white.label.app$n"
+            engine.onDirectChanged()
+            settle(1_000)
+        }
+        settle(5_000)
+        assertEquals(listOf("down", "up a"), world.log)
+        assertEquals(123, world.options.last().direct.apps.size)
         assertEquals(Status.CONNECTED, engine.status)
     }
 
     @Test
-    fun onlyInstalledApplicationsAreExcluded() = runTest {
-        val world = world().apply { installedApps += "ru.a" }
+    fun aRemovedApplicationCostsNoRestartUnlessItComesBack() = runTest {
+        val world = directWorld()
         val engine = connected(world)
-        engine.setBypassApps(true, setOf("ru.a", "ru.gone"))
-        settle(3_000)
-        assertEquals(setOf("ru.a"), world.options.last().excludedApps)
-        assertEquals(BypassInfo(enabled = true, count = 1), engine.state.value.bypassApps)
-        assertEquals("a removed application may come back", setOf("ru.a", "ru.gone"), world.bypassApps.packages)
+        world.installedApps -= "ru.bank"
+        engine.onDirectChanged(removed = "ru.bank")
+        settle(5_000)
+        assertEquals(emptyList<String>(), world.log)
+        assertEquals("but it is not counted any more", 2, engine.state.value.direct?.apps)
+        world.installedApps += "ru.bank"
+        engine.onDirectChanged()
+        settle(5_000)
+        assertEquals("Android takes it for another one now", listOf("down", "up a"), world.log)
+        assertTrue("ru.bank" in world.options.last().direct.apps)
     }
 
     @Test
-    fun aSwitchedOffListIsKeptAndChangesNothing() = runTest {
-        val world = world().apply { installedApps += "ru.a" }
+    fun anOwnSiteCostsOneRestartOnceItIsFound() = runTest {
+        val world = directWorld()
         val engine = connected(world)
-        assertEquals(BypassInfo(enabled = false, count = 0), engine.state.value.bypassApps)
-        engine.setBypassApps(false, setOf("ru.a"))
+        engine.setDirect(DirectChoice(own = listOf("mine.example")))
+        settle(1_100)
+        assertEquals("it is not known where it is", 5, engine.state.value.direct?.sites)
+        world.learned = DirectFixtures.learned("mine.example" to DirectFixtures.ips("188.40.1.1"))
+        engine.onDirectChanged()
+        settle(100)
+        assertEquals(6, engine.state.value.direct?.sites)
+        settle(5_000)
+        assertEquals(listOf("down", "up a"), world.log)
+        assertTrue(DirectFixtures.block("188.40.1.1") in world.options.last().direct.leaving)
+
+        world.clearHistory()
+        world.learned = DirectFixtures.learned("mine.example" to DirectFixtures.ips("188.40.1.2"), "api.bank.ru" to DirectFixtures.ips("45.60.0.1"))
+        engine.onDirectChanged()
+        settle(60_000)
+        assertEquals("other addresses of the same sites wait for the next tunnel", emptyList<String>(), world.log)
+    }
+
+    @Test
+    fun nothingGoesPastTheTunnelUnderLockdown() = runTest {
+        val world = directWorld()
+        val engine = connected(world)
+        world.lockdown = true
+        engine.onDirectChanged()
+        settle(5_000)
+        assertEquals("the system would cut off whatever went past it", TunnelOptions(), world.options.last())
+        assertEquals("one restart", listOf("down", "up a"), world.log)
+        assertEquals(DirectInfo(enabled = true, blocked = true), engine.state.value.direct)
+        world.lockdown = false
+        engine.onDirectChanged()
+        settle(5_000)
+        assertEquals("and back again", 3, world.options.last().direct.apps.size)
+        assertEquals(DirectInfo(enabled = true, apps = 3, sites = 5), engine.state.value.direct)
+    }
+
+    @Test
+    fun lockdownChangesNothingWhenNothingGoesPastTheTunnel() = runTest {
+        val world = directWorld().apply { direct = DirectChoice(enabled = false) }
+        val engine = connected(world)
+        world.lockdown = true
+        engine.onDirectChanged()
         settle(5_000)
         assertEquals(emptyList<String>(), world.log)
-        assertEquals(BypassInfo(enabled = false, count = 1), engine.state.value.bypassApps)
-        assertEquals(emptySet<String>(), world.options.last().excludedApps)
+    }
+
+    @Test
+    fun aChangeWithoutAnyTunnelStartsNone() = runTest {
+        val world = directWorld()
+        val engine = engine(world)
+        world.installedApps += "ru.small"
+        engine.onDirectChanged()
+        engine.setDirect(DirectChoice(own = listOf("mine.example")))
+        settle(5_000)
+        assertEquals(emptyList<String>(), world.log)
+        assertEquals(Status.DISCONNECTED, engine.status)
+        assertEquals(4, engine.state.value.direct?.apps)
     }
 
     // ---- Why no server answers -----------------------------------------------------------------------------

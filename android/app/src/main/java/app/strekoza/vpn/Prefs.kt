@@ -2,12 +2,13 @@ package app.strekoza.vpn
 
 import android.content.Context
 import androidx.core.content.edit
-import app.strekoza.vpn.core.BypassApps
+import app.strekoza.vpn.core.DirectChoice
+import app.strekoza.vpn.core.DirectList
 import app.strekoza.vpn.core.ServerLabel
 import app.strekoza.vpn.core.ServerRef
 
 /** Non-secret settings. Secrets (identity key, enrollments) live in [SecretStore]. */
-class Prefs(context: Context) {
+class Prefs(private val context: Context) {
     private val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     var autoConnect: Boolean
@@ -73,16 +74,21 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean(KEY_HOLD, false)
         set(value) = prefs.edit { putBoolean(KEY_HOLD, value) }
 
-    /** Off by default, but the selection is kept while it is off. */
-    var bypassApps: BypassApps
-        get() = BypassApps(
-            enabled = prefs.getBoolean(KEY_BYPASS_ENABLED, false),
-            packages = prefs.getString(KEY_BYPASS_APPS, null).orEmpty().lines().filterTo(LinkedHashSet()) { it.isNotBlank() },
-        )
-        set(value) = prefs.edit {
-            putBoolean(KEY_BYPASS_ENABLED, value.enabled)
-            putString(KEY_BYPASS_APPS, value.packages.joinToString("\n"))
+    /** On from the start, with everything on the list; so it is after an update, see [migrateDirect]. */
+    var direct: DirectChoice
+        get() = prefs.getString(KEY_DIRECT, null)?.let { DirectChoice.parse(it, context.packageName) } ?: DirectChoice()
+        set(value) = prefs.edit { putString(KEY_DIRECT, value.toJson().toString()) }
+
+    /** Takes over the applications that were chosen in version 1.4 or before. */
+    fun migrateDirect(list: DirectList) {
+        val packages = prefs.getString(KEY_BYPASS_APPS, null) ?: return
+        val old = DirectChoice.migrated(prefs.getBoolean(KEY_BYPASS_ENABLED, false), packages.lines().toSet(), list)
+        prefs.edit {
+            if (!prefs.contains(KEY_DIRECT)) putString(KEY_DIRECT, old.toJson().toString())
+            remove(KEY_BYPASS_ENABLED)
+            remove(KEY_BYPASS_APPS)
         }
+    }
 
     companion object {
         const val FILE = "strekoza"
@@ -99,6 +105,9 @@ class Prefs(context: Context) {
         private const val KEY_ADBLOCK = "adblock"
         private const val KEY_PAUSED_UNTIL = "paused_until"
         private const val KEY_HOLD = "hold_on_break"
+        private const val KEY_DIRECT = "direct"
+
+        // Of version 1.4 and before.
         private const val KEY_BYPASS_ENABLED = "bypass_enabled"
         private const val KEY_BYPASS_APPS = "bypass_apps"
     }

@@ -327,7 +327,7 @@ class Controller {
       networkType: this.#networkType(),
       features: [...FEATURES],
       adblock: this.#data.adblock,
-      bypassApps: null,
+      direct: null,
       bypassRoute: false,
       appVersion: this.#appVersion,
       platform: this.#platform,

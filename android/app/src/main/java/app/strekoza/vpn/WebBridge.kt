@@ -3,7 +3,7 @@ package app.strekoza.vpn
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import android.webkit.JavascriptInterface
-import app.strekoza.vpn.core.BypassApps
+import app.strekoza.vpn.core.DirectChoice
 import app.strekoza.vpn.core.VpnEngine
 
 /**
@@ -68,17 +68,16 @@ class WebBridge(private val activity: MainActivity, private val vpn: VpnEngine) 
         vpn.setHoldOnBreak(enabled)
     }
 
-    /** Answered with `window.__strekozaOnApps([{ id, label, recommended, selected }])`. */
+    /** Answered with `window.__strekozaOnDirect({ groups, apps })`; see [app.strekoza.vpn.core.DirectPage]. */
     @JavascriptInterface
-    fun requestApps() {
-        activity.runOnUiThread { activity.sendApps() }
+    fun requestDirect() {
+        activity.runOnUiThread { activity.sendDirect() }
     }
 
-    /** @param packages JSON array of the ids to let past the VPN; anything else changes nothing. */
+    /** @param choice `{ enabled, groups, apps, own }` as JSON text, see [DirectChoice.parse]; anything else changes nothing. */
     @JavascriptInterface
-    fun setBypassApps(enabled: Boolean, packages: String?) {
-        val chosen = BypassApps.parse(packages.orEmpty().take(MAX_APPS_INPUT), activity.packageName) ?: return
-        vpn.setBypassApps(enabled, chosen)
+    fun setDirect(choice: String?) {
+        vpn.setDirect(DirectChoice.parse(choice.orEmpty().take(MAX_CHOICE), activity.packageName) ?: return)
     }
 
     /** Offers the quick settings tile; only where State.features names "tile". */
@@ -126,6 +125,6 @@ class WebBridge(private val activity: MainActivity, private val vpn: VpnEngine) 
     companion object {
         const val NAME = "StrekozaAndroid"
         private const val MAX_INPUT = 4096
-        private const val MAX_APPS_INPUT = 256 * 1024
+        private const val MAX_CHOICE = 256 * 1024
     }
 }

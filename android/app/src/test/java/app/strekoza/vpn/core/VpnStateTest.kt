@@ -146,7 +146,7 @@ class VpnStateTest {
         assertEquals(
             setOf(
                 "status", "error", "autoConnect", "connectedSince", "rxBytes", "txBytes", "lastHandshake", "server", "assignedIp",
-                "appVersion", "platform", "servers", "serverMode", "pingMs", "pingAt", "testing", "pausedUntil", "features", "adblock", "bypassApps",
+                "appVersion", "platform", "servers", "serverMode", "pingMs", "pingAt", "testing", "pausedUntil", "features", "adblock", "direct",
                 "holdOnBreak", "tunnelUp", "bypassRoute", "networkType", "step", "weak",
             ),
             json.keys().asSequence().toSet(),
@@ -171,23 +171,26 @@ class VpnStateTest {
     @Test
     fun jsonOfTheFieldsAddedInVersion11MatchesTheContract() {
         val fresh = VpnState(status = Status.DISCONNECTED).toJson("1.1.0")
-        for (key in listOf("pingMs", "pingAt", "bypassApps", "networkType", "step", "weak")) assertTrue(key, fresh.has(key) && fresh.isNull(key))
+        for (key in listOf("pingMs", "pingAt", "direct", "networkType", "step", "weak")) assertTrue(key, fresh.has(key) && fresh.isNull(key))
         for (key in listOf("testing", "adblock", "bypassRoute", "holdOnBreak", "tunnelUp")) assertEquals(key, false, fresh.getBoolean(key))
         assertEquals(0, fresh.getJSONArray("features").length())
 
         val json = idle.copy(features = listOf("adblock", "tile")).on(
             Event.SessionStarted, Event.Connected(4_000), Event.Pinged(34, 5_000), Event.Testing(true), Event.AdblockChanged(true),
-            Event.BypassChanged(BypassInfo(enabled = true, count = 3)), Event.NetworkDescribed(NetworkType.CELLULAR),
+            Event.DirectChanged(DirectInfo(enabled = true, groups = setOf(DirectGroup.BANKS), apps = 3, sites = 150, own = listOf("example.ru"), blocked = true)), Event.NetworkDescribed(NetworkType.CELLULAR),
         ).toJson("1.1.0")
         assertEquals(34L, json.getLong("pingMs"))
         assertEquals(5_000L, json.getLong("pingAt"))
         assertEquals(true, json.getBoolean("testing"))
         assertEquals(true, json.getBoolean("adblock"))
         assertEquals("""["adblock","tile"]""", json.getJSONArray("features").toString())
-        val bypass = json.getJSONObject("bypassApps")
-        assertEquals(setOf("enabled", "count"), bypass.keys().asSequence().toSet())
-        assertEquals(true, bypass.getBoolean("enabled"))
-        assertEquals(3, bypass.getInt("count"))
+        val direct = json.getJSONObject("direct")
+        assertEquals(setOf("enabled", "groups", "apps", "sites", "own", "blocked"), direct.keys().asSequence().toSet())
+        assertEquals(true, direct.getBoolean("enabled"))
+        assertEquals(mapOf("banks" to true, "markets" to false, "max" to false), direct.getJSONObject("groups").let { groups -> groups.keys().asSequence().associateWith(groups::getBoolean) })
+        assertEquals(listOf(3, 150), listOf(direct.getInt("apps"), direct.getInt("sites")))
+        assertEquals("""["example.ru"]""", direct.getJSONArray("own").toString())
+        assertEquals(true, direct.getBoolean("blocked"))
         assertEquals("no route around a white list yet", false, json.getBoolean("bypassRoute"))
         assertEquals("cellular", json.getString("networkType"))
         assertEquals(listOf("wifi", "cellular", "other"), NetworkType.entries.map { it.wire })
@@ -259,7 +262,7 @@ class VpnStateTest {
     @Test
     fun settingsOfTheDeviceSurviveAChangeOfTheServer() {
         val settings = idle.copy(features = listOf("adblock")).on(
-            Event.AdblockChanged(true), Event.BypassChanged(BypassInfo(true, 2)), Event.NetworkDescribed(NetworkType.WIFI),
+            Event.AdblockChanged(true), Event.DirectChanged(DirectInfo(true, apps = 2)), Event.NetworkDescribed(NetworkType.WIFI),
         )
         val changed = settings.on(Event.ServerChanged("https://other.example.com"))
         assertEquals(settings.copy(server = ServerInfo(url = "https://other.example.com")), changed)

@@ -10,8 +10,9 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import app.strekoza.vpn.core.BakedConfig
-import app.strekoza.vpn.core.BypassApps
 import app.strekoza.vpn.core.ConsentRequiredException
+import app.strekoza.vpn.core.DirectChoice
+import app.strekoza.vpn.core.DirectPlan
 import app.strekoza.vpn.core.EnrollClient
 import app.strekoza.vpn.core.Enrollment
 import app.strekoza.vpn.core.ErrorCode
@@ -22,6 +23,8 @@ import app.strekoza.vpn.core.Ping
 import app.strekoza.vpn.core.ServerLabel
 import app.strekoza.vpn.core.ServerRef
 import app.strekoza.vpn.core.SiteClient
+import app.strekoza.vpn.core.SiteLearner
+import app.strekoza.vpn.core.Status
 import app.strekoza.vpn.core.TcpPing
 import app.strekoza.vpn.core.TunnelConfig
 import app.strekoza.vpn.core.TunnelOptions
@@ -37,6 +40,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -70,16 +74,23 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
     private val prefs = Prefs(this.context)
     private val secrets = SecretStore(this.context)
     private val network = NetworkWatcher(this.context, onChange = { engine.onNetworkChanged() }, onDescribed = { engine.onNetworkDescribed() })
-    private val backend = lazy { GoBackend(this.context) }
+    private val backend = lazy { TunnelService.backend(this.context) }
 
     /** From before a tunnel comes up until after it is gone. */
     @Volatile
     private var tunnelRunning = false
     private val outside: OutsideTunnel = OutsideTunnel(::tunnelRunning, network::current)
 
+    /** The address of this device in the tunnel that is up. */
+    @Volatile
+    private var tunnelAddress: String? = null
+
     /** The applications of this device, for the settings. */
     val apps = InstalledApps(this.context)
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** What goes past the tunnel. */
+    val directAccess = DirectAccess(this.context, prefs, apps, background, { tunnelAddress }, onChange = { engine.onDirectChanged(it) })
     private val enrollClient = EnrollClient()
     private val infoClient = InfoClient()
 
@@ -110,6 +121,15 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
 
     init {
         network.start()
+        background.launch {
+            directAccess.start()
+            // The first tunnel may be on its way already; whoever comes first makes the plan.
+            directAccess.plan()
+            SiteLearner(directAccess).run(
+                connected = engine.state.map { it.status == Status.CONNECTED },
+                own = engine.state.map { state -> state.direct?.takeIf { it.enabled && !it.blocked }?.own.orEmpty() },
+            )
+        }
     }
 
     // ---- Settings and secrets ---------------------------------------------------------------
@@ -125,14 +145,14 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
     override var lastServer: String? by prefs::lastServer
     override var adblock: Boolean by prefs::adblock
     override var pausedUntil: Long? by prefs::pausedUntil
-    override var bypassApps: BypassApps by prefs::bypassApps
+    override var direct: DirectChoice by directAccess::choice
     override var holdOnBreak: Boolean by prefs::holdOnBreak
 
     override val features: List<String>
         // Before Android 13 an app cannot offer its tile; the user finds it in the panel's own editor.
-        get() = listOfNotNull("adblock", "bypassApps", "hold", "tile".takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU }, "alwaysOn", "report", "pause")
+        get() = listOfNotNull("adblock", "direct", "hold", "tile".takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU }, "alwaysOn", "report", "pause")
 
-    override fun installed(packages: Set<String>): Set<String> = apps.installed(packages)
+    override suspend fun directPlan(): DirectPlan = directAccess.plan()
 
     override fun readSecret(name: String): String? = secrets.read(name)
 
@@ -210,8 +230,13 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
             throw VpnFailure(ErrorCode.BAD_RESPONSE, retryable = false, cause = e)
         }
         tunnelRunning = true
+        tunnelAddress = enrollment.assignedIp
         try {
-            withContext(Dispatchers.IO) { startTunnel(config) }
+            withContext(Dispatchers.IO) {
+                val servers = baked.servers().map { it.url } + learnedServers + listOfNotNull(customServer?.url)
+                TunnelService.routes = options.direct.routes(enrollment.address6 != null, never = TunnelConfig.alwaysInside(enrollment, options, servers))
+                startTunnel(config)
+            }
         } catch (e: BackendException) {
             log("AmneziaWG: ${e.reason}", e.cause)
             throw when (e.reason) {
@@ -228,7 +253,8 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
         } catch (e: SecurityException) {
             throw VpnFailure(ErrorCode.BACKGROUND_START, retryable = false, cause = e)
         } catch (e: PackageManager.NameNotFoundException) {
-            // An excluded application was removed this very moment. The next attempt leaves it out.
+            // An excluded application was removed this very moment. The engine tries again without it.
+            directAccess.forgetApps()
             throw VpnFailure(ErrorCode.TUNNEL, retryable = true, cause = e)
         } catch (e: LinkageError) {
             // The native AmneziaWG library could not be loaded on this device.
@@ -299,7 +325,7 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
         // Deprecated for inspecting other apps; it still reports the caller's own services.
         @Suppress("DEPRECATION")
         val services = manager.getRunningServices(Int.MAX_VALUE)
-        return services.any { it.service.className == GoBackend.VpnService::class.java.name }
+        return services.any { it.service.className == TunnelService::class.java.name }
     }
 
     override suspend fun tunnelStats(serverKey: Key): TunnelStats? = withContext(Dispatchers.IO) {

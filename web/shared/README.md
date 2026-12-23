@@ -170,9 +170,9 @@ to the page (see `web/app/js/app.js`, `setSheet`).
 <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-shield-check"></use></svg>
 ```
 
-Names: `power gear close check arrow-down arrow-up arrow-right chevron-right
-external download shield shield-check lock key server globe clock bolt alert
-info refresh copy trash link qr phone monitor terminal drone brand`.
+Names: `power home gear close check arrow-down arrow-up arrow-right chevron-right
+external download shield shield-check lock key server globe bank bag chat pause
+clock bolt alert info refresh copy trash link qr phone monitor terminal drone brand`.
 `brand` is the two-colour mark (fixed colours); all others follow `currentColor`.
 From script: `Strekoza.Icons.create('copy', 'icon icon--sm')`, `Strekoza.Icons.names`.
 

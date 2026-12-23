@@ -114,9 +114,10 @@ test('seen: plain words without a tunnel, cipher step by step, nothing uncertain
   const steps = [null, 'servers', 'key', 'handshake'].map((step) => seen({ status: 'connecting', step }).share);
   assert.ok(steps[0] === steps[1] && steps[1] > 0 && steps[1] < steps[2] && steps[2] < steps[3] && steps[3] < 1, steps.join());
   assert.equal(seen({ status: 'connected' }).share, 1);
-  // Apps that go past the VPN are read as ever: the line must not speak for the network
-  const past = (count, enabled = true) => seen({ status: 'connected', bypassApps: { enabled, count } }).label;
-  assert.deepEqual([past(3), past(0), past(3, false)], ['В туннеле', 'Сеть видит', 'Сеть видит']);
+  // What goes past the VPN is read as ever: the line must not speak for the network
+  const past = (direct) => seen({ status: 'connected', direct: { enabled: true, apps: 0, sites: 0, ...direct } }).label;
+  assert.deepEqual([{ apps: 3 }, { sites: 3 }, {}, { apps: 3, enabled: false }, { sites: 3, blocked: true }].map(past),
+    ['В туннеле', 'В туннеле', 'Сеть видит', 'Сеть видит', 'Сеть видит']);
   assert.equal(seen({ status: 'error', error: { code: 'offline', message: '' } }).plain, 'ничего: интернета нет');
   assert.equal(seen({ status: 'error', error: { code: 'all_servers_down', message: '' } }), null);
   assert.equal(seen({ status: 'error', error: { code: 'all_servers_down', message: '' }, tunnelUp: true }), null);
@@ -278,6 +279,17 @@ test('say: going around the white list has its own words', () => {
   assert.deepEqual([words.a, words.sub], ['Иду в обход.', 'Пробую другой путь к серверу.']);
   const step = Model.say(Object.assign(state({ status: 'connecting', step: 'handshake' }), { viaBypass: true }), { line: '' });
   assert.equal(step.sub, 'Жду ответа сервера.');
+});
+
+test('directHint: names the sets that are on and promises nothing the phone does not do', () => {
+  const hint = (groups, more) => Model.directHint({ enabled: true, groups, apps: 0, sites: 0, own: [], blocked: false, ...more });
+  assert.equal(hint({ banks: true, markets: true, max: true }), 'Банки, маркетплейсы и Max открываются напрямую.');
+  assert.equal(hint({ banks: true, max: true }), 'Банки и Max открываются напрямую.');
+  assert.equal(hint({ max: true }), 'Max открывается напрямую.');
+  assert.match(hint({}, { apps: 2 }), /вы добавили/);
+  assert.match(hint({}), /ничего нет/);
+  assert.match(hint({ banks: true }, { blocked: true }), /^Не действует/);
+  for (const off of [null, { enabled: false }]) assert.doesNotMatch(Model.directHint(off), /напрямую/);
 });
 
 test('whitelistAdvice: as the headline, the operator on mobile only; no Wi-Fi to those who are on it', () => {
