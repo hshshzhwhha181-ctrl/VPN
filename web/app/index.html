@@ -68,9 +68,10 @@
           <div class="picks" id="picks" role="radiogroup" aria-label="Сервер"></div>
 
           <div class="act" id="act" hidden>
-            <p class="act__line" id="act-line"><span class="act__dot"></span><span>Проверяю сам. Подключусь, когда откроют.</span></p>
+            <p class="act__line" id="act-line"><span class="act__dot"></span><span id="act-text"></span></p>
             <button class="btn btn--primary btn--lg btn--block btn--sweep" id="bypass-btn" type="button">Обойти белый список</button>
-            <button class="btn btn--ghost btn--block" id="advice-btn" type="button" aria-haspopup="dialog">Что можно сделать</button>
+            <button class="btn btn--ghost act__half" id="advice-btn" type="button" aria-haspopup="dialog">Что можно сделать</button>
+            <button class="btn btn--ghost act__half" id="check-btn" type="button">Проверить сейчас</button>
             <button class="btn btn--primary btn--lg btn--block btn--sweep" id="update-btn" type="button">
               <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-external"></use></svg>
               Открыть сайт

@@ -187,6 +187,34 @@ class VpnEngineKeyTest {
         assertTrue(watch(engine, world, 10 * 60_000) <= 60_000)
     }
 
+    /** Without a network no tunnel goes down by itself, so nothing else would bring up the question again. */
+    @Test
+    fun alwaysOnThatWasSwitchedOffDoesNotHoldTheKeyThroughAFlight() = runTest {
+        for (visible in listOf(true, false)) for (before in listOf(true, false)) {
+            val world = world()
+            val engine = connected(world)
+            engine.setUiVisible(visible)
+            world.systemAlwaysOn = true
+            // A break in which the engine learns of it, and a while in which all is well again.
+            world.whitelist()
+            settle(3 * 60_000)
+            world.fine()
+            settle(3 * 60_000)
+            assertEquals(Status.CONNECTED, engine.status)
+            if (before) world.systemAlwaysOn = false
+            world.online = false
+            engine.onNetworkChanged()
+            settle(5 * 60_000)
+            assertEquals("held for as long as the system wants it", !before, world.tunnelIsUp)
+            world.systemAlwaysOn = false
+            settle(11_000)
+            assertFalse("visible=$visible, before=$before", world.tunnelIsUp)
+            assertEquals("offline", engine.state.value.error?.code)
+            engine.disconnect()
+            settle()
+        }
+    }
+
     @Test
     fun aGapInTheNetworkIsBridgedAndAFlightIsNot() = runTest {
         val world = world()
@@ -204,7 +232,8 @@ class VpnEngineKeyTest {
         assertEquals("the tunnel has outlived the gap", emptyList<String>(), world.ops)
 
         network(false)
-        assertTrue(watch(engine, world, 8 * 60 * 60_000L) in 100_000L..125_000L)
+        // The key goes after two minutes, and for the first thirty seconds of them the page says "connected".
+        assertTrue(watch(engine, world, 8 * 60 * 60_000L) in 85_000L..95_000L)
         assertEquals("offline", engine.state.value.error?.code)
         assertEquals("nobody was asked anything", emptyList<Any>(), world.siteRequests)
         network(true)

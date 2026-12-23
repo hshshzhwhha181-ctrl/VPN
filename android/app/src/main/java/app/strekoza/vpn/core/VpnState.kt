@@ -71,6 +71,15 @@ enum class Step(val wire: String) {
     HANDSHAKE("handshake"),
 }
 
+/** What a tunnel that is up has to do without. It is kept, because it is back by itself when that is. */
+enum class Weak(val wire: String) {
+    /** The device has no network at all. */
+    OFFLINE("offline"),
+
+    /** Nothing has come back through the tunnel for a while, and the servers are being asked past it. */
+    SERVERS("servers"),
+}
+
 /** The applications that bypass the tunnel, as the settings show them. */
 data class BypassInfo(val enabled: Boolean, val count: Int)
 
@@ -79,6 +88,10 @@ data class VpnState(
     val status: Status,
     val error: VpnError? = null,
     val autoConnect: Boolean = true,
+    /**
+     * When the tunnel that is up first worked, epoch milliseconds. A connection that is lost and comes
+     * back through the same tunnel goes on where it was, so this outlives [status] connected.
+     */
     val connectedSince: Long? = null,
     val rxBytes: Long = 0,
     val txBytes: Long = 0,
@@ -110,6 +123,8 @@ data class VpnState(
     val networkType: NetworkType? = null,
     /** Only while [status] is connecting, and null even then while none of the steps is running. */
     val step: Step? = null,
+    /** Only while [status] is connected or connecting. */
+    val weak: Weak? = null,
     /** The user has switched the VPN off until this time, epoch milliseconds; it comes back by itself. */
     val pausedUntil: Long? = null,
 ) {
@@ -171,6 +186,7 @@ data class VpnState(
         .put("bypassRoute", false)
         .put("networkType", networkType?.wire ?: JSONObject.NULL)
         .put("step", step?.wire ?: JSONObject.NULL)
+        .put("weak", weak?.wire ?: JSONObject.NULL)
         .put("appVersion", appVersion)
         .put("platform", "android")
 }
@@ -200,6 +216,8 @@ sealed interface Event {
     data object Reconnecting : Event
     /** One of the steps to a connection begins, or (null) the one that was running is over. */
     data class StepChanged(val step: Step?) : Event
+    /** The tunnel is kept although it has to do without something, or (null) not any more. */
+    data class WeakChanged(val weak: Weak?) : Event
     data class Traffic(val rxBytes: Long, val txBytes: Long, val lastHandshake: Long?) : Event
     /** One sample of the round trip through the tunnel; [ms] is null when there was no answer. */
     data class Pinged(val ms: Long?, val atMs: Long) : Event
@@ -257,14 +275,16 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
     // An attempt may go on behind an error that has been explained already.
     is Event.Connected ->
         if (state.status == Status.CONNECTED || !state.tunnelWanted) state
-        else state.copy(status = Status.CONNECTED, error = null, connectedSince = event.atMs, step = null)
+        else state.copy(status = Status.CONNECTED, error = null, connectedSince = state.connectedSince ?: event.atMs, step = null)
 
     Event.Reconnecting ->
         if (state.status != Status.CONNECTED && state.status != Status.ERROR) state
-        else state.copy(status = Status.CONNECTING, error = null, connectedSince = null, pingMs = null, pingAt = null)
+        else state.copy(status = Status.CONNECTING, error = null, pingMs = null, pingAt = null)
 
     is Event.StepChanged ->
         if (state.status != Status.CONNECTING) state else state.copy(step = event.step)
+
+    is Event.WeakChanged -> if (state.tunnelActive) state.copy(weak = event.weak) else state
 
     is Event.Traffic ->
         if (!state.tunnelWanted) state
@@ -279,7 +299,11 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
 
     is Event.HoldChanged -> state.copy(holdOnBreak = event.enabled)
 
-    is Event.TunnelUp -> state.copy(tunnelUp = event.up)
+    // What was true of the old tunnel is not true of the next one. A restart that is not worth a word
+    // keeps the status, and the time with it.
+    is Event.TunnelUp ->
+        if (event.up) state.copy(tunnelUp = true)
+        else state.copy(tunnelUp = false, weak = null, connectedSince = state.connectedSince.takeIf { state.status == Status.CONNECTED })
 
     is Event.BypassChanged -> state.copy(bypassApps = event.apps)
 
@@ -289,7 +313,7 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
 
     Event.Disconnecting ->
         if (state.tunnelActive || state.status == Status.ERROR) {
-            state.copy(status = Status.DISCONNECTING, error = null, pingMs = null, pingAt = null, step = null)
+            state.copy(status = Status.DISCONNECTING, error = null, pingMs = null, pingAt = null, step = null, weak = null)
         } else {
             state
         }
@@ -304,4 +328,4 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
 
 /** A state with no live tunnel: session timestamps are cleared, the last totals stay visible. */
 private fun VpnState.idle(status: Status): VpnState =
-    copy(status = status, error = null, connectedSince = null, lastHandshake = null, pingMs = null, pingAt = null, step = null)
+    copy(status = status, error = null, connectedSince = null, lastHandshake = null, pingMs = null, pingAt = null, step = null, weak = null)

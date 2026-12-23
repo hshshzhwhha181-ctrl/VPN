@@ -12,7 +12,7 @@
  * scene.show(key)         a status of the State, or 'setup' | 'permission'
  * scene.layout()          places moved: resize, another font, another text
  * scene.scroll()          the page scrolled: light and drone go with it
- * scene.press()           the button was pressed
+ * scene.press(on)         the button was pressed, to switch on or off
  * scene.ping()            one ping was measured
  * scene.key(share)        0..1, how far a connection has come: that part of the ring of
  *                         digits has settled
@@ -353,9 +353,9 @@
         drone.shift(0, g.centre.y - flown.centre.y);
         flown = g;
       },
-      press: function () {
+      press: function (on) {
         if (neon) {
-          neon.wave(shown === 'connected' || shown === 'connecting' ? 1 : 0, 0.6);
+          neon.wave(on ? 0 : 1, 0.6);
         }
         if (banner) {
           banner.gust(0.7);

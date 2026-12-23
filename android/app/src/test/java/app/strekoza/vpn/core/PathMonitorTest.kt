@@ -40,6 +40,8 @@ class PathMonitorTest {
         look()
         val verdicts = watch(32_000, sentEachTime = 500, pokeBytes = 92)
         assertEquals(listOf(12_000L to Verdict.POKE, 30_000L to Verdict.DEAD), verdicts)
+        assertFalse("whose fault that is, nobody can tell from here", monitor.deaf)
+        assertEquals("counted from the first data that went unanswered", 30_000L, uptime - monitor.unansweredSince!!)
     }
 
     @Test
@@ -69,7 +71,10 @@ class PathMonitorTest {
         // A download: its hosts keep sending what was never confirmed, the server keeps asking.
         val verdicts = (1..8).map { look(received = if (it % 3 == 2) 148 else 1_280, sent = 72) }
         assertEquals(listOf(7), verdicts.indices.filter { verdicts[it] == Verdict.DEAD })
+        assertTrue("it is there and does not hear this device", monitor.deaf)
         assertFalse(monitor.suspicious)
+        look()
+        assertFalse(monitor.deaf)
     }
 
     @Test

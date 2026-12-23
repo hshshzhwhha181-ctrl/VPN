@@ -5,17 +5,20 @@
  *
  * window.Strekoza.Model = {
  *   formatDuration(ms), formatAgo(ms)
+ *   createSessionClock() -> (since, now, steady) -> ms, see there
  *   place(server, geo) -> { cc, title, sub, line, lat, lon }
  *   arrange(servers, placeOf) -> [{ country, cc, items: [{ server, place, sub }] }]
  *   signalLevel(ms) -> 0...4
  *   answered(server, before, since), freshFrom(servers, testedAt) -> ms | null,
  *   isOld(server, from), fastest(servers, from) -> url | null,
  *   testOutcome(servers, before, since) -> 'done' | 'silent' | 'failed' | ''
- *   say(state, options) -> { chip, tone, a, b, sub, label, help, update, look }
+ *   isOn(state)       what the button means: a tap switches off what is on
+ *   say(state, options) -> { chip, tone, a, b, sub, label, wait, help, update, look }
  *   seen(state) -> { label, plain, share } | null, what the network can read and how
  *                     much of it is cipher
  *   whitelistAdvice(networkType) -> { who, way }, each [sentence, explanation]
  *   createAttempts() -> { ask(bypass), show(state) -> state }
+ *   createWish() -> { ask() -> true | false | null, on(), drop(), show(state) -> state }
  *   createPingLog(limit) -> { values, push(state) -> boolean }
  *   sparkline(values, width, height, limit) -> { path, base, x, y }
  * }
@@ -35,6 +38,22 @@
   function formatDuration(ms) {
     var total = Math.max(0, Math.floor(ms / 1000));
     return pad2(Math.floor(total / 3600)) + ':' + pad2(Math.floor(total / 60) % 60) + ':' + pad2(total % 60);
+  }
+
+  // How long the session has lasted. The network may set the clock of the phone back while
+  // the tunnel is up: the figure then goes on from where it was. steady: ms of a clock that
+  // nobody sets (performance.now()); it may stop while the phone sleeps, so the larger of
+  // the two counts.
+  function createSessionClock() {
+    var last = { since: null, ms: 0, steady: 0 };
+    return function (since, now, steady) {
+      var ms = now - since;
+      if (since === last.since) {
+        ms = Math.max(ms, last.ms + steady - last.steady);
+      }
+      last = { since: since, ms: ms, steady: steady };
+      return ms;
+    };
   }
 
   function formatAgo(ms) {
@@ -227,6 +246,16 @@
     return ms === null ? 0 : ms <= 60 ? 4 : ms <= 120 ? 3 : ms <= 200 ? 2 : 1;
   }
 
+  /* ---- What the button means -------------------------------------------------------
+     On is what the person wants, not what works: a client that tries again by itself is
+     switched on, as the tile in the quick settings says too. The word on the button, its
+     picture and what a tap does all follow from this.                                  */
+
+  function isOn(state) {
+    return state.status === 'connected' || state.status === 'connecting' ||
+      (state.status === 'error' && !!state.error && state.error.retrying);
+  }
+
   /* ---- Headline ---------------------------------------------------------------- */
 
   var COPY = {
@@ -243,13 +272,17 @@
   // Shown only when the native reports the step
   var STEP_TEXT = { servers: 'Проверяю серверы.', key: 'Получаю ключ.', handshake: 'Жду ответа сервера.' };
 
+  // The tunnel is up, but what it needs is missing for the moment. Why nobody answers is not
+  // known yet: with a dead server the network is as good as ever
+  var WEAK_TEXT = { offline: 'Нет сети. Держу туннель.', servers: 'Нет ответа. Держу туннель.' };
+
   // "Пробую снова." and the like only when the client says it retries
   function sayError(state) {
     var error = state.error || {};
     switch (error.code) {
       case 'update_required':
         // Nothing is broken and a repeat would not help: the picture is that of rest
-        return { chip: 'Нужно обновление', tone: '', a: 'Старая версия.', b: 'Обновите.', sub: hasSite(state.server.url) ? error.message : 'Новую версию попросите у того, кто дал вам приложение.', label: COPY.disconnected.label, update: true, look: 'disconnected' };
+        return { chip: 'Обновление', tone: '', a: 'Старая версия.', b: 'Обновите.', sub: hasSite(state.server.url) ? error.message : 'Новую версию попросите у того, кто дал вам приложение.', label: COPY.disconnected.label, update: true, look: 'disconnected' };
       case 'offline':
         return {
           a: 'Нет интернета.',
@@ -272,6 +305,21 @@
     }
   }
 
+  // Under an error behind which the client goes on by itself
+  function sayWait(state) {
+    if (state.checking && state.step) {
+      return STEP_TEXT[state.step];
+    }
+    switch (state.error.code) {
+      case 'whitelist':
+        return 'Проверяю сам. Подключусь, когда откроют.';
+      case 'offline':
+        return 'Подключусь сам, когда сеть появится.';
+      default:
+        return 'Подключусь сам, как только получится.';
+    }
+  }
+
   // The time of day on this device
   function clock(ms) {
     var date = new Date(ms);
@@ -284,17 +332,22 @@
     if (!error.retrying || error.code === 'offline') {
       return '';
     }
+    if (state.stalled) {
+      // As wide as the sentence in whose place it stands for some seconds: no other line moves
+      return 'Пока интернет на паузе, жду.';
+    }
     return state.tunnelUp === true ? 'Интернет на паузе: включена защита при обрыве.' :
       state.tunnelUp === false ? 'Пока интернет идёт без VPN.' : '';
   }
 
   // options: { editing, switching, restoring, mouse, line } - line is the place of
   // the server in use ("Швеция, Стокгольм") or '' when nobody knows it.
+  // wait: what the client does by itself behind an error, '' when it does nothing;
   // help: the white list is explained; update: the way to a new version is offered;
   // look: the status whose picture and colours fit the words.
   function say(state, options) {
     var copy = COPY[options.editing && state.status !== 'setup' ? 'editing' : state.status];
-    var out = { chip: copy.chip, tone: copy.tone, a: copy.a, b: copy.b, sub: copy.sub, label: copy.label, help: false, update: false, look: state.status };
+    var out = { chip: copy.chip, tone: copy.tone, a: copy.a, b: copy.b, sub: copy.sub, label: copy.label, wait: '', help: false, update: false, look: state.status };
     if (options.editing) {
       return out;
     }
@@ -304,8 +357,12 @@
         out[key] = error[key];
       });
       out.sub = (out.sub + ' ' + aside(state)).trim();
+      if (isOn(state)) {
+        out.label = COPY.connected.label;
+        out.wait = out.update ? '' : sayWait(state);     // an old version waits in vain
+      }
       if (state.checking) {
-        out.chip = 'Проверяю связь';
+        out.chip = 'Проверяю';
         out.tone = 'busy';
       }
     } else if (state.status === 'connecting' && state.viaBypass) {
@@ -314,6 +371,8 @@
     } else if (state.status === 'connecting') {
       out.sub = STEP_TEXT[state.step] ||
         (options.switching ? 'Меняю сервер.' : options.restoring ? 'Восстанавливаю связь.' : copy.sub);
+    } else if (state.status === 'connected' && state.weak) {
+      out.sub = WEAK_TEXT[state.weak];
     } else if (state.status === 'connected' && options.line) {
       out.sub = 'Маршрут: ' + options.line + '.';
     } else if (state.status === 'disconnected' && state.pausedUntil) {
@@ -335,7 +394,9 @@
 
   function seen(state) {
     var line = { label: 'Сеть видит', plain: 'какие сайты вы открываете', share: 0 };
-    if (state.status === 'connected') {
+    if (state.status === 'connected' && state.weak === 'offline') {
+      line.plain = 'ничего: сети нет';
+    } else if (state.status === 'connected') {
       line.share = 1;
       if (state.bypassApps && state.bypassApps.enabled && state.bypassApps.count > 0) {
         line.label = 'В туннеле';
@@ -376,15 +437,14 @@
 
   /* ---- Attempts ---------------------------------------------------------------------
      A client that cannot get through tries again by itself: error, connecting, error
-     and so on every few seconds. While the network is known to be the reason, the
-     explanation and its buttons stay on screen during these attempts; only an attempt
-     the user has asked for looks like a connection.                                    */
+     and so on every few seconds. The explanation and its buttons stay on screen during
+     these attempts; only the chip and the line below tell of them. An attempt the user
+     has asked for looks like a connection.                                             */
 
-  var LASTING = ['whitelist', 'offline'];
   var ASK_LASTS_MS = 5000;       // a tap that starts nothing is forgotten
 
   function createAttempts() {
-    var kept = null;             // { error, networkType } of the last lasting error
+    var kept = null;             // { error, networkType, tunnelUp } of the last error, while the client goes on
     var asked = null;            // { bypass, running, until } the attempt of the last tap
 
     function withFields(state, fields) {
@@ -395,8 +455,9 @@
       ask: function (bypass) {
         asked = { bypass: !!bypass, running: false, until: Date.now() + ASK_LASTS_MS };
       },
-      // The state to put on screen. checking: an automatic attempt behind a lasting
-      // error; viaBypass: the attempt goes around the white list.
+      // The state to put on screen. checking: an automatic attempt behind an error;
+      // stalled: its tunnel is up, and until it works the other apps have no internet;
+      // viaBypass: the attempt goes around the white list.
       show: function (state) {
         if (asked && !asked.running && Date.now() > asked.until) {
           asked = null;
@@ -405,8 +466,7 @@
           if (asked && asked.running) {
             asked = null;
           }
-          kept = state.error && state.error.retrying && LASTING.indexOf(state.error.code) !== -1 ?
-            { error: state.error, networkType: state.networkType } : null;
+          kept = isOn(state) ? { error: state.error, networkType: state.networkType, tunnelUp: state.tunnelUp } : null;
           return state;
         }
         if (state.status === 'connecting') {
@@ -416,7 +476,10 @@
           }
           // On another network the reason is another one
           if (kept && kept.networkType === state.networkType) {
-            return withFields(state, { status: 'error', error: kept.error, checking: true });
+            return withFields(state, {
+              status: 'error', error: kept.error, checking: true,
+              tunnelUp: kept.tunnelUp, stalled: kept.tunnelUp === false && state.tunnelUp === true
+            });
           }
         } else {
           asked = null;
@@ -432,24 +495,34 @@
      person asked for; a native that does not follow in time gets the last word.        */
 
   var WISH_LASTS_MS = 1500;
-  var STEADY_MS = 700;           // a second touch this soon after a change is no new wish
-
-  function isOn(state) {
-    return state.status === 'connected' || state.status === 'connecting';
-  }
+  // So long after a change of the button a tap is no new wish
+  var STEADY_MS = 700;           // it was on its way already, or the finger trembled
+  var STARTED_MS = 1500;         // after "Старт": nothing seems to happen, so people tap again
+  var UNASKED_MS = 3000;         // after a start that came by itself: the tap was meant for "Старт"
+  var OPENING_MS = 5000;         // the app connects while it opens, sometimes before it can be seen
+  var LEAVING_MS = 5000;         // "Секунду" asks for patience; a phone that hangs gets no more than this
 
   function createWish() {
     var wish = null;             // { on, until }
     var meaning = null;          // what the button shows: true = on
-    var changedAt = 0;
+    var leaving = false;         // it is off, and the tunnel is still on its way down
+    var steady = { from: 0, until: 0 };
+    var unasked = false;         // it went on by itself, and no tap has come since
 
     return {
       LASTS_MS: WISH_LASTS_MS,
-      // Called for a tap. Returns true (on) or false (off), or null for a tap to ignore:
-      // the button changed its meaning under the finger or the finger trembled.
+      // Called for a tap. Returns true (on) or false (off), or null for a tap to ignore
       ask: function () {
         var now = Date.now();
-        if (meaning === null || now - changedAt < STEADY_MS) {
+        if (meaning === null) {
+          return null;
+        }
+        // from: a clock that was set back must not leave a dead button behind
+        if (now >= steady.from && now < steady.until) {
+          if (unasked) {
+            unasked = false;     // from here on this start is as good as asked for
+            steady = { from: now, until: now + STARTED_MS };
+          }
           return null;
         }
         wish = { on: !meaning, until: now + WISH_LASTS_MS };
@@ -464,16 +537,25 @@
       },
       // The state to put on screen
       show: function (state) {
-        if (wish && (Date.now() > wish.until || state.status === 'setup' || state.status === 'permission' ||
-            (wish.on ? isOn(state) : !isOn(state)))) {
+        var now = Date.now();
+        var asked = !!wish && wish.on;
+        // A client that tries again by itself is on, but it has not followed a wish yet
+        if (wish && (now > wish.until || state.status === 'setup' || state.status === 'permission' ||
+            (wish.on ? isOn(state) && state.status !== 'error' : !isOn(state)))) {
           wish = null;
         }
         var shown = !wish ? state : Object.assign({}, state, {
           status: wish.on ? 'connecting' : 'disconnecting',
           step: null, error: null, connectedSince: null, pingMs: null, pingAt: null
         });
-        if (isOn(shown) !== meaning) {
-          changedAt = meaning === null ? 0 : Date.now();
+        if (isOn(shown) !== meaning || (shown.status === 'disconnecting') !== leaving) {
+          // The first picture of all is no change, unless the app connects while it opens
+          var starting = shown.status === 'connecting' ||
+            (meaning === null && shown.status === 'connected' && now - shown.connectedSince < OPENING_MS);
+          unasked = starting && !asked;
+          leaving = shown.status === 'disconnecting';
+          steady = { from: now, until: now + (starting ? (asked ? STARTED_MS : UNASKED_MS) :
+            leaving ? LEAVING_MS : meaning === null ? 0 : STEADY_MS) };
           meaning = isOn(shown);
         }
         return shown;
@@ -555,6 +637,7 @@
 
   var Model = {
     formatDuration: formatDuration,
+    createSessionClock: createSessionClock,
     formatAgo: formatAgo,
     label: label,
     hasSite: hasSite,
@@ -568,6 +651,7 @@
     isOld: isOld,
     fastest: fastest,
     testOutcome: testOutcome,
+    isOn: isOn,
     say: say,
     seen: seen,
     whitelistAdvice: whitelistAdvice,

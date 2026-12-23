@@ -46,6 +46,8 @@ class HandshakeMonitor(
  * starts a new handshake 15 s after the unanswered data and repeats it every 5 s, and the
  * response counts as received bytes like everything else. So "data was sent and for 20 s not one
  * byte came back" proves a dead path, whatever any host on the internet does or does not answer.
+ * After 10 s it is no more than likely, which is enough for a question that costs nothing: whether
+ * that path is the tunnel's own or the whole network's is not for this class to tell.
  *
  * The monitor only watches the peer's byte counters. Silence alone means nothing (an idle tunnel
  * is silent for minutes), so before it is judged something has to be sent: either the device's own
@@ -85,8 +87,9 @@ class PathMonitor(
     var quietSince = 0L
         private set
 
-    /** More than keepalives went out since then, and nothing came back. */
-    private var unanswered = false
+    /** Uptime at which it was first seen that more than keepalives had gone out since then, while nothing came back. */
+    var unansweredSince: Long? = null
+        private set
     private var windowSince: Long? = null
     private var windowPoked = false
     private var lastPokeAt: Long? = null
@@ -101,14 +104,18 @@ class PathMonitor(
     var busy = false
         private set
 
+    /** The last verdict is about a server that asks for this device and does not hear the reply. */
+    var deaf = false
+        private set
+
     /** Something is waiting for an answer, or a verdict is pending; the caller should look often. */
-    val suspicious: Boolean get() = unanswered || windowSince != null
+    val suspicious: Boolean get() = unansweredSince != null || windowSince != null
 
     /** Forgets what was observed so far, e.g. because the tunnel was replaced. */
     fun reset() {
         started = false
         windowSince = null
-        unanswered = false
+        unansweredSince = null
         busy = false
         knocks = 0
     }
@@ -135,6 +142,7 @@ class PathMonitor(
         keepaliveBytes: Int,
         pokeWhenIdle: Boolean,
     ): Verdict {
+        deaf = false
         val elapsed = nowUptimeMs - uptimeAt
         val asleep = (nowWallMs - wallAt) - elapsed
         val sent = txBytes - tx
@@ -163,23 +171,24 @@ class PathMonitor(
         // Data may still be arriving, sent again and again by hosts that miss the confirmation.
         if (knocks >= MAX_KNOCKS) {
             reset()
+            deaf = true
             return Verdict.DEAD
         }
         if (first || gap || received) {
             quietSince = nowUptimeMs
-            unanswered = false
+            unansweredSince = null
             windowSince = null
             if (received && !first && !gap) pokeSoon = false
             return Verdict.NONE
         }
-        if (realTraffic) unanswered = true
+        if (realTraffic && unansweredSince == null) unansweredSince = nowUptimeMs
 
         val since = windowSince
         if (since != null) {
             if (nowUptimeMs - since >= verdictMs) {
                 windowSince = null
                 // A poke that never left the device (no route, no network) proves nothing.
-                return if (unanswered) Verdict.DEAD else Verdict.NONE
+                return if (unansweredSince != null) Verdict.DEAD else Verdict.NONE
             }
             // The device's own traffic opened the window and may be a moment away from its answer.
             // It gets until this second look before anything is sent on top of it.
@@ -188,7 +197,7 @@ class PathMonitor(
 
         val pokeIdle = pokeWhenIdle && (pokeSoon || lastPokeAt.let { it == null || nowUptimeMs - it >= idlePokeEveryMs })
         if (nowUptimeMs - quietSince < quietMs && !(pokeWhenIdle && pokeSoon)) return Verdict.NONE
-        if (!unanswered && !pokeIdle) return Verdict.NONE
+        if (unansweredSince == null && !pokeIdle) return Verdict.NONE
         windowSince = nowUptimeMs
         windowPoked = false
         return if (pokeIdle) poke(nowUptimeMs) else Verdict.NONE

@@ -843,7 +843,7 @@ class VpnEngineFeaturesTest {
         val world = world().apply { whitelist(); sitesUp = (SiteCheck.RUSSIAN + SiteCheck.FOREIGN).toSet() }
         val engine = engine(world)
         engine.connect()
-        settle(15_000)
+        settle(10_000)
         assertEquals(Status.ERROR, engine.status)
         assertNotEquals("whitelist", engine.error?.code)
         assertNotEquals("offline", engine.error?.code)
@@ -854,7 +854,8 @@ class VpnEngineFeaturesTest {
         val world = world().apply { whitelist(); networkType = NetworkType.WIFI; sitesUp = emptySet() }
         val engine = engine(world)
         engine.connect()
-        settle(20_000)
+        // It might be a slow one, so the servers get ten seconds more after the first four.
+        settle(15_000)
         assertEquals("offline", engine.error?.code)
         assertEquals(true, engine.error?.retrying)
     }

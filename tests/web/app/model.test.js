@@ -37,6 +37,20 @@ test('figures: duration, time ago', () => {
   assert.equal(Model.formatAgo(5 * 60000), '5 мин назад');
 });
 
+test('session clock: goes on from where it was while the session is the same one', () => {
+  const clock = Model.createSessionClock();
+  const since = 1e12;
+  assert.equal(clock(since, since + 60000, 5000), 60000);
+  assert.equal(clock(since, since + 61000, 6000), 61000);
+  // The network tells the time, and the clock of the phone is set back by an hour
+  assert.equal(clock(since, since - 3540000, 7000), 62000);
+  assert.equal(clock(since, since - 3535000, 12000), 67000);
+  // The phone slept for ten minutes: the steady clock stood still meanwhile
+  assert.equal(clock(since, since + 700000, 12500), 700000);
+  // Another session begins at zero
+  assert.equal(clock(since + 800000, since + 800000, 90000), 0);
+});
+
 test('place: Russian names, a city state once, unknown places in the words of their owner', () => {
   assert.deepEqual(placeOf(server('Stockholm')), { cc: 'SE', title: 'Швеция', sub: 'Стокгольм', line: 'Швеция, Стокгольм', lat: 59.3, lon: 18.1 });
   assert.equal(placeOf(server('Singapore')).line, 'Сингапур');
@@ -107,6 +121,9 @@ test('seen: plain words without a tunnel, cipher step by step, nothing uncertain
   assert.equal(seen({ status: 'error', error: { code: 'all_servers_down', message: '' } }), null);
   assert.equal(seen({ status: 'error', error: { code: 'all_servers_down', message: '' }, tunnelUp: true }), null);
   assert.equal(seen({ status: 'error', error: { code: 'all_servers_down', message: '' }, tunnelUp: false }).plain, 'какие сайты вы открываете');
+  assert.equal(seen({ status: 'connected', weak: 'servers' }).share, 1);
+  // Without a network nobody is there to see anything, not even cipher
+  assert.deepEqual(seen({ status: 'connected', weak: 'offline' }), { label: 'Сеть видит', plain: 'ничего: сети нет', share: 0 });
 });
 
 test('arrange: a country is a group only when it has several cities', () => {
@@ -225,6 +242,31 @@ test('say: errors promise a retry only when there is one', () => {
   assert.equal(error('offline').sub, 'Проверьте Wi-Fi или мобильную сеть.');
 });
 
+test('say: a client that tries again by itself is switched on, one that has given up is not', () => {
+  const codes = ['whitelist', 'offline', 'no_handshake', 'all_servers_down', 'rate_limited', 'update_required', 'toString'];
+  for (const code of codes) {
+    const error = (retrying) => state({ status: 'error', error: { code, retrying } });
+    const words = (retrying) => Model.say(error(retrying), {});
+    assert.deepEqual([Model.isOn(error(true)), words(true).label], [true, 'Стоп'], code);
+    assert.match(words(true).wait, code === 'update_required' ? /^$/ : /^(Проверяю|Подключусь) сам[.,]/, code);
+    assert.equal(Model.isOn(error(false)), false, code);
+    assert.equal(words(false).label, code === 'update_required' ? 'Старт' : 'Повтор');
+    assert.equal(words(false).wait, '', code);
+  }
+  assert.deepEqual(['connecting', 'connected', 'disconnecting', 'disconnected', 'setup', 'permission'].map((status) => Model.isOn(state({ status }))), [true, true, false, false, false, false]);
+  assert.equal(say({ status: 'connected' }).wait, '');
+});
+
+test('say: a tunnel that is only held says so in the place of the route, and nothing else changes', () => {
+  const route = { line: 'Швеция, Стокгольм' };
+  const calm = say({ status: 'connected' }, route);
+  for (const [weak, sub] of [['offline', 'Нет сети. Держу туннель.'], ['servers', 'Нет ответа. Держу туннель.']]) {
+    assert.deepEqual(say({ status: 'connected', weak }, route), Object.assign({}, calm, { sub }));
+    assert.equal(say({ status: 'connected', weak }).sub, sub);
+    assert.equal(say({ status: 'connecting', weak }, route).sub, 'Соединяюсь с сервером.');
+  }
+});
+
 test('say: an old version offers the way to a new one, not a repeat', () => {
   const words = say({ status: 'error', error: { code: 'update_required', retrying: false } });
   assert.deepEqual([words.b, words.label, words.look, words.tone, words.update], ['Обновите.', 'Старт', 'disconnected', '', true]);
@@ -256,7 +298,7 @@ test('attempts: automatic ones leave the explanation of a white list on screen',
   for (let round = 0; round < 3; round++) {
     const shown = attempts.show(connecting);
     assert.deepEqual([shown.status, shown.error, shown.checking], ['error', error.error, true]);
-    assert.deepEqual([words(shown).a, words(shown).chip, words(shown).label, words(shown).help], ['Белый список.', 'Проверяю связь', 'Повтор', true]);
+    assert.deepEqual([words(shown).a, words(shown).chip, words(shown).label, words(shown).help], ['Белый список.', 'Проверяю', 'Стоп', true]);
     assert.equal(attempts.show(error).checking, undefined);
     assert.equal(words(attempts.show(error)).chip, 'Нет связи');
   }
@@ -284,7 +326,38 @@ test('attempts: one that the user asked for looks like one', () => {
   assert.equal(attempts.show(connecting).viaBypass, undefined);
 });
 
-test('attempts: only what lasts is kept, and only on the same network', () => {
+test('attempts: behind any error only the chip and the line below change', () => {
+  const words = (shown) => Model.say(shown, { line: '' });
+  for (const code of ['whitelist', 'offline', 'no_handshake', 'all_servers_down', 'rate_limited', 'dns']) {
+    const attempts = Model.createAttempts();
+    const before = words(attempts.show(state({ status: 'error', error: { code, message: 'Текст.', retrying: true }, tunnelUp: false })));
+    for (const [step, line] of [[null, before.wait], ['servers', 'Проверяю серверы.'], ['key', 'Получаю ключ.'], ['handshake', 'Жду ответа сервера.']]) {
+      const during = words(attempts.show(state({ status: 'connecting', step, tunnelUp: false })));
+      assert.deepEqual(during, Object.assign({}, before, { chip: 'Проверяю', tone: 'busy', wait: line }), code + ' ' + step);
+    }
+  }
+});
+
+test('attempts: "Пока интернет идёт без VPN" is not said while the tunnel of an attempt is up', () => {
+  const sub = (shown) => Model.say(shown, { line: '' }).sub;
+  const error = (code, tunnelUp) => state({ status: 'error', error: { code, message: 'Текст.', retrying: true }, tunnelUp });
+  const trying = (tunnelUp) => state({ status: 'connecting', step: 'handshake', tunnelUp });
+  for (const code of ['whitelist', 'no_handshake', 'all_servers_down']) {
+    const attempts = Model.createAttempts();
+    const said = [error(code, false), trying(false), trying(true), trying(false), error(code, false)].map((next) => sub(attempts.show(next)));
+    const direct = 'Текст. Пока интернет идёт без VPN.';
+    assert.deepEqual(said, [direct, direct, 'Текст. Пока интернет на паузе, жду.', direct, direct], code);
+    // Under the protection during a break that is no news: it has been said, and why
+    const held = Model.createAttempts();
+    assert.equal(sub(held.show(error(code, true))), 'Текст. Интернет на паузе: включена защита при обрыве.');
+    assert.equal(sub(held.show(trying(true))), 'Текст. Интернет на паузе: включена защита при обрыве.');
+    // A client that does not tell gets no claim made in its name
+    const silent = Model.createAttempts();
+    assert.deepEqual([error(code, null), trying(null)].map((next) => sub(silent.show(next))), ['Текст.', 'Текст.']);
+  }
+});
+
+test('attempts: only what the client goes on with is kept, and only on the same network', () => {
   const connecting = (networkType) => state({ status: 'connecting', networkType });
   const after = (error, networkType, then) => {
     const attempts = Model.createAttempts();
@@ -295,7 +368,9 @@ test('attempts: only what lasts is kept, and only on the same network', () => {
   assert.equal(after({ code: 'offline', retrying: true }, null, 'wifi'), 'connecting');
   assert.equal(after({ code: 'whitelist', retrying: true }, 'cellular', 'wifi'), 'connecting');
   assert.equal(after({ code: 'whitelist', retrying: false }, 'cellular', 'cellular'), 'connecting');
-  assert.equal(after({ code: 'all_servers_down', retrying: true }, 'wifi', 'wifi'), 'connecting');
+  assert.equal(after({ code: 'all_servers_down', retrying: true }, 'wifi', 'wifi'), 'error');
+  assert.equal(after({ code: 'all_servers_down', retrying: true }, 'wifi', 'cellular'), 'connecting');
+  assert.equal(after({ code: 'all_servers_down', retrying: false }, 'wifi', 'wifi'), 'connecting');
 });
 
 test('a tap on the button is answered at once, a trembling finger is not a second one', (t) => {
@@ -311,24 +386,52 @@ test('a tap on the button is answered at once, a trembling finger is not a secon
   t.mock.timers.tick(300);
   assert.equal(wish.ask(), null);
   assert.equal(wish.show(connecting), connecting);
-  t.mock.timers.tick(500);
+  t.mock.timers.tick(1100);
   assert.equal(wish.show(connected), connected);
+  assert.equal(wish.ask(), null);                       // 1.4 s after "Старт" a tap is still an impatient one
+  t.mock.timers.tick(200);
   assert.equal(wish.ask(), false);                      // connecting -> connected is no change of meaning
   assert.deepEqual([wish.show(connected).status, wish.show(connected).connectedSince], ['disconnecting', null]);
-  // back on while the old tunnel is still going down: nothing is lost
-  t.mock.timers.tick(800);
+});
+
+test('a second tap on "Стоп" does not switch the VPN on again, however slow the phone is', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1e12 });
+  const connected = state({ status: 'connected', connectedSince: 1 });
   const leaving = state({ status: 'disconnecting' });
-  assert.equal(wish.show(leaving), leaving);
-  assert.equal(wish.ask(), true);
-  assert.equal(wish.show(leaving).status, 'connecting');
-  assert.equal(wish.show(off).status, 'connecting');
-  assert.equal(wish.show(connecting), connecting);
+  const off = state({ status: 'disconnected' });
+  const stopped = () => {
+    const wish = Model.createWish();
+    wish.show(connected);
+    assert.equal(wish.ask(), false);
+    assert.equal(wish.show(connected).status, 'disconnecting');
+    return wish;
+  };
+  for (const downAfter of [300, 1500, 4000]) {
+    const wish = stopped();
+    for (let ms = 100; ms < downAfter; ms += 100) {
+      t.mock.timers.tick(100);
+      wish.show(leaving);
+      assert.equal(wish.ask(), null, ms + ' of ' + downAfter);
+    }
+    t.mock.timers.tick(100);
+    assert.equal(wish.show(off), off);
+    t.mock.timers.tick(600);
+    assert.equal(wish.ask(), null);                     // it was on its way to "Секунду"
+    t.mock.timers.tick(100);
+    assert.equal(wish.ask(), true);                     // "Старт" means what it says
+  }
+  // A phone that never gets done must not leave a dead button behind
+  const hangs = stopped();
+  hangs.show(leaving);
+  t.mock.timers.tick(5000);
+  assert.equal(hangs.show(leaving), leaving);
+  assert.equal(hangs.ask(), true);
 });
 
 test('a wish that nobody follows gives way to the truth', (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: 1e12 });
   const wish = Model.createWish();
-  const error = state({ status: 'error', error: { code: 'offline', retrying: true } });
+  const error = state({ status: 'error', error: { code: 'no_handshake', retrying: false } });
   wish.show(error);
   assert.equal(wish.ask(), true);
   assert.deepEqual([wish.show(error).status, wish.show(error).error], ['connecting', null]);
@@ -340,6 +443,66 @@ test('a wish that nobody follows gives way to the truth', (t) => {
   assert.equal(wish.ask(), true);
   const permission = state({ status: 'permission' });
   assert.equal(wish.show(permission), permission);
+});
+
+test('a client that tries again by itself is switched off with one tap', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1e12 });
+  const wish = Model.createWish();
+  const error = state({ status: 'error', error: { code: 'whitelist', retrying: true } });
+  const connecting = state({ status: 'connecting' });
+  wish.show(error);
+  // error, connecting, error: the button means the same all the time, so no tap gets lost
+  for (const next of [connecting, error, connecting, error]) {
+    t.mock.timers.tick(100);
+    wish.show(next);
+  }
+  assert.equal(wish.ask(), false);
+  assert.equal(wish.show(error).status, 'disconnecting');       // not followed yet
+  t.mock.timers.tick(800);
+  // An attempt asked for with the other button looks like one until the client begins it
+  wish.on();
+  assert.equal(wish.show(error).status, 'connecting');
+  assert.equal(wish.show(connecting), connecting);
+  assert.equal(wish.show(error), error);
+});
+
+test('a start that came by itself: the first tap was meant for "Старт", "Отмена" works after it', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1e12 });
+  const connecting = state({ status: 'connecting' });
+  const connected = state({ status: 'connected' });
+  const open = (first) => {
+    const wish = Model.createWish();
+    first.forEach((next) => wish.show(state(next)));
+    return { wish, tapAfter: (ms) => { t.mock.timers.tick(ms); return wish.ask(); } };
+  };
+  // The app connects while it opens, seen from the start or a moment after "Старт"
+  for (const first of [[{ status: 'connecting' }], [{ status: 'disconnected' }, { status: 'connecting' }]]) {
+    assert.equal(open(first).tapAfter(2900), null);
+    assert.equal(open(first).tapAfter(3000), false);
+    const impatient = open(first);
+    assert.equal(impatient.tapAfter(800), null);
+    assert.equal(impatient.tapAfter(1400), null);       // as after a start of one's own
+    assert.equal(impatient.tapAfter(200), false);
+    const quick = open(first);
+    quick.wish.show(connected);
+    assert.equal(quick.tapAfter(500), null);
+    assert.equal(quick.wish.show(connecting), connecting);
+  }
+  // On a good network it is connected before the page can be seen
+  const quickly = [{ status: 'connected', connectedSince: Date.now() - 900 }];
+  assert.equal(open(quickly).tapAfter(1000), null);
+  assert.equal(open([{ status: 'connected', connectedSince: Date.now() - 900 }]).tapAfter(3000), false);
+  // The network sets the clock of the phone back by an hour: no dead button for an hour
+  assert.equal(open([{ status: 'disconnected' }, { status: 'connecting' }]).tapAfter(0), null);
+  const early = open([{ status: 'disconnected' }, { status: 'connecting' }]);
+  t.mock.timers.setTime(1e12 - 3600000);
+  assert.equal(early.wish.ask(), false);
+  // Whoever finds the VPN on, or a failure, and taps at once means what the button says
+  assert.equal(open([{ status: 'connected' }]).tapAfter(0), false);
+  assert.equal(open([{ status: 'connected', connectedSince: Date.now() - 60000 }]).tapAfter(0), false);
+  assert.equal(open([{ status: 'error', error: { code: 'offline', retrying: true } }]).tapAfter(0), false);
+  assert.equal(open([{ status: 'error', error: { code: 'tunnel', retrying: false } }]).tapAfter(0), true);
+  assert.equal(open([{ status: 'disconnected' }]).tapAfter(0), true);
 });
 
 test('say: the white list names the operator on mobile only, the network everywhere else', () => {

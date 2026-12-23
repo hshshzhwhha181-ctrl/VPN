@@ -54,8 +54,10 @@
     picks: byId('picks'),
     act: byId('act'),
     actLine: byId('act-line'),
+    actText: byId('act-text'),
     bypassBtn: byId('bypass-btn'),
     adviceBtn: byId('advice-btn'),
+    checkBtn: byId('check-btn'),
     updateBtn: byId('update-btn'),
     tele: byId('tele'),
     timer: byId('timer'),
@@ -193,6 +195,7 @@
   var current = null;            // the same as it is shown, see createAttempts in model.js
   var attempts = Model.createAttempts();
   var wish = Model.createWish();
+  var sessionMs = Model.createSessionClock();
   var editingServer = false;
   var sceneKey = null;
   var rates = { rx: 0, tx: 0, sample: null };
@@ -256,9 +259,22 @@
     }
   }
 
+  // On a short screen long texts and the buttons below need the room more than the picture
+  // above them: it gives up as much as they lack, for nothing may end up under the tabs
+  function makeRoom() {
+    var main = byId('main');
+    var emblem = byId('emblem');
+    emblem.style.height = '';
+    var lacking = main.scrollHeight - main.clientHeight;
+    if (lacking > 0) {
+      emblem.style.height = Math.max(0, emblem.offsetHeight - lacking - 1) + 'px';   // - 1: halves of a pixel
+    }
+  }
+
   // The dial takes what the texts above and below leave to it; the outer tenth is empty
   function layout() {
     if (body.getAttribute('data-view') === 'tele') {
+      makeRoom();
       var wide = global.innerWidth >= 960 && global.innerHeight >= 600;
       var size = Math.floor(Math.min(
         wide ? el.stage.clientWidth : global.innerWidth * 0.88,
@@ -318,7 +334,7 @@
     var until = current && current.status === 'disconnected' ? current.pausedUntil : null;
     el.session.hidden = !since && !until;
     setText(el.timerName, until ? 'Осталось' : 'Сессия');
-    setText(el.timer, since ? Model.formatDuration(Date.now() - since) :
+    setText(el.timer, since ? Model.formatDuration(sessionMs(since, Date.now(), global.performance.now())) :
       until ? Model.formatDuration(until - Date.now() + 999).replace(/^00:/, '') : '');
   }
 
@@ -342,7 +358,7 @@
     } else {
       setText(el.wireName, seen.label);
       wire.show({ plain: seen.plain, share: share, busy: connected ? 0.03 + busy * 0.3 : 0.45 });
-      setText(el.wireWords, connected ? 'только шифр' : seen.plain);
+      setText(el.wireWords, seen.share === 1 ? 'только шифр' : seen.plain);
     }
     if (scene) {
       scene.key(share);
@@ -800,27 +816,29 @@
     el.endPause.hidden = view !== 'tele' || state.status !== 'disconnected' || !state.pausedUntil;
     el.pauseAppsRow.hidden = state.features.indexOf('bypassApps') === -1;
 
-    // Power switch
-    var on = state.status === 'connected' || state.status === 'connecting';
+    // Power switch: the word, the picture and the tap say the same, see isOn() in model.js
+    var on = Model.isOn(state);
     el.powerBtn.setAttribute('aria-checked', on ? 'true' : 'false');
     el.powerBtn.setAttribute('aria-busy', state.status === 'connecting' || state.status === 'disconnecting' ? 'true' : 'false');
     if (words.label) {
       setText(el.powerLabel, words.label);
     }
-    var glyph = words.look === 'error' ? '#sz-refresh' : '#sz-power';
+    var glyph = words.look === 'error' && !on ? '#sz-refresh' : '#sz-power';
     if (el.powerGlyph.getAttribute('href') !== glyph) {
       el.powerGlyph.setAttribute('href', glyph);
     }
 
     // What can be done takes the place of the readings, which are empty at that moment
     var bypass = words.help && state.bypassRoute;
-    var retrying = !!state.error && state.error.retrying;
-    el.tele.hidden = words.help || words.update;
-    el.act.hidden = !words.help && !(words.update && Model.hasSite(state.server.url));
+    el.tele.hidden = words.help || words.update || !!words.wait;
+    el.act.hidden = !words.help && !words.wait && !(words.update && Model.hasSite(state.server.url));
     el.act.classList.toggle('is-checking', !!state.checking);
-    el.actLine.hidden = !words.help || bypass || !retrying;
+    el.act.classList.toggle('act--row', !!words.wait && !words.help);
+    el.actLine.hidden = !words.wait || bypass;
+    setText(el.actText, words.wait);
     el.bypassBtn.hidden = !bypass;
     el.adviceBtn.hidden = !words.help || bypass;
+    el.checkBtn.hidden = !words.wait || bypass;
     el.updateBtn.hidden = !words.update;
     el.whitelistBypass.hidden = !bypass;
     el.whitelistRetry.hidden = !words.help;
@@ -829,7 +847,7 @@
     setText(el.whitelistWho.lastElementChild, advice.who[1]);
     setText(el.whitelistWay.firstElementChild, advice.way[0]);
     setText(el.whitelistWay.lastElementChild, advice.way[1]);
-    el.whitelistWait.hidden = words.help && !retrying;
+    el.whitelistWait.hidden = words.help && !words.wait;
 
     renderTele(state);
     renderPicks(state, newSample);
@@ -850,10 +868,11 @@
   function update(state) {
     latest = state;
     current = attempts.show(wish.show(state));
-    if (feltStatus && feltStatus !== state.status && (state.status === 'connected' || (state.status === 'error' && !current.checking))) {
-      VPN.haptic(state.status === 'connected' ? 'on' : 'error');
+    // The hand is told what the eye sees: automatic attempts behind an error are no news
+    if (feltStatus && feltStatus !== current.status && (current.status === 'connected' || current.status === 'error')) {
+      VPN.haptic(current.status === 'connected' ? 'on' : 'error');
     }
-    feltStatus = state.status;
+    feltStatus = current.status;
     var info = trackRoute(state);
     render(current, info);
     if (info.movedTo) {
@@ -909,12 +928,12 @@
 
   el.powerBtn.addEventListener('click', function () {
     var on = current ? wish.ask() : null;
+    VPN.haptic('tap');           // for a tap to ignore as well: it was felt, the button works
     if (on === null) {
       return;
     }
-    VPN.haptic('tap');
     if (scene) {
-      scene.press();
+      scene.press(on);
     }
     if (on) {
       start(VPN.connect);
@@ -925,6 +944,14 @@
 
   el.grantBtn.addEventListener('click', function () {
     if (!debounced()) {
+      start(VPN.connect);
+    }
+  });
+
+  // The client tries again by itself; this is for those who do not want to wait for it
+  el.checkBtn.addEventListener('click', function () {
+    if (!debounced()) {
+      VPN.haptic('tap');
       start(VPN.connect);
     }
   });

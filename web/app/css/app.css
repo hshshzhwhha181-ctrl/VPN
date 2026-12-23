@@ -944,8 +944,53 @@ body {
 /* What can be done, in the place of the empty readings */
 .act {
   display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
   margin-top: 12px;
+}
+
+.act > * {
+  grid-column: 1 / -1;
+}
+
+/* The two buttons of the white list stand side by side while the app goes on by itself */
+.act__half {
+  --btn-px: 8px;
+  font-size: 14px;
+  white-space: normal;
+}
+
+.act__line:not([hidden]) ~ .act__half {
+  grid-column: auto;
+}
+
+/* Any other error: one row, as high as the readings, so that the dial keeps its place */
+.act--row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  min-height: 40px;
+  margin-top: 14px;
+}
+
+.act--row .act__line {
+  grid-column: auto;
+}
+
+.act--row .act__half {
+  --btn-h: 36px;
+  --btn-px: 14px;
+  border-radius: 18px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.act--row .act__half::after {
+  content: "";                   /* the touch area is 44px high */
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  bottom: -5px;
+  left: -5px;
 }
 
 .act__line {
@@ -1880,6 +1925,21 @@ body {
   .wire__line { font-size: 12px; }
 }
 
+/* Next to its button the longest line takes three rows here, that of an attempt one or two:
+   without room for all of them the dial would move with every attempt */
+@media (max-width: 359px) {
+  .act--row { min-height: 55px; }
+}
+@media (max-width: 329px) {
+  .act:not(.act--row) .act__line { min-height: 37px; }
+}
+
+/* The name, the version and the longest word of the chip side by side */
+@media (max-width: 374px) {
+  .brand { gap: 6px; }
+  .top__chip { gap: 6px; padding: 3px 9px 3px 8px; }
+}
+
 /* Short viewports: keep everything on one screen as long as possible */
 @media (max-height: 699px) {
   .app { --emblem: clamp(56px, calc(30vh - 108px), 210px); --tabs: 58px; --tabs-gap: 8px; }
@@ -1888,7 +1948,8 @@ body {
   .app[data-view="permission"] .main { grid-template-rows: auto minmax(84px, 1fr) auto; }
   .pick { min-height: 80px; padding-top: 9px; padding-bottom: 9px; }
   .pick__top { margin-bottom: 4px; }
-  .tele { margin-top: 8px; }
+  .tele,
+  .act--row { margin-top: 8px; }
   /* None of them answers: the line and the button below say what to do */
   .app[data-error="whitelist"] .picks { display: none; }
 }
@@ -1899,6 +1960,7 @@ body {
   .app[data-view="tele"] .main { grid-template-rows: auto minmax(164px, 1fr) auto; }
   .head { gap: 6px; }
   .act { gap: 8px; margin-top: 8px; }
+  .act--row { margin-top: 4px; }
   .app { --tabs: 56px; --tabs-gap: 6px; }
   .tabs { border-radius: 20px; }
   .tab { gap: 3px; border-radius: 15px; font-size: 11px; }
@@ -1907,7 +1969,7 @@ body {
 
 /* The smallest ones: the sheet behind the button says the same */
 @media (max-width: 359px) and (max-height: 619px) {
-  .act__line { display: none; }
+  .act:not(.act--row) .act__line { display: none; }
 }
 
 /* Tall phones: more air */
@@ -1920,6 +1982,7 @@ body {
   .power__icon { width: 46px; height: 46px; }
   .tele { margin-top: 14px; }
   .act { margin-top: 16px; }
+  .act--row { margin-top: 14px; }
   .wire__line { font-size: 15px; }
 }
 

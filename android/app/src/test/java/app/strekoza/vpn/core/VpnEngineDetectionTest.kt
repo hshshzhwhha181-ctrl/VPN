@@ -77,9 +77,9 @@ class VpnEngineDetectionTest {
         val seen = statuses(engine)
         world.server(a).apply { alive = false; apiUp = false }
 
-        timeUntil(45_000) { engine.status == Status.CONNECTED && engine.activeUrl == b }
-        // Its API is silent as well and b answers: no time is spent on repairing a.
-        assertEquals(listOf("down", "probe a", "probe b", "enroll b", "up b"), world.log)
+        timeUntil(35_000) { engine.status == Status.CONNECTED && engine.activeUrl == b }
+        // Asked past the tunnel, a kept silent and b answered: nobody asks a again, and no time is spent on repairing it.
+        assertEquals(listOf("down", "probe b", "enroll b", "up b"), world.log)
         assertEquals(listOf(Status.CONNECTED, Status.CONNECTING, Status.CONNECTED), seen)
     }
 
@@ -89,7 +89,7 @@ class VpnEngineDetectionTest {
         world.server(a).apply { alive = false; apiUp = false }
 
         timeUntil(45_000) { engine.status == Status.CONNECTED && engine.activeUrl == b }
-        assertEquals(listOf("down", "probe a", "probe b", "enroll b", "up b"), world.log)
+        assertEquals(listOf("down", "probe b", "enroll b", "up b"), world.log)
     }
 
     @Test
@@ -274,10 +274,15 @@ class VpnEngineDetectionTest {
         val (world, engine) = connected(visible = true) { appTraffic = 500; holdOnBreak = true }
         world.online = false
         engine.onNetworkChanged()
-        settle(9_000)
-        assertEquals("switching networks takes a moment and is not worth a word", Status.CONNECTED, engine.status)
+        settle(1_000)
+        assertNull("switching networks takes a moment and is not worth a word", engine.state.value.weak)
+        settle(4_000)
+        assertEquals("then the page says what is missing", Weak.OFFLINE, engine.state.value.weak)
+        settle(24_000)
+        assertEquals("a lift or a tunnel is left again within half a minute", Status.CONNECTED, engine.status)
         settle(3_000)
         assertEquals(Status.CONNECTING, engine.status)
+        assertEquals(Weak.OFFLINE, engine.state.value.weak)
         settle(30 * 60_000)
         assertEquals(emptyList<String>(), world.log)
         assertTrue(world.tunnelIsUp)
@@ -285,6 +290,7 @@ class VpnEngineDetectionTest {
         world.online = true
         engine.onNetworkChanged()
         timeUntil(20_000) { engine.status == Status.CONNECTED }
+        assertNull(engine.state.value.weak)
         settle(5 * 60_000)
         assertEquals("not even a restart", emptyList<String>(), world.log)
         assertEquals(a, engine.activeUrl)
@@ -373,8 +379,8 @@ class VpnEngineDetectionTest {
 
     @Test
     fun serversThatAllFallSilentAtOnceAreNotCircledForEver() = runTest {
-        for (visible in listOf(true, false)) {
-            val (world, engine) = connected(visible) { appTraffic = 500 }
+        for (visible in listOf(true, false)) for (held in listOf(true, false)) {
+            val (world, engine) = connected(visible) { appTraffic = 500; holdOnBreak = held }
             world.muteAfterHandshake = true
             settle(5 * 60_000)
             assertTrue("both were tried: ${world.log}", "up a" in world.log && "up b" in world.log)
@@ -383,10 +389,12 @@ class VpnEngineDetectionTest {
             val restarts = world.log.count { it.startsWith("up ") }
             assertTrue("restarts in an hour: $restarts", restarts in 10..20)
 
-            // The held tunnel is the first to know that it is over, and from then on all is as usual.
+            // A held tunnel is the first to know that it is over. Without one the next attempt shows it,
+            // which is five minutes away at most. From then on all is as usual.
             world.muteAfterHandshake = false
+            timeUntil(if (held) 20_000 else 5 * 60_000) { engine.status == Status.CONNECTED }
             settle(20_000)
-            assertEquals(Status.CONNECTED, engine.status)
+            assertEquals("held: $held", Status.CONNECTED, engine.status)
             val server = engine.activeUrl!!
             world.server(server).apply { alive = false; apiUp = false }
             timeUntil(45_000) { engine.status == Status.CONNECTED && engine.activeUrl != server }
@@ -427,11 +435,12 @@ class VpnEngineDetectionTest {
         timeUntil(60_000) { engine.status == Status.ERROR }
         assertEquals(
             listOf(
+                // Asked while the tunnel is still up, and before anything is said about it.
+                "No server answers: the internet works",
                 "State: connecting $a",
                 "Nothing comes back from a.example.com: traffic unanswered",
                 "Server a.example.com failed: no_handshake",
                 "Connection attempt failed: network",
-                "No server answers: the internet works",
                 "State: error (network, retrying) $a",
             ),
             world.logged,

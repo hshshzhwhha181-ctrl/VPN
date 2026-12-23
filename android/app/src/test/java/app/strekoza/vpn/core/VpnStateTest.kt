@@ -57,14 +57,21 @@ class VpnStateTest {
     }
 
     @Test
-    fun reconnectingClearsTheSessionClockButKeepsTotals() {
+    fun theSessionClockRunsForAsLongAsTheTunnelStays() {
         val connected = idle.on(Event.SessionStarted, Event.Connected(1_000), Event.Traffic(7, 8, 900))
         val reconnecting = connected.on(Event.Reconnecting)
         assertEquals(Status.CONNECTING, reconnecting.status)
-        assertNull(reconnecting.connectedSince)
         assertEquals(7L, reconnecting.rxBytes)
+        // Back through the same tunnel it is the same connection.
         assertEquals(Status.CONNECTED, reconnecting.on(Event.Connected(2_000)).status)
-        assertEquals(2_000L, reconnecting.on(Event.Connected(2_000)).connectedSince)
+        assertEquals(1_000L, reconnecting.on(Event.Connected(2_000)).connectedSince)
+
+        val replaced = reconnecting.on(Event.TunnelUp(false), Event.TunnelUp(true))
+        assertNull(replaced.connectedSince)
+        assertEquals(7L, replaced.rxBytes)
+        assertEquals(2_000L, replaced.on(Event.Connected(2_000)).connectedSince)
+        // Settings that need a new tunnel take effect within a second and are not worth a word.
+        assertEquals(1_000L, connected.on(Event.TunnelUp(false), Event.TunnelUp(true)).connectedSince)
     }
 
     @Test
@@ -140,7 +147,7 @@ class VpnStateTest {
             setOf(
                 "status", "error", "autoConnect", "connectedSince", "rxBytes", "txBytes", "lastHandshake", "server", "assignedIp",
                 "appVersion", "platform", "servers", "serverMode", "pingMs", "pingAt", "testing", "pausedUntil", "features", "adblock", "bypassApps",
-                "holdOnBreak", "tunnelUp", "bypassRoute", "networkType", "step",
+                "holdOnBreak", "tunnelUp", "bypassRoute", "networkType", "step", "weak",
             ),
             json.keys().asSequence().toSet(),
         )
@@ -164,7 +171,7 @@ class VpnStateTest {
     @Test
     fun jsonOfTheFieldsAddedInVersion11MatchesTheContract() {
         val fresh = VpnState(status = Status.DISCONNECTED).toJson("1.1.0")
-        for (key in listOf("pingMs", "pingAt", "bypassApps", "networkType", "step")) assertTrue(key, fresh.has(key) && fresh.isNull(key))
+        for (key in listOf("pingMs", "pingAt", "bypassApps", "networkType", "step", "weak")) assertTrue(key, fresh.has(key) && fresh.isNull(key))
         for (key in listOf("testing", "adblock", "bypassRoute", "holdOnBreak", "tunnelUp")) assertEquals(key, false, fresh.getBoolean(key))
         assertEquals(0, fresh.getJSONArray("features").length())
 
@@ -218,6 +225,21 @@ class VpnStateTest {
         }
         val connected = waiting.on(Event.Connected(1_000))
         assertSame(connected, connected.on(Event.StepChanged(Step.SERVERS)))
+    }
+
+    @Test
+    fun whatATunnelDoesWithoutIsToldForAsLongAsItIsUp() {
+        assertEquals(listOf("offline", "servers"), Weak.entries.map { it.wire })
+        assertSame(idle, idle.on(Event.WeakChanged(Weak.OFFLINE)))
+        val connected = idle.on(Event.SessionStarted, Event.TunnelUp(true), Event.Connected(1_000))
+        assertTrue(connected.toJson("1.1.0").isNull("weak"))
+        for (weak in Weak.entries) assertEquals(weak.wire, connected.on(Event.WeakChanged(weak)).toJson("1.1.0").getString("weak"))
+        val waiting = connected.on(Event.WeakChanged(Weak.OFFLINE))
+        assertEquals("nothing else changes", waiting, connected.copy(weak = Weak.OFFLINE))
+        assertEquals("also once it is no longer called connected", Weak.OFFLINE, waiting.on(Event.Reconnecting).weak)
+        for (event in listOf(Event.WeakChanged(null), Event.TunnelUp(false), Event.Disconnecting, Event.Disconnected, Event.Failed(error), Event.SessionStarted)) {
+            assertNull("$event", waiting.on(event).weak)
+        }
     }
 
     /** The reason may be on screen before the last server has been tried. */

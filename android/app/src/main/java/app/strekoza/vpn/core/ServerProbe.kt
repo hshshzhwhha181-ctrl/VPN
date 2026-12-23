@@ -69,10 +69,13 @@ object InfoResponse {
 }
 
 /**
- * Talks to `GET /api/v1/info`: one attempt, short timeouts, no redirects, bounded response.
- * The caller measures how long the answer took and uses that to rank servers.
+ * Talks to `GET /api/v1/info`: one attempt, no redirects, bounded response. The caller measures how
+ * long the answer took and uses that to rank servers.
+ *
+ * @param timeoutMs the longest any caller waits for one step of the exchange. Most wait for less
+ *   and give up on the whole of it by themselves, which closes the connection.
  */
-class InfoClient(private val timeoutMs: Int = 4_000) : ServerProber {
+class InfoClient(private val timeoutMs: Int = 10_000) : ServerProber {
 
     override suspend fun probe(serverUrl: String): ServerDescription {
         val connection = try {

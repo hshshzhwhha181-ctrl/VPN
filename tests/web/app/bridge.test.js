@@ -156,6 +156,7 @@ test('normalizeState: fills every field from an empty object', () => {
     assignedIp: null,
     pingMs: null,
     pingAt: null,
+    weak: null,
     testing: false,
     step: null,
     features: [],
@@ -384,6 +385,19 @@ test('normalizeState: a live ping exists only while connected, a sample without 
     const state = normalizeState({ status, pingMs: 30, pingAt: 5 });
     assert.equal(state.pingMs, null, status);
     assert.equal(state.pingAt, null, status);
+  }
+});
+
+test('normalizeState: a tunnel can be weak only while connected, and only in the two known ways', () => {
+  for (const weak of ['offline', 'servers']) {
+    assert.equal(normalizeState({ status: 'connected', weak }).weak, weak);
+    for (const status of ['connecting', 'disconnected', 'disconnecting', 'error', 'setup', 'permission']) {
+      assert.equal(normalizeState({ status, weak }).weak, null, status);
+    }
+  }
+  // an older native sends nothing at all
+  for (const nonsense of [undefined, null, '', true, 1, 'OFFLINE', 'whitelist', {}, ['offline']]) {
+    assert.equal(normalizeState({ status: 'connected', weak: nonsense }).weak, null, String(nonsense));
   }
 });
 
@@ -691,4 +705,25 @@ test('demo back end: three servers by default, one with ?servers=1, selection wo
     assert.equal(failed.error.code, code, search);
     assert.equal(failed.error.retrying, retrying, search);
   }
+});
+
+test('demo back end: a weak connection on request, without figures nobody can have measured', async () => {
+  for (const weak of ['offline', 'servers']) {
+    const state = await boot({}, '?state=connected&weak=' + weak).VPN.getState();
+    assert.deepEqual([state.status, state.weak, state.pingMs], ['connected', weak, null]);
+    assert.ok(state.connectedSince && state.pingAt);
+  }
+  for (const search of ['?state=connected', '?state=connected&weak=yes', '?state=error&weak=offline']) {
+    assert.equal((await boot({}, search).VPN.getState()).weak, null, search);
+  }
+});
+
+test('demo back end: an attempt behind an error can be switched off, and nothing goes on after that', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: 1e12 });
+  const { VPN } = boot({ setTimeout: (fn, ms) => setTimeout(fn, ms), setInterval: (fn, ms) => setInterval(fn, ms) }, '?state=error&retrying=1');
+  const seen = [];
+  VPN.subscribe((state) => seen.push(state.status + (state.error ? ' ' + state.error.code : '')));
+  await VPN.disconnect();
+  t.mock.timers.tick(60000);
+  assert.deepEqual(seen, ['disconnecting', 'disconnected']);
 });

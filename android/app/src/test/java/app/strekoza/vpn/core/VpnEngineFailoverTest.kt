@@ -845,11 +845,12 @@ class VpnEngineFailoverTest {
         world.server(b).apiUp = false
         val engine = fleet(world, a, b)
         engine.connect()
-        settle(4_100)
+        settle(8_100)
         assertEquals(Status.ERROR, engine.status)
         assertEquals("all_servers_down", engine.error?.code)
         assertEquals(true, engine.error?.retrying)
-        assertEquals(listOf("probe a", "probe b"), world.log)
+        // Nobody has ever answered this device, so everybody is asked twice before it says so.
+        assertEquals(listOf("probe a", "probe b", "probe a", "probe b"), world.log)
         assertEquals(listOf(ServerStatus.DOWN, ServerStatus.DOWN), listOf(a, b).map { engine.statusOf(it) })
 
         // The next cycle starts 5 s later and again waits out the 4 s a still does not answer in.

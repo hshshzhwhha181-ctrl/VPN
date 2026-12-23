@@ -43,6 +43,8 @@
  *   features: subset of ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report', 'hold',
  *                        'pause']; the page hides the rest
  *   pausedUntil: epoch ms | null   disconnected until then, on again by itself
+ *   weak: 'offline' | 'servers' | null   only while connected: the tunnel is kept, but the
+ *                        phone has no network at all, or no server answers just now
  *   holdOnBreak: boolean an interrupted connection keeps the other apps offline
  *   tunnelUp: boolean | null   a tunnel is up, working or not: all traffic goes into it;
  *                        null = the client does not say
@@ -70,6 +72,8 @@
  *   ?error=all_servers_down|update_required|whitelist|offline, ?retrying=1
  *                        with ?state=error
  *   ?pause=1...60        with ?state=disconnected: a pause of so many minutes
+ *   ?weak=offline|servers   while connected: the tunnel is held without a network, or
+ *                        without an answer
  *   ?autoplay=0          disables the automatic connect
  *   ?servers=1...10      size of the demo fleet (default 3)
  *   ?demo=failover       about 4 s after connecting the active server stops
@@ -95,6 +99,7 @@
   var FEATURES = ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report', 'hold', 'pause'];
   var NETWORK_TYPES = ['wifi', 'cellular', 'other'];
   var STEPS = ['servers', 'key', 'handshake'];
+  var WEAK = ['offline', 'servers'];
   var MAX_SERVERS = 16;
   var MAX_APPS = 2000;
   var APPS_TIMEOUT_MS = 15000;
@@ -248,6 +253,7 @@
       assignedIp: text(raw.assignedIp),
       pingMs: connected ? latency(raw.pingMs) : null,
       pingAt: connected ? stamp(raw.pingAt) : null,
+      weak: connected ? oneOf(WEAK, raw.weak) : null,
       testing: raw.testing === true,
       step: status === 'connecting' ? oneOf(STEPS, raw.step) : null,
       features: Array.isArray(raw.features) ? FEATURES.filter(function (name) { return raw.features.indexOf(name) !== -1; }) : [],
@@ -549,6 +555,7 @@
       assignedIp: null,
       pingMs: null,
       pingAt: null,
+      weak: oneOf(WEAK, query.weak),
       testing: false,
       features: query.features === undefined ? FEATURES : query.features.split(','),
       adblock: false,
@@ -637,7 +644,7 @@
 
     // Now and then a slower answer, as on a real mobile network
     function pingTick() {
-      state.pingMs = Math.round(active.base * (0.94 + Math.random() * 0.14 + (Math.random() < 0.12 ? 0.3 : 0)));
+      state.pingMs = state.weak ? null : Math.round(active.base * (0.94 + Math.random() * 0.14 + (Math.random() < 0.12 ? 0.3 : 0)));
       state.pingAt = Date.now();
       emit();
     }
@@ -759,11 +766,12 @@
         state.pausedUntil = null;
         emit();
       }
-      if (state.status !== 'connecting' && state.status !== 'connected') {
+      if (state.status !== 'connecting' && state.status !== 'connected' && state.status !== 'error') {
         return;
       }
       stopTimers();
       state.status = 'disconnecting';
+      state.error = null;
       emit();
       phaseTimer = global.setTimeout(function () {
         state.status = 'disconnected';
