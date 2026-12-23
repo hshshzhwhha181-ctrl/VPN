@@ -1,8 +1,9 @@
 /*
  * Strekoza VPN - self-hosted fonts (no network requests at runtime).
- * Tektur (display) and Golos Text (body), both SIL OFL 1.1, variable woff2
- * subsets taken from Google Fonts. Licences: fonts/OFL-Tektur.txt and
- * fonts/OFL-GolosText.txt. URLs are relative to this file.
+ * Tektur (display) and Golos Text (body), variable woff2 subsets, and Martian Mono
+ * (cipher), one weight and width with the ASCII and Russian letters only; all taken
+ * from Google Fonts, all SIL OFL 1.1. Licences: fonts/OFL-Tektur.txt,
+ * fonts/OFL-GolosText.txt, fonts/OFL-MartianMono.txt. URLs are relative to this file.
  */
 
 /* Tektur - display face, weight axis 400-900 */
@@ -75,4 +76,22 @@
   font-display: swap;
   src: url("fonts/golos-text-latin.woff2") format("woff2");
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* Martian Mono - cipher, weight 500, width 87.5% */
+@font-face {
+  font-family: "Martian Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("fonts/martian-mono-cyrillic.woff2") format("woff2");
+  unicode-range: U+0401, U+0410-044F, U+0451;
+}
+@font-face {
+  font-family: "Martian Mono";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("fonts/martian-mono-latin.woff2") format("woff2");
+  unicode-range: U+0020-007E, U+00A0, U+00AB, U+00B7, U+00BB, U+2014, U+2026;
 }

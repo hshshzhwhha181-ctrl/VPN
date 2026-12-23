@@ -33,6 +33,8 @@ fun settingList(listName: String, singleName: String): List<String> =
 // Baked-in client configuration. All of it is optional; without a server URL the result is a
 // developer build that starts in the "setup" state and asks for a server address.
 //   VPN_SERVER_URLS     base URLs of every server of the fleet, comma-separated (VPN_SERVER_URL: one more)
+//   VPN_SERVER_LOCATIONS  where they stand, in the same order, e.g. Stockholm,Frankfurt: the app
+//                       shows the flags before a server has answered
 //   VPN_ENROLL_KEY      the enroll key the fleet shares
 //   VPN_SERVER_PUBKEYS  server public keys the client accepts, comma-separated (VPN_SERVER_PUBKEY: one more)
 val vpnServerUrls = settingList("VPN_SERVER_URLS", "VPN_SERVER_URL").map { it.trimEnd('/') }.distinct().also { urls ->
@@ -42,6 +44,15 @@ val vpnServerUrls = settingList("VPN_SERVER_URLS", "VPN_SERVER_URL").map { it.tr
         }
     }
     if (urls.size > 16) throw GradleException("VPN_SERVER_URLS: at most 16 servers, got ${urls.size}")
+}
+// Each belongs to the address at the same place of the list; an empty one is not known.
+val vpnServerLocations = setting("VPN_SERVER_LOCATIONS").orEmpty().split(',').map { it.trim() }.also { places ->
+    if (places.size > vpnServerUrls.size && places.any { it.isNotEmpty() }) {
+        throw GradleException("VPN_SERVER_LOCATIONS: ${places.size} places for ${vpnServerUrls.size} servers")
+    }
+    if (places.any { it.length > 64 || it.any(Char::isISOControl) }) {
+        throw GradleException("VPN_SERVER_LOCATIONS entries must be short names of places")
+    }
 }
 val vpnEnrollKey = setting("VPN_ENROLL_KEY")?.also {
     if (!Regex("^[\\x21-\\x7E]{1,256}$").matches(it)) {
@@ -80,6 +91,7 @@ android {
         versionName = providers.gradleProperty("strekoza.versionName").get()
 
         buildConfigField("String", "VPN_SERVER_URLS", buildConfigString(vpnServerUrls.joinToString(",")))
+        buildConfigField("String", "VPN_SERVER_LOCATIONS", buildConfigString(vpnServerLocations.joinToString(",")))
         buildConfigField("String", "VPN_ENROLL_KEY", buildConfigString(vpnEnrollKey))
         buildConfigField("String", "VPN_SERVER_PUBKEYS", buildConfigString(vpnServerPubkeys.joinToString(",")))
     }

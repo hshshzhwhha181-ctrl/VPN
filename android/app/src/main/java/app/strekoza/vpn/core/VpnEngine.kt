@@ -172,6 +172,8 @@ class VpnEngine(
     bakedServers: List<ServerRef>,
     private val pinnedServerKeys: Set<String>,
     private val sites: SiteProber,
+    /** Where the baked-in servers stand, by URL, until they say so themselves. */
+    private val bakedLocations: Map<String, String> = emptyMap(),
 ) {
     private val bakedServers = bakedServers.distinctBy { it.url }.take(MAX_SERVERS)
     private val commands = Mutex()
@@ -595,7 +597,7 @@ class VpnEngine(
         }
     }
 
-    private fun record(url: String): ServerRecord = records.getOrPut(url) { ServerRecord() }
+    private fun record(url: String): ServerRecord = records.getOrPut(url) { ServerRecord().apply { location = bakedLocations[url] } }
 
     /** The servers everything else is derived from: the user's own choice, else the baked-in list. */
     private fun rootServers(): List<ServerRef> = platform.customServer?.let(::listOf) ?: bakedServers

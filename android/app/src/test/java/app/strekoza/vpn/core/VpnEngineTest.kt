@@ -58,6 +58,19 @@ class VpnEngineTest {
         return engine
     }
 
+    @Test
+    fun thePlaceOfABakedInServerIsKnownBeforeItAnswers() = runTest {
+        val world = world()
+        val places = mapOf(baked.url to "Stockholm")
+        val engine = VpnEngine(backgroundScope, world, world, world, listOf(baked), emptySet(), world, places).also { runCurrent() }
+        assertEquals("Stockholm", engine.state.value.server.location)
+        assertEquals(listOf<String?>("Stockholm"), engine.state.value.servers.map { it.location })
+
+        engine.autoStart()
+        settle()
+        assertEquals("the server's own words count more", "Амстердам", engine.state.value.server.location)
+    }
+
     // ---- First launch, consent, automatic connection ------------------------------------------
 
     @Test

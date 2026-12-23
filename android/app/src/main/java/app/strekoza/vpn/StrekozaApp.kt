@@ -17,7 +17,7 @@ class StrekozaApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashNote.install(this)
-        val baked = BakedConfig(BuildConfig.VPN_SERVER_URLS, BuildConfig.VPN_ENROLL_KEY, BuildConfig.VPN_SERVER_PUBKEYS)
+        val baked = BakedConfig(BuildConfig.VPN_SERVER_URLS, BuildConfig.VPN_ENROLL_KEY, BuildConfig.VPN_SERVER_PUBKEYS, BuildConfig.VPN_SERVER_LOCATIONS)
         controller = VpnController(this, baked)
         // Invoked when Android itself starts the VPN service ("Always-on VPN" in system settings).
         GoBackend.setAlwaysOnCallback { vpn.onAlwaysOnTriggered() }

@@ -29,6 +29,7 @@ Build-time configuration (all optional, read by `npm run dist:*`):
 | `VPN_SERVER_URLS`    | Servers baked into the client, comma-separated. Without any the app asks for a server.   |
 | `VPN_ENROLL_KEY`     | Sent as `X-Enroll-Key` when enrolling (one key for the whole fleet).                     |
 | `VPN_SERVER_PUBKEYS` | Public keys the servers may have, comma-separated. When set, any other server is refused. |
+| `VPN_SERVER_LOCATIONS` | Where the servers stand, in the order of the URLs (`Stockholm,Frankfurt`), shown until they say so themselves. |
 
 `VPN_SERVER_URL` and `VPN_SERVER_PUBKEY` are accepted as one-element aliases; with both forms
 set the lists are joined, the plural one first.

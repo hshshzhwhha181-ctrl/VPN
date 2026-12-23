@@ -4,6 +4,7 @@
 
 const path = require('node:path');
 const { Tray, Menu, nativeImage } = require('electron');
+const { serverLabel, serverLabels } = require('./places');
 
 const PRODUCT = 'Стрекоза VPN';
 const STATUS_TEXT = {
@@ -23,17 +24,7 @@ const ERROR_TEXT = {
 // Statuses in which the main action is "disconnect" (it also cancels pending retries).
 const BUSY = new Set(['connecting', 'connected', 'disconnecting', 'error']);
 
-/** What a server is called in the menu: its name (and location), else its host. */
-function serverLabel(server) {
-  if (server.name) return server.location ? `${server.name} — ${server.location}` : server.name;
-  try {
-    return new URL(server.url).host;
-  } catch {
-    return server.url;
-  }
-}
-
-/** "Стрекоза VPN: подключено — Амстердам": the status, plus the server while one is in use. */
+/** "Стрекоза VPN: подключено — Нидерланды, Амстердам": the status, plus the server while one is in use. */
 function statusLabel(state) {
   const reason = state.status === 'error' ? ERROR_TEXT[state.error?.code] : undefined;
   const base = `${PRODUCT}: ${reason ?? STATUS_TEXT[state.status]}`;
@@ -49,13 +40,14 @@ function serverMenu(state, selectServer) {
   const servers = state.servers ?? [];
   if (servers.length < 2) return null;
   const manual = state.serverMode === 'manual';
+  const labels = serverLabels(servers);
   return {
     label: 'Сервер',
     submenu: [
       { label: 'Авто', type: 'radio', checked: !manual, click: () => selectServer(null) },
       { type: 'separator' },
-      ...servers.map((server) => ({
-        label: server.status === 'down' ? `${serverLabel(server)} (недоступен)` : serverLabel(server),
+      ...servers.map((server, index) => ({
+        label: server.status === 'down' ? `${labels[index]} (недоступен)` : labels[index],
         type: 'radio',
         checked: manual && server.url === state.server?.url,
         click: () => selectServer(server.url),
@@ -66,7 +58,8 @@ function serverMenu(state, selectServer) {
 
 /** Everything the menu shows; the menu is rebuilt only when this changes. */
 function menuKey(state) {
-  const servers = (state.servers ?? []).map((server) => `${server.url}|${serverLabel(server)}|${server.status === 'down'}`);
+  const labels = serverLabels(state.servers ?? []);
+  const servers = (state.servers ?? []).map((server, index) => `${server.url}|${labels[index]}|${server.status === 'down'}`);
   return JSON.stringify([state.status, state.autoConnect, state.serverMode, statusLabel(state), state.server?.url ?? null, servers]);
 }
 
@@ -121,4 +114,4 @@ function createTray({ assetsDir, actions }) {
   };
 }
 
-module.exports = { createTray, STATUS_TEXT, statusLabel, serverMenu, serverLabel, menuKey };
+module.exports = { createTray, STATUS_TEXT, statusLabel, serverMenu, menuKey };

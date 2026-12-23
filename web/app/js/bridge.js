@@ -499,6 +499,7 @@
 
     var push = function () {};
     var phaseTimer = 0;
+    var stepTimer = 0;
     var trafficTimer = 0;
     var pingTimer = 0;
     var failTimer = 0;
@@ -531,7 +532,7 @@
       bypassApps: { enabled: false, count: 0 },
       bypassRoute: query.bypass === '1',
       networkType: oneOf(NETWORK_TYPES, query.network) || 'cellular',
-      appVersion: '1.2.1',
+      appVersion: '1.3.0',
       platform: 'demo'
     };
 
@@ -553,6 +554,7 @@
 
     function stopTimers() {
       global.clearTimeout(phaseTimer);
+      global.clearTimeout(stepTimer);
       global.clearTimeout(failTimer);
       global.clearInterval(trafficTimer);
       global.clearInterval(pingTimer);
@@ -634,6 +636,15 @@
       pingTick();
     }
 
+    // The steps take their share of the time, as with a real server
+    function walk(steps, ms) {
+      state.step = steps[0][0];
+      emit();
+      if (steps.length > 1) {
+        stepTimer = global.setTimeout(function () { walk(steps.slice(1), ms); }, ms * steps[0][1]);
+      }
+    }
+
     function enterConnecting(server, ms) {
       stopTimers();
       active = server;
@@ -643,8 +654,8 @@
       state.assignedIp = null;
       state.rxBytes = 0;
       state.txBytes = 0;
-      emit();
       phaseTimer = global.setTimeout(handshakeWait, ms);
+      walk([['servers', 0.3], ['key', 0.3], ['handshake', 0]], ms);
     }
 
     // End of the wait for the first handshake on the active server

@@ -13,6 +13,12 @@ files:
   - package.json
   # Present only when a server was baked in (scripts/write-build-config.js).
   - build-config.json
+  # What the menus call the servers, see src/shell/places.js.
+  - from: ../web
+    to: src/web
+    filter:
+      - shared/geo.js
+      - app/js/model.js
 
 # The UI is shared with the other clients and lives outside this package.
 # src/shell/paths.js is the one place that knows this layout.

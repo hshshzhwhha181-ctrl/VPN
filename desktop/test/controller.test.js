@@ -1287,6 +1287,14 @@ test('enroll 401 without a cached enrollment needs the user', async (t) => {
   assert.equal(count(h.driver.calls, 'up'), 0);
 });
 
+test('places: known from the build before a server answers, then in its own words', async (t) => {
+  const h = harness(t, { servers: [A], buildConfig: { serverUrls: [A], serverLocations: { [A]: 'Рига' } } });
+  const place = () => [h.controller.getState().server.location, h.controller.getState().servers[0]?.location];
+  assert.deepEqual(place(), ['Рига', 'Рига']);
+  await h.controller.start();
+  assert.deepEqual(place(), ['Амстердам', 'Амстердам']);
+});
+
 test('key pins: a server presenting another key is refused; with all of them refused nothing is retried', async (t) => {
   const pinned = { serverUrls: [A, B], serverPublicKeys: [serverKeys.publicKey] };
   const one = harness(t, { servers: [A, B], buildConfig: pinned });

@@ -95,20 +95,13 @@
           </div>
 
           <dl class="tele" id="tele">
-            <div class="tele__cell">
+            <div class="tele__wire" id="wire-cell">
+              <dt class="tele__name" id="wire-name">Сеть видит</dt>
+              <dd class="wire"><span class="sr-only" id="wire-words"></span><span class="wire__line" id="wire" aria-hidden="true"></span></dd>
+            </div>
+            <div class="tele__time" id="session" hidden>
               <dt class="tele__name">Сессия</dt>
-              <dd class="tele__value num" id="timer">—</dd>
-              <dd class="tele__more num" id="since"></dd>
-            </div>
-            <div class="tele__cell">
-              <dt class="tele__name">Получено</dt>
-              <dd class="tele__value num" id="rx-total">—</dd>
-              <dd class="tele__more num" id="rx-rate"></dd>
-            </div>
-            <div class="tele__cell">
-              <dt class="tele__name">Отправлено</dt>
-              <dd class="tele__value num" id="tx-total">—</dd>
-              <dd class="tele__more num" id="tx-rate"></dd>
+              <dd class="tele__value num" id="timer"></dd>
             </div>
           </dl>
         </div>
@@ -180,16 +173,15 @@
 
     <dl class="kv settings__info">
       <div class="kv__row"><dt class="kv__key">Сервер</dt><dd class="kv__value" id="info-server">—</dd></div>
-      <div class="kv__row"><dt class="kv__key">Адрес</dt><dd class="kv__value" id="info-endpoint">—</dd></div>
-      <div class="kv__row"><dt class="kv__key">IP в туннеле</dt><dd class="kv__value num" id="info-ip">—</dd></div>
       <div class="kv__row"><dt class="kv__key">Связь с сервером</dt><dd class="kv__value num" id="info-handshake">—</dd></div>
+      <div class="kv__row"><dt class="kv__key">Шифр</dt><dd class="kv__value">ChaCha20-Poly1305</dd></div>
       <div class="kv__row"><dt class="kv__key">Версия</dt><dd class="kv__value num" id="info-version">—</dd></div>
     </dl>
 
     <div class="settings__actions">
       <button class="btn btn--ghost" id="change-server" type="button">
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-server"></use></svg>
-        Ввести адрес сервера
+        Другой сервер
       </button>
       <button class="btn btn--ghost" id="open-site" type="button">
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-external"></use></svg>
@@ -289,6 +281,7 @@
   <script src="js/bridge.js"></script>
   <script src="js/model.js"></script>
   <script src="js/apps.js"></script>
+  <script src="js/cipher.js"></script>
   <script src="js/scene.js"></script>
   <script src="js/app.js"></script>
 </body>

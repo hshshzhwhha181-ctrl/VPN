@@ -20,6 +20,7 @@ either.
 | [Wintun](https://www.wintun.net), `wintun.dll` | WireGuard LLC's licence for the prebuilt binaries | 0.14.1 | Windows app, only inside the package above |
 | [Tektur](https://www.github.com/hyvyys/Tektur), font | SIL OFL 1.1 | subset in `web/shared/fonts/` | site, all apps |
 | [Golos Text](https://github.com/googlefonts/golos-text), font | SIL OFL 1.1 | subset in `web/shared/fonts/` | site, all apps |
+| [Martian Mono](https://github.com/evilmartians/mono), font | SIL OFL 1.1 | one weight and width, ASCII and Russian letters, in `web/shared/fonts/` | site, all apps |
 | [circle-flags](https://github.com/HatScripts/circle-flags), country flags | MIT | 2.8.3; 51 of its flags, minified, in `web/shared/flags/` | site, all apps |
 
 Copyright holders:
@@ -31,6 +32,7 @@ Copyright holders:
 - amneziawg-android: the authors named in the source files
 - Tektur: Copyright 2023 The Tektur Project Authors
 - Golos Text: Copyright 2019 The Golos Text Project Authors
+- Martian Mono: Copyright 2020 The Martian Mono Project Authors
 - circle-flags: Copyright (c) 2026 HatScripts
 
 The four AmneziaWG projects also contain the changes of the Amnezia project.
@@ -43,7 +45,7 @@ The four AmneziaWG projects also contain the changes of the Amnezia project.
 | Linux app | `resources/vendor/linux/x64/licenses/`; see also `resources/THIRD-PARTY-NOTICES.md` |
 | Windows app | `resources\THIRD-PARTY-NOTICES.md`; the texts are in the source repositories linked above |
 | Android app | the texts are in the source repositories linked above: `COPYING` of amneziawg-android, `LICENSE` of amneziawg-go |
-| Fonts | `web/shared/fonts/OFL-Tektur.txt`, `web/shared/fonts/OFL-GolosText.txt`, copied into every app and onto the site |
+| Fonts | `web/shared/fonts/OFL-Tektur.txt`, `web/shared/fonts/OFL-GolosText.txt`, `web/shared/fonts/OFL-MartianMono.txt`, copied into every app and onto the site |
 | Flags | `web/shared/flags/LICENSE.txt`, copied into every app and onto the site |
 
 ## Pictures made for this project

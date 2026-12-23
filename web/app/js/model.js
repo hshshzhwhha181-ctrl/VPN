@@ -4,7 +4,7 @@
  * can be tested in Node. Plain script, ES2017 max; load before app.js.
  *
  * window.Strekoza.Model = {
- *   formatBytes(bytes), formatDuration(ms), formatAgo(ms), formatSince(ms, now)
+ *   formatDuration(ms), formatAgo(ms)
  *   place(server, geo) -> { cc, title, sub, line, lat, lon }
  *   arrange(servers, placeOf) -> [{ country, cc, items: [{ server, place, sub }] }]
  *   signalLevel(ms) -> 0...4
@@ -12,6 +12,8 @@
  *   isOld(server, from), fastest(servers, from) -> url | null,
  *   testOutcome(servers, before, since) -> 'done' | 'silent' | 'failed' | ''
  *   say(state, options) -> { chip, tone, a, b, sub, label, help, update, look }
+ *   seen(state) -> { label, plain, share } | null, what the network can read and how
+ *                     much of it is cipher
  *   whitelistAdvice(networkType) -> { who, way }, each [sentence, explanation]
  *   createAttempts() -> { ask(bypass), show(state) -> state }
  *   createPingLog(limit) -> { values, push(state) -> boolean }
@@ -25,20 +27,6 @@
   var DASH = '—';
 
   /* ---- Figures ------------------------------------------------------------- */
-
-  var BYTE_UNITS = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
-
-  // The space before a unit does not break
-  function formatBytes(bytes) {
-    var value = bytes;
-    var unit = 0;
-    while (value >= 1000 && unit < BYTE_UNITS.length - 1) {
-      value /= 1024;
-      unit++;
-    }
-    var digits = unit === 0 || value >= 100 ? 0 : 1;
-    return value.toFixed(digits).replace('.', ',') + '\u00a0' + BYTE_UNITS[unit];
-  }
 
   function pad2(n) {
     return n < 10 ? '0' + n : String(n);
@@ -60,25 +48,18 @@
     return Math.round(seconds / 60) + ' мин назад';
   }
 
-  var MONTHS = ['янв.', 'февр.', 'марта', 'апр.', 'мая', 'июня', 'июля', 'авг.', 'сент.', 'окт.', 'нояб.', 'дек.'];
-
-  // When the session began: the time today, the date before that
-  function formatSince(ms, now) {
-    var from = new Date(ms);
-    if (from.toDateString() === new Date(now).toDateString()) {
-      return 'с ' + pad2(from.getHours()) + ':' + pad2(from.getMinutes());
-    }
-    return 'с ' + from.getDate() + ' ' + MONTHS[from.getMonth()];
-  }
-
   /* ---- Servers -------------------------------------------------------------- */
 
-  function hostOf(url) {
-    return url ? url.replace(/^https?:\/\//, '') : null;
+  // Addresses are never shown. A name that is one (12.0.0.1, vpn.example.com, [::1]:443)
+  // counts as no name.
+  function label(text) {
+    var words = (text || '').trim();
+    var address = /(\d{1,3}\.){3}\d{1,3}/.test(words) || (!/\s/.test(words) && /[^.]\.[^.]|:/.test(words));
+    return address ? null : words || null;
   }
 
-  // Where a server is, in Russian. An unknown place keeps the words of its owner.
-  // geo: Strekoza.Geo or null.
+  // Where a server is, in Russian. An unknown place keeps the words of its owner, and
+  // `nameless` tells that there are none. geo: Strekoza.Geo or null.
   function place(server, geo) {
     var found = null;
     if (geo && (server.location || server.name)) {
@@ -93,23 +74,28 @@
         sub: city,
         line: found.country + (city ? ', ' + city : ''),
         lat: typeof found.lat === 'number' ? found.lat : null,
-        lon: typeof found.lon === 'number' ? found.lon : null
+        lon: typeof found.lon === 'number' ? found.lon : null,
+        nameless: false
       };
     }
-    var title = server.location || server.name || hostOf(server.url) || DASH;
+    var where = label(server.location);
+    var name = label(server.name);
+    var title = where || name || (server.url ? 'Сервер' : DASH);
     return {
       cc: null,
       title: title,
-      sub: server.location && server.name ? server.name : '',
+      sub: where && name ? name : '',
       line: title,
       lat: null,
-      lon: null
+      lon: null,
+      nameless: !where && !name && !!server.url
     };
   }
 
   // Order of the list: as the native sends it, the silent ones last. A country
   // with several cities is one block under its name; every other server is a
-  // block of its own. Two servers in one city are told apart by their names.
+  // block of its own. Servers that look the same are told apart by their names, those
+  // without one by numbers.
   function arrange(servers, placeOf) {
     var alive = servers.filter(function (server) { return server.status !== 'down'; });
     var rows = alive.concat(servers.filter(function (server) { return server.status === 'down'; })).map(function (server) {
@@ -117,6 +103,14 @@
     });
     var cities = {};             // cc -> the different cities of that country
     var twins = {};              // cc + city -> number of servers there
+    var counted = {};            // ... and how many of them have got a number
+    var nameless = rows.filter(function (row) { return row.place.nameless; });
+    if (nameless.length > 1) {
+      nameless.forEach(function (row, index) {
+        var title = row.place.title + ' ' + (index + 1);
+        row.place = Object.assign({}, row.place, { title: title, line: title });
+      });
+    }
     rows.forEach(function (row) {
       var cc = row.place.cc;
       if (cc) {
@@ -133,8 +127,10 @@
       var cc = row.place.cc;
       var grouped = !!cc && cities[cc].length > 1;
       var sub = row.place.sub;
-      if (cc && twins[cc + sub] > 1 && row.server.name) {
-        sub = sub ? sub + ' · ' + row.server.name : row.server.name;
+      if (cc && twins[cc + sub] > 1) {
+        counted[cc + sub] = (counted[cc + sub] || 0) + 1;
+        var mark = label(row.server.name) || String(counted[cc + sub]);
+        sub = sub ? sub + ' · ' + mark : mark;
       }
       var item = { server: row.server, place: row.place, sub: sub };
       if (grouped && byCountry.hasOwnProperty(cc)) {
@@ -288,6 +284,27 @@
     return out;
   }
 
+  // What somebody who listens on the network can read. plain: the words without a tunnel;
+  // share: how much of them is cipher, one more part with each step that is over. null
+  // after a failure: some clients then keep the tunnel shut, others do not.
+  var STEP_SHARE = { servers: 0.12, key: 0.4, handshake: 0.7 };
+
+  function seen(state) {
+    var line = { label: 'Сеть видит', plain: 'какие сайты вы открываете', share: 0 };
+    if (state.status === 'connected') {
+      line.share = 1;
+    } else if (state.status === 'connecting') {
+      line.label = 'Шифрую';
+      line.share = STEP_SHARE[state.step] || STEP_SHARE.servers;
+    } else if (state.status === 'error') {
+      if (!state.error || state.error.code !== 'offline') {
+        return null;
+      }
+      line.plain = 'ничего: интернета нет';
+    }
+    return line;
+  }
+
   // Who has switched the white list on and what helps, in the words of the headline:
   // the operator is named on a mobile network only
   function whitelistAdvice(networkType) {
@@ -436,10 +453,8 @@
   }
 
   var Model = {
-    formatBytes: formatBytes,
     formatDuration: formatDuration,
     formatAgo: formatAgo,
-    formatSince: formatSince,
     place: place,
     arrange: arrange,
     signalLevel: signalLevel,
@@ -450,6 +465,7 @@
     fastest: fastest,
     testOutcome: testOutcome,
     say: say,
+    seen: seen,
     whitelistAdvice: whitelistAdvice,
     createAttempts: createAttempts,
     createPingLog: createPingLog,

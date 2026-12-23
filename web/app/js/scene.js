@@ -13,6 +13,8 @@
  * scene.scroll()          the page scrolled: light and drone go with it
  * scene.press()           the button was pressed
  * scene.ping()            one ping was measured
+ * scene.key(share)        0..1, how far a connection has come: that part of the ring of
+ *                         digits has settled
  * scene.flow(down, up)    bytes per second right now
  *
  * Without WebGL, or while it is lost, body has the class "no-neon": app.css then draws
@@ -37,6 +39,7 @@
   function create(nodes) {
     var neon = Strekoza.Neon.create(nodes.backdrop, {
       mood: 'standby',
+      cipher: true,
       onLight: function (on) { doc.body.classList.toggle('no-neon', !on); }
     });
     var backdrop = neon ? null : Strekoza.Backdrop.create(nodes.backdrop);
@@ -320,6 +323,11 @@
       ping: function () {
         if (neon && shown === 'connected') {
           neon.ping();
+        }
+      },
+      key: function (share) {
+        if (neon) {
+          neon.setKey(share);
         }
       },
       flow: function (down, up) {

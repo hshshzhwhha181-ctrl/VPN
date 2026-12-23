@@ -7,7 +7,7 @@
 # (Settings -> Secrets and variables -> Actions). All of it is optional: without
 # servers the result is a developer build that asks for a server address.
 #
-#   variables   VPN_SERVER_URLS, VPN_SERVER_PUBKEYS (VPN_SERVER_URL: one more server)
+#   variables   VPN_SERVER_URLS, VPN_SERVER_PUBKEYS, VPN_SERVER_LOCATIONS (VPN_SERVER_URL: one more server)
 #   secrets     VPN_ENROLL_KEY
 #               ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
 #               ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
@@ -128,6 +128,7 @@ jobs:
           VPN_SERVER_URLS: ${{ vars.VPN_SERVER_URLS }}
           VPN_SERVER_URL: ${{ vars.VPN_SERVER_URL }}
           VPN_SERVER_PUBKEYS: ${{ vars.VPN_SERVER_PUBKEYS }}
+          VPN_SERVER_LOCATIONS: ${{ vars.VPN_SERVER_LOCATIONS }}
           VPN_ENROLL_KEY: ${{ secrets.VPN_ENROLL_KEY }}
         run: npm run build-config
       - name: Package
@@ -184,6 +185,7 @@ jobs:
           VPN_SERVER_URLS: ${{ vars.VPN_SERVER_URLS }}
           VPN_SERVER_URL: ${{ vars.VPN_SERVER_URL }}
           VPN_SERVER_PUBKEYS: ${{ vars.VPN_SERVER_PUBKEYS }}
+          VPN_SERVER_LOCATIONS: ${{ vars.VPN_SERVER_LOCATIONS }}
           VPN_ENROLL_KEY: ${{ secrets.VPN_ENROLL_KEY }}
         run: npm run build-config
       - name: Package
@@ -259,6 +261,7 @@ jobs:
           VPN_SERVER_URLS: ${{ vars.VPN_SERVER_URLS }}
           VPN_SERVER_URL: ${{ vars.VPN_SERVER_URL }}
           VPN_SERVER_PUBKEYS: ${{ vars.VPN_SERVER_PUBKEYS }}
+          VPN_SERVER_LOCATIONS: ${{ vars.VPN_SERVER_LOCATIONS }}
           VPN_ENROLL_KEY: ${{ secrets.VPN_ENROLL_KEY }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}

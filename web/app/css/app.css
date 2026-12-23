@@ -250,59 +250,33 @@ body {
   to { background-position: 0 0; }
 }
 
-/* A new headline arrives as a blue and a red copy that slide into one */
-.headline span {
+/* A letter that has not been deciphered yet keeps its place, a digit stands over it */
+.cx {
   position: relative;
+  font-style: normal;
+  visibility: hidden;
 }
 
-.headline.is-new span {
-  animation: headline-in .5s var(--ease-out);
+.cx--ok {
+  visibility: inherit;
 }
 
-.headline.is-new .headline__b {
-  animation-delay: .07s;
-  animation-fill-mode: backwards;
-}
-
-.headline.is-new span::before,
-.headline.is-new span::after {
-  content: attr(data-text);
-  content: attr(data-text) / "";
+.cx:not(.cx--ok)::after {
+  content: attr(data-digit);
+  content: attr(data-digit) / "";
   position: absolute;
   top: 0;
-  left: 0;
-  opacity: 0;
-  text-shadow: none;
-  white-space: nowrap;
-  pointer-events: none;
-  mix-blend-mode: screen;
-}
-
-.headline.is-new span::before {
+  right: -1em;
+  left: -1em;
   color: var(--c-blue);
-  animation: headline-blue .55s var(--ease-out);
+  text-align: center;
+  transform: scale(.8);
+  transform-origin: 50% 86%;
+  visibility: visible;
 }
 
-.headline.is-new span::after {
+.cx:nth-of-type(3n + 2)::after {
   color: var(--c-red);
-  animation: headline-red .55s var(--ease-out);
-}
-
-@keyframes headline-in {
-  from { opacity: .35; }
-  30% { opacity: 1; }
-}
-
-@keyframes headline-blue {
-  from { opacity: .95; transform: translateX(-34px) skewX(-14deg); }
-  45% { opacity: .55; }
-  to { opacity: 0; transform: none; }
-}
-
-@keyframes headline-red {
-  from { opacity: .95; transform: translateX(34px) skewX(-14deg); }
-  45% { opacity: .55; }
-  to { opacity: 0; transform: none; }
 }
 
 .head__more {
@@ -717,6 +691,7 @@ body {
 
 .view {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 /* Round flag. The hairline inside keeps white flags round on any surface. */
@@ -933,24 +908,10 @@ body {
   to { opacity: .2; }
 }
 
+/* What a listener on the network can read, and how long the tunnel has been up */
 .tele {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  margin: 12px 0 0;
-}
-
-.tele__cell {
-  display: grid;
-  gap: 5px;
-  align-content: start;
-  min-width: 0;
-  padding: 2px 0 2px 14px;
-  border-left: 1px solid var(--c-line);
-}
-
-.tele__cell:first-child {
-  padding-left: 0;
-  border-left: 0;
+  position: relative;
+  margin: 14px 0 0;
 }
 
 .tele dd {
@@ -958,38 +919,75 @@ body {
   white-space: nowrap;
 }
 
-.tele__name,
-.tele__more {
+.tele__name {
   color: var(--c-muted);
   font-size: var(--fs-micro);
-  line-height: 1.25;
+  line-height: 16px;
 }
 
-.tele__more {
-  min-height: 15px;
+.tele__time {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+}
+
+.tele__time[hidden] {
+  display: none;
 }
 
 .tele__value {
   font-family: var(--font-display);
-  font-size: 18px;
+  font-size: 14px;
   font-weight: 600;
-  letter-spacing: -.01em;
-  line-height: 1.1;
-  color: var(--c-dim);
+  line-height: 16px;
 }
 
-.app[data-status="connected"] .tele__value {
+/* Keeps its place, so that the dial does */
+.tele__wire.is-mute {
+  visibility: hidden;
+}
+
+/* The words of the line turn into cipher and back (cipher.js) */
+.wire {
+  height: 24px;
+  padding-top: 0;
+}
+
+.wire__line {
+  display: block;
+  overflow: hidden;
+  color: var(--c-red-soft);
+  font-family: var(--font-cipher);
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 24px;
+  white-space: pre;
+  -webkit-mask-image: linear-gradient(90deg, #000 72%, transparent);
+  mask-image: linear-gradient(90deg, #000 72%, transparent);
+}
+
+.app[data-status="connecting"] .wire__line,
+.app[data-status="disconnecting"] .wire__line {
   color: var(--c-text);
-  text-shadow: 0 0 18px rgba(var(--rgb-white), .28);
 }
 
-/* Received is blue, sent is red, as the streaks around the ring */
-.app[data-status="connected"] .tele__cell:nth-child(2) .tele__more {
+.app[data-status="connected"] .wire__line {
   color: var(--c-blue);
 }
 
-.app[data-status="connected"] .tele__cell:nth-child(3) .tele__more {
-  color: #ff6b7a;
+/* Something passes through the line */
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .app[data-status="connected"] .wire__line {
+    background: linear-gradient(90deg, var(--c-blue) 30%, var(--c-white-hot) 47%, #ff6b7a 53%, var(--c-blue) 66%);
+    background-size: 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: headline-run 3.8s linear infinite;
+  }
 }
 
 .view--setup,
@@ -1637,8 +1635,7 @@ body {
   .app[data-error="whitelist"][data-view="tele"] { --headline: 24px; }
   .route { gap: 10px; padding-left: 10px; }
   .route .flag { width: 32px; height: 32px; }
-  .tele__cell { padding-left: 10px; }
-  .tele__value { font-size: 15px; }
+  .wire__line { font-size: 12px; }
 }
 
 /* Short viewports: keep everything on one screen as long as possible */
@@ -1673,9 +1670,9 @@ body {
   .subline { font-size: 15px; }
   .power__icon { width: 46px; height: 46px; }
   .route { min-height: 72px; }
-  .tele { margin-top: 16px; }
+  .tele { margin-top: 20px; }
   .act { margin-top: 16px; }
-  .tele__value { font-size: 20px; }
+  .wire__line { font-size: 15px; }
 }
 
 /* Wide screens: texts left, dial right */
@@ -1706,6 +1703,6 @@ body {
   .power__label { font-size: 17px; }
   .tele { margin-top: 24px; }
   .act { margin-top: 24px; }
-  .tele__cell { padding-left: 20px; }
-  .tele__value { font-size: 24px; }
+  .wire__line { font-size: 17px; }
+  .tele__value { font-size: 16px; }
 }

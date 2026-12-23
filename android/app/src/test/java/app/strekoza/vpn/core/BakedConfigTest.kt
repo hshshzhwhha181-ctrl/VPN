@@ -31,6 +31,16 @@ class BakedConfigTest {
     }
 
     @Test
+    fun placesBelongToTheAddressAtTheSamePlaceOfTheList() {
+        val urls = "http://192.0.2.1, https://B.example.com/,broken,https://d.example.com"
+        assertEquals(
+            mapOf("http://192.0.2.1" to "Stockholm", "https://d.example.com" to "Riga"),
+            BakedConfig(urls, "", "", " Stockholm , ,Nowhere,Riga,Too many").locations(),
+        )
+        assertEquals(emptyMap<String, String>(), BakedConfig(urls, "", "").locations())
+    }
+
+    @Test
     fun pinSet() {
         assertEquals(setOf(key1), BakedConfig("", "", key1).pinnedKeys())
         assertEquals(setOf(key1, key2), BakedConfig("", "", " $key1 ,$key2,,$key1").pinnedKeys())

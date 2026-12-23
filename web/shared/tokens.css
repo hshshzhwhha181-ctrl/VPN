@@ -46,6 +46,7 @@
   /* Type */
   --font-display: "Tektur", system-ui, -apple-system, "Segoe UI", sans-serif;
   --font-body: "Golos Text", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --font-cipher: "Martian Mono", ui-monospace, monospace;
   --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", monospace;
   --ls-display: -.025em;
   --ls-button: .015em;

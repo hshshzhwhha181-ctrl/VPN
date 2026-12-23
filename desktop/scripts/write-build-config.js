@@ -3,6 +3,7 @@
 // Bakes the servers into the client at build time.
 //
 //   VPN_SERVER_URLS=https://a.example.com,https://b.example.com \
+//     [VPN_SERVER_LOCATIONS=Stockholm,Frankfurt] \
 //     [VPN_ENROLL_KEY=...] [VPN_SERVER_PUBKEYS=<base64>,<base64>] \
 //     node scripts/write-build-config.js
 //
@@ -15,13 +16,14 @@
 const fs = require('node:fs');
 const { BUILD_CONFIG_FILE, normalizeBuildConfig } = require('../src/shell/build-config');
 
-const { VPN_SERVER_URLS, VPN_SERVER_URL, VPN_ENROLL_KEY, VPN_SERVER_PUBKEYS, VPN_SERVER_PUBKEY } = process.env;
+const { VPN_SERVER_URLS, VPN_SERVER_URL, VPN_SERVER_LOCATIONS, VPN_ENROLL_KEY, VPN_SERVER_PUBKEYS, VPN_SERVER_PUBKEY } = process.env;
 
 let config;
 try {
   config = normalizeBuildConfig({
     serverUrls: VPN_SERVER_URLS || '',
     serverUrl: VPN_SERVER_URL || '',
+    serverLocations: VPN_SERVER_LOCATIONS || '',
     enrollKey: VPN_ENROLL_KEY || null,
     serverPublicKeys: VPN_SERVER_PUBKEYS || '',
     serverPublicKey: VPN_SERVER_PUBKEY || '',

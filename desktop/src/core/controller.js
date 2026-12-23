@@ -216,7 +216,7 @@ class Controller {
    * @param {object} deps.store               see store.js
    * @param {object} deps.driver              tunnel driver (drivers/)
    * @param {Function} deps.createEnrollClient factory from enroll.js
-   * @param {{serverUrls?: string[], enrollKey?: string|null, serverPublicKeys?: string[]}} [deps.buildConfig]
+   * @param {{serverUrls?: string[], enrollKey?: string|null, serverPublicKeys?: string[], serverLocations?: Record<string, string>}} [deps.buildConfig]
    * @param {'windows'|'linux'} deps.platform
    * @param {string} deps.appVersion
    * @param {string} [deps.deviceName]
@@ -321,7 +321,7 @@ class Controller {
       server: {
         url: current,
         name: enrolled?.name ?? probed?.name ?? null,
-        location: enrolled?.location ?? probed?.location ?? null,
+        location: enrolled?.location ?? probed?.location ?? this.#build.serverLocations?.[current] ?? null,
         endpoint: enrolled?.endpoint ?? null,
       },
       servers: this.#status === 'setup' ? [] : known.map((url) => this.#describeServer(url)),
@@ -1393,7 +1393,7 @@ class Controller {
     return {
       url,
       name: probed?.name ?? enrolled?.name ?? null,
-      location: probed?.location ?? enrolled?.location ?? null,
+      location: probed?.location ?? enrolled?.location ?? this.#build.serverLocations?.[url] ?? null,
       latencyMs: probed?.latencyMs ?? null,
       latencyAt: probed?.latencyAt ?? null,
       status,

@@ -10,6 +10,9 @@
  *   options.density  most canvas pixels per CSS pixel (default: 1.5 on phones, 2
  *                 elsewhere); fewer while frames come late
  *   options.marks  false: a ring without the marks of the bezel around it
+ *   options.cipher  true: a ring of hex digits around the marks, and a field of them
+ *                 behind the grid that shows where a shock wave passes. All digits are 0
+ *                 without a key ('standby', 'alert')
  *   options.onLight(on)  false: the context was lost for now, or the device is too slow
  *                 for the light; true: it is back. The canvas hides meanwhile, so the
  *                 page can show its CSS rings
@@ -21,9 +24,12 @@
  *     alert    a torn red ring                     (error)
  * neon.setRing(x, y, radius)  centre and radius of the ring in container px;
  *                             radius 0 leaves only the light and the grid
+ * Strekoza.Neon.level(bytesPerSecond)   0..1, how lively that traffic looks
  * neon.setTilt(x, y)          -1..1, moves the grid against the ring (parallax)
  * neon.setFlow(down, up)      bytes per second: blue streaks fall into the ring,
  *                             red ones leave it; shown in 'calm' only
+ * neon.setKey(share)          0..1: the part of the ring of digits that has settled while
+ *                             the mood is 'active'; the rest keeps changing
  * neon.wave(hue, power)       a shock wave: hue 0 blue .. 1 red, power 0..1
  * neon.flash()                the ring lights up white for a moment
  * neon.glitch()               the picture tears for half a second
@@ -47,12 +53,13 @@
 
   // Levels the picture eases to. blue, red: light; heat: how far the strands leave
   // the ring; solid: the part of the ring that is always lit; grid; spin of the two
-  // comets in rad/s; rush: streaks of light, 0..1; pace of those streaks.
+  // comets in rad/s; rush: streaks of light, 0..1; pace of those streaks. keyed: the part
+  // of the hex digits that are not 0; second: a second ring of them; codeSpin in rad/s.
   var MOODS = {
-    standby: { blue: 0.42, red: 0.82, heat: 0.12, solid: 0.1, grid: 0.55, spinBlue: 0.55, spinRed: 0.8, rush: 0, pace: 0.2, breath: 1 },
-    active: { blue: 1, red: 1, heat: 1, solid: 0.3, grid: 1, spinBlue: 6.4, spinRed: 5.1, rush: 1, pace: 1.5, breath: 0 },
-    calm: { blue: 1, red: 0.5, heat: 0.34, solid: 0.55, grid: 0.8, spinBlue: 1.15, spinRed: 0.75, rush: 0.12, pace: 0.42, breath: 0.35 },
-    alert: { blue: 0, red: 1, heat: 0.55, solid: 0.5, grid: 0.6, spinBlue: 0.4, spinRed: 0.9, rush: 0, pace: 0.2, breath: 0.8 }
+    standby: { blue: 0.42, red: 0.82, heat: 0.12, solid: 0.1, grid: 0.55, spinBlue: 0.55, spinRed: 0.8, rush: 0, pace: 0.2, breath: 1, keyed: 0, second: 0, codeSpin: 0.015 },
+    active: { blue: 1, red: 1, heat: 1, solid: 0.3, grid: 1, spinBlue: 6.4, spinRed: 5.1, rush: 1, pace: 1.5, breath: 0, keyed: 1, second: 1, codeSpin: 0.42 },
+    calm: { blue: 1, red: 0.5, heat: 0.34, solid: 0.55, grid: 0.8, spinBlue: 1.15, spinRed: 0.75, rush: 0.12, pace: 0.42, breath: 0.35, keyed: 1, second: 0, codeSpin: 0.03 },
+    alert: { blue: 0, red: 1, heat: 0.55, solid: 0.5, grid: 0.6, spinBlue: 0.4, spinRed: 0.9, rush: 0, pace: 0.2, breath: 0.8, keyed: 0, second: 0, codeSpin: 0.015 }
   };
   var LEVELS = Object.keys(MOODS.standby);
   var WAVES = 4;
@@ -176,6 +183,9 @@
     'uniform vec4 uFx;',       // flash, glitch, ping 0..1 (-1: none), share of the ring drawn
     'uniform vec4 uGrid;',     // level, offset x, offset y, 0 or 1: marks of the bezel
     'uniform vec4 uWave[' + WAVES + '];', // radius, strength, hue, thickness
+    'uniform vec4 uCode;',     // turn of the ring of digits, settled part, keyed part, second ring
+    'uniform vec2 uDigits;',   // 0 or 1: are there digits; 0 or 1: do they change
+    'uniform sampler2D uGlyph;', // the 16 digits in a row
     'const vec3 BLUE=vec3(.10,.60,1.);',
     'const vec3 DEEP=vec3(.05,.24,1.);',
     'const vec3 RED=vec3(1.,.09,.15);',
@@ -197,6 +207,14 @@
     ' float f=fract(shift*(.6+.8*h)+h*7.);',
     ' return exp(-off*off*.55)*exp(-f*4.2)*smoothstep(0.,.02,f)*(.35+.65*h);}',
 
+    // A hex digit of its own for every id. at: the place in its cell; fresh: 1 when it
+    // has just changed, then falling
+    'float digit(vec2 id,vec2 at,float pace,float keyed,out float fresh){',
+    ' float h=hash(id+3.);float s=uTurn.w*pace*(.6+.8*h)*uDigits.y+h*17.;',
+    ' float d=floor(hash(id+floor(s)*vec2(.73,1.37))*16.)*step(hash(id+11.),keyed*1.01-.005);',
+    ' fresh=exp(-fract(s)*8.)*uDigits.y;',
+    ' return texture2D(uGlyph,vec2((d+clamp(at.x,.02,.98))/16.,at.y)).r;}',
+
     'void main(){',
     ' float t=uTurn.w;',
     ' vec2 at=vec2(gl_FragCoord.x,uView.x-gl_FragCoord.y)/uView.y;',
@@ -211,13 +229,13 @@
     ' float a=atan(p.y,p.x);',
 
     // Shock waves: light, and a push that bends the grid
-    ' vec2 bend=vec2(0.);vec3 col=vec3(0.);float stir=0.;',
+    ' vec2 bend=vec2(0.);vec3 col=vec3(0.);float stir=0.;float front=0.;',
     ' for(int i=0;i<' + WAVES + ';i++){',
     '  vec4 w=uWave[i];',
     '  if(w.y>0.){',
     '   float d=(r-w.x)/w.w;float b=exp(-d*d);',
     '   vec3 tint=mix(BLUE,RED,w.z);',
-    '   bend+=dir*b*w.y;stir+=b*w.y;',
+    '   bend+=dir*b*w.y;stir+=b*w.y;front+=w.y*smoothstep(-.35,.35,d)*exp(-max(d,0.)*.75);',
     '   col+=tint*b*w.y*.30;',
     '   col+=mix(tint,HOT,.35-.28*w.z)*w.y*.55*exp(-abs(r-w.x)*46.);',
     '   col+=mix(RED,BLUE,w.z)*w.y*.28*exp(-abs(r-w.x+.13)*34.);',
@@ -242,6 +260,14 @@
     ' float knot=smoothstep(19.,22.,e.x)*smoothstep(19.,22.,e.y);',
     ' vec3 ink=BLUE*(.25+uLight.x)*(.3+half1)+RED*(.1+uLight.y)*(1.2-half1);',
     ' col+=ink*uGrid.x*(thin*(.055+.24*exp(-r*.62)+stir*.75)+knot*(.10+.5*exp(-r*.6)+stir));',
+
+    // Cipher behind the grid, four by three digits in a cell: where a wave passes
+    ' if(uDigits.x>0.){',
+    '  vec2 c=(q-bend*30.+uGrid.yz)/vec2(11.,14.6667);vec2 id=floor(c);',
+    '  float on=front*(.35+.65*hash(id+5.))+step(.93,hash(id+7.))*.16*uLight.z*exp(-r*.3);',
+    '  if(on>.012){float fresh;float ink2=digit(id,fract(c),1.5,1.,fresh);',
+    '   col+=(ink*.8+mix(BLUE,RED,1.-half1)*.35)*ink2*on*(1.+fresh);}',
+    ' }',
 
     // Streaks: blue falls in, red leaves
     ' if(uRush.x+uRush.y>.004&&r>1.02){',
@@ -290,6 +316,25 @@
     '  float lit=along*(1.-smoothstep(.45,1.25,side))*drawn*uGrid.w;',
     '  float cb=tail(headB,3.2)*uLight.x;float cr=tail(headR,3.6)*uLight.y;',
     '  col+=lit*(vec3(.20,.23,.29)*(.55+.6*major)+mix(BLUE,HOT,.25)*(cb*1.3+uLight.w*uLight.x*.35)+RED*(cr*1.5+uLight.w*uLight.y*.25)+HOT*(uFx.x+stir));',
+    // The ring of digits: pairs with a gap, read clockwise
+    '  if(uDigits.x>0.&&r>1.27){',
+    '   float tall=clamp(uRing.z*.125,10.5,17.);',
+    '   float y=(r-1.29)*uRing.z/tall;float row=floor(y/1.4);y-=row*1.4;',
+    '   float show=row<.5?1.:row<1.5?uCode.w:0.;',
+    '   if(show>.01&&y>0.&&y<1.){',
+    '    float mid=1.29+(row*1.4+.5)*tall/uRing.z;',
+    '    float n=3.*floor(TAU*mid*uRing.z/(tall*2.16)+.5);',
+    '    float u=fract((a-uCode.x*(1.-2.6*row))/TAU)*n;float cell=floor(u);',
+    '    if(mod(cell,3.)<1.5){',
+    '     float held=step(floor(cell/3.)*3./n,uCode.y*1.001-.001)*(1.-row);float fresh;',
+    '     float seen=digit(vec2(cell,row*7.+40.),vec2(u-cell,1.-y),mix(11.,.16,held),uCode.z,fresh);',
+    '     float power=.13+uLight.z*(.3+.5*held)+held*fresh*.75*uCode.z;',
+    '     vec3 tone=mix(vec3(.5,.56,.66),mix(RED,mix(BLUE,HOT,.3),half1),.35+.65*uCode.z);',
+    '     col+=seen*show*drawn*(tone*power+mix(BLUE,HOT,.35)*cb*.9+RED*cr*1.1+HOT*(uFx.x*.8+stir*.5));',
+    '    }',
+    '   }',
+    '  }',
+
     // One ping: a spark from the top once around
     '  if(uFx.z>=0.){',
     '   float turn=uFx.z*TAU-1.5708;',
@@ -339,10 +384,38 @@
     gl.enableVertexAttribArray(at);
     gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
     var spots = {};
-    ['uView', 'uRing', 'uLight', 'uTurn', 'uRush', 'uFx', 'uGrid', 'uWave'].forEach(function (name) {
+    ['uView', 'uRing', 'uLight', 'uTurn', 'uRush', 'uFx', 'uGrid', 'uWave', 'uCode', 'uDigits', 'uGlyph'].forEach(function (name) {
       spots[name] = gl.getUniformLocation(program, name);
     });
     return spots;
+  }
+
+  // The 16 digits side by side, white on black, about as large as they are shown. The
+  // font may arrive later: then the picture is made again.
+  var DIGIT_W = 24;
+  var DIGIT_H = 32;
+  var DIGIT_FONT = '500 28px "Martian Mono"';
+
+  function loadDigits(gl) {
+    var sheet = doc.createElement('canvas');
+    sheet.width = DIGIT_W * 16;
+    sheet.height = DIGIT_H;
+    var pen = sheet.getContext('2d');
+    pen.fillStyle = '#000';
+    pen.fillRect(0, 0, sheet.width, sheet.height);
+    pen.fillStyle = '#fff';
+    pen.font = DIGIT_FONT + ', monospace';
+    pen.textAlign = 'center';
+    pen.textBaseline = 'alphabetic';
+    for (var i = 0; i < 16; i++) {
+      pen.fillText(i.toString(16).toUpperCase(), (i + 0.5) * DIGIT_W, 27, DIGIT_W - 3);
+    }
+    gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.LUMINANCE, gl.LUMINANCE, gl.UNSIGNED_BYTE, sheet);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   }
 
   function create(container, options) {
@@ -368,6 +441,7 @@
       return null;
     }
     container.appendChild(canvas);
+    loadDigits(gl);
 
     var handheld = isHandheld();
     var most = options.density || (handheld ? 1.5 : 2);
@@ -396,6 +470,9 @@
     var flash = 0;
     var tear = 0;
     var pingAt = -1;
+    var codeTurn = -TAU / 4;    // the ring of digits begins at the top
+    var settled = 1;            // the part of it that has stopped changing
+    var key = 0;                // ... that may stop while the mood is 'active'
     var drawn = 0;              // the ring draws itself once
     var stopTicker = null;
     var lost = false;
@@ -436,6 +513,8 @@
       gl.uniform4f(spots.uRush, Math.max(level.rush, flow.down), Math.max(level.rush * 0.8, flow.up), phaseIn, phaseOut);
       gl.uniform4f(spots.uFx, flash, tear, pingAt, still ? 1 : drawn);
       gl.uniform4f(spots.uGrid, level.grid, drift.x + tilt.x * 14, drift.y + tilt.y * 14, options.marks === false ? 0 : 1);
+      gl.uniform4f(spots.uCode, codeTurn, still ? 1 : settled, level.keyed, level.second);
+      gl.uniform2f(spots.uDigits, options.cipher ? 1 : 0, still ? 0 : 1);
       for (var i = 0; i < WAVES; i++) {
         var wave = waves[i];
         var state = wave ? waveAt(clock - wave.born) : null;
@@ -477,8 +556,11 @@
       phaseOut = (phaseOut + (level.pace + flow.up * 0.5) * step) % 1000;
       flow.down += (flow.wantDown - flow.down) * Math.min(1, step * 2);
       flow.up += (flow.wantUp - flow.up) * Math.min(1, step * 2);
-      drift.x = (drift.x + step * (3 + level.pace * 9)) % 44;
-      drift.y = (drift.y + step * (2 + level.pace * 5)) % 44;
+      codeTurn = (codeTurn + level.codeSpin * step) % (TAU * 5);
+      settled = Math.min(mood === MOODS.active ? key : 1, settled + step / 0.8);
+      // 44 px are a cell of the grid; the digits in it repeat much later
+      drift.x = (drift.x + step * (3 + level.pace * 9)) % 5632;
+      drift.y = (drift.y + step * (2 + level.pace * 5)) % 5632;
       flash = flash > 0.01 ? flash * Math.exp(-step * 4.2) : 0;
       tear = Math.max(0, tear - step * 1.9);
       drawn = Math.min(1, drawn + step / 0.9);
@@ -555,6 +637,9 @@
         return;
       }
       spots = build(gl);
+      if (spots) {
+        loadDigits(gl);
+      }
       relight(!!spots);
     }
 
@@ -565,11 +650,23 @@
     measure();
     paint();
     refresh();
+    if (options.cipher && doc.fonts && doc.fonts.load) {
+      doc.fonts.load(DIGIT_FONT, '0').then(function () {
+        if (!lost) {
+          loadDigits(gl);
+          paint();
+        }
+      }, function () {});
+    }
 
     return {
       element: canvas,
       setMood: function (name) {
         mood = MOODS[name] || MOODS.standby;
+        if (mood === MOODS.active) {
+          key = 0;
+          settled = 0;
+        }
         refresh();
       },
       setRing: function (x, y, radius) {
@@ -588,6 +685,9 @@
       setFlow: function (down, up) {
         flow.wantDown = flowLevel(down);
         flow.wantUp = flowLevel(up);
+      },
+      setKey: function (share) {
+        key = share;
       },
       wave: function (hue, power) {
         if (stopTicker) {
@@ -638,5 +738,5 @@
     };
   }
 
-  Strekoza.Neon = { create: create };
+  Strekoza.Neon = { create: create, level: flowLevel };
 })(typeof window === 'undefined' ? this : window);

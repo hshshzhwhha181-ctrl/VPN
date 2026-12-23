@@ -59,11 +59,11 @@
     updateBtn: byId('update-btn'),
     tele: byId('tele'),
     timer: byId('timer'),
-    since: byId('since'),
-    rxTotal: byId('rx-total'),
-    rxRate: byId('rx-rate'),
-    txTotal: byId('tx-total'),
-    txRate: byId('tx-rate'),
+    session: byId('session'),
+    wireCell: byId('wire-cell'),
+    wireName: byId('wire-name'),
+    wire: byId('wire'),
+    wireWords: byId('wire-words'),
     viewTele: byId('view-tele'),
     viewSetup: byId('view-setup'),
     viewPermission: byId('view-permission'),
@@ -88,8 +88,6 @@
     tileRow: byId('tile-row'),
     addTile: byId('add-tile'),
     infoServer: byId('info-server'),
-    infoEndpoint: byId('info-endpoint'),
-    infoIp: byId('info-ip'),
     infoHandshake: byId('info-handshake'),
     infoVersion: byId('info-version'),
     changeServer: byId('change-server'),
@@ -139,11 +137,18 @@
     return node;
   }
 
-  // data-text feeds the blue and the red copy behind the words (app.css)
-  function setHeadline(node, value) {
-    if (node.textContent !== value) {
+  // The words on screen are kept in data-text: while they are deciphered the node holds
+  // single letters. The first place is there at once.
+  function setDecoded(node, value, delay) {
+    var before = node.getAttribute('data-text');
+    if (before === value) {
+      return;
+    }
+    node.setAttribute('data-text', value);
+    if (before === null) {
       node.textContent = value;
-      node.setAttribute('data-text', value);
+    } else {
+      Strekoza.Cipher.decode(node, value, delay);
     }
   }
 
@@ -217,6 +222,7 @@
   var DIAL_MAX_WIDE = 560;
   var dialSize = 0;
   var scene = null;
+  var wire = Strekoza.Cipher.createWire(el.wire);
 
   // A picture that cannot be drawn must not take the power button with it
   try {
@@ -295,18 +301,26 @@
 
   function renderTimer() {
     var since = current && current.status === 'connected' ? current.connectedSince : null;
-    setText(el.timer, since ? Model.formatDuration(Date.now() - since) : DASH);
-    setText(el.since, since ? Model.formatSince(since, Date.now()) : '');
+    el.session.hidden = !since;
+    setText(el.timer, since ? Model.formatDuration(Date.now() - since) : '');
   }
 
   function renderTele(state) {
     var connected = state.status === 'connected';
     updateRates(state);
     renderTimer();
-    setText(el.rxTotal, connected ? Model.formatBytes(state.rxBytes) : DASH);
-    setText(el.txTotal, connected ? Model.formatBytes(state.txBytes) : DASH);
-    setText(el.rxRate, connected ? Model.formatBytes(rates.rx) + '/с' : '');
-    setText(el.txRate, connected ? Model.formatBytes(rates.tx) + '/с' : '');
+    // The more traffic, the livelier the cipher; no figures
+    var seen = Model.seen(state);
+    var busy = Strekoza.Neon.level(Math.max(rates.rx, rates.tx));
+    el.wireCell.classList.toggle('is-mute', !seen);
+    if (seen) {
+      setText(el.wireName, seen.label);
+      wire.show({ plain: seen.plain, share: seen.share, busy: connected ? 0.03 + busy * 0.3 : 0.45 });
+      setText(el.wireWords, connected ? 'только шифр' : seen.plain);
+    }
+    if (scene) {
+      scene.key(seen ? seen.share : 0);
+    }
     if (connected && !timerId) {
       timerId = global.setInterval(renderTimer, 1000);
     } else if (!connected && timerId) {
@@ -366,12 +380,11 @@
     setText(el.appsHint, direct ? 'Напрямую: ' + direct + '\u00a0' + plural(direct, 'приложение', 'приложения', 'приложений') + '.' : 'Для банков и Госуслуг.');
     el.tileRow.hidden = !has('tile');
 
-    setText(el.infoServer, place.line + (state.server.name && place.line !== state.server.name && place.sub !== state.server.name ? ' · ' + state.server.name : ''));
-    setText(el.infoEndpoint, state.server.endpoint || (state.server.url ? state.server.url.replace(/^https?:\/\//, '') : DASH));
-    setText(el.infoIp, state.assignedIp ? state.assignedIp.replace(/\/\d+$/, '') : DASH);
+    setText(el.infoServer, place.line);
     setText(el.infoHandshake, state.status === 'connected' && state.lastHandshake ? Model.formatAgo(Date.now() - state.lastHandshake) : DASH);
     setText(el.infoVersion, demo ? 'демо' : (state.appVersion || DASH));
-    el.openSite.hidden = !state.server.url;
+    // A site without a domain would show its address in the browser
+    el.openSite.hidden = !state.server.url || /^https?:\/\/(\[|[\d.]+(:|\/|$))/.test(state.server.url);
   }
 
   // The row on the main screen: the server in use, or the one a connection would start with
@@ -381,8 +394,8 @@
     var entry = state.servers.filter(function (server) { return server.url === state.server.url; })[0];
     var measured = entry && entry.status !== 'down' ? entry.latencyMs : null;
     setFlag(el.routeFlag, place.cc);
-    setText(el.routeTitle, place.title);
-    setText(el.routeSub, place.sub);
+    setDecoded(el.routeTitle, place.title);
+    setDecoded(el.routeSub, place.sub, 0.08);
     el.routeSub.hidden = !place.sub;
     el.routeMode.hidden = chosenUrl(state) !== '';
     var live = connected && state.pingAt !== null;
@@ -650,7 +663,6 @@
   function render(state, routeInfo) {
     var view = editingServer || state.status === 'setup' ? 'setup' : state.status === 'permission' ? 'permission' : 'tele';
     var key = view === 'tele' ? state.status + (state.status === 'error' && state.error ? ' ' + state.error.code : '') : view;
-    var first = headKey === null;
     var changed = key !== headKey;
     headKey = key;
     var moving = routeInfo || lastRouteInfo;
@@ -678,8 +690,8 @@
     // Head
     el.chip.className = 'chip' + (words.tone ? ' chip--' + words.tone : '');
     setText(el.chipText, words.chip);
-    setHeadline(el.headlineA, words.a);
-    setHeadline(el.headlineB, words.b);
+    setDecoded(el.headlineA, words.a);
+    setDecoded(el.headlineB, words.b, 0.1);
     setText(el.subline, words.sub);
     el.subline.hidden = !words.sub;
     el.openWhitelist.hidden = !words.help;
@@ -726,12 +738,6 @@
     if (changed || (announcement !== lastAnnounced && state.status === 'connecting')) {
       setText(el.announcer, announcement);
       lastAnnounced = announcement;
-    }
-    if (changed && !first) {
-      // The blue and the red copy of the words slide together again
-      el.headline.classList.remove('is-new');
-      void el.headline.offsetWidth;
-      el.headline.classList.add('is-new');
     }
     layout();
     renderScene(state, view, words.look, newSample);

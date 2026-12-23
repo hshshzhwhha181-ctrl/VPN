@@ -34,7 +34,7 @@ copy, no emoji, two short sentences as the headline voice ("Включил. За
 
 | File | What it is |
 | --- | --- |
-| `fonts.css`, `fonts/` | Self-hosted variable woff2: Tektur and Golos Text (weights 400-900, Latin + Cyrillic). OFL texts in `fonts/OFL-*.txt`. |
+| `fonts.css`, `fonts/` | Self-hosted woff2: Tektur and Golos Text (variable, weights 400-900, Latin + Cyrillic), Martian Mono for cipher (`--font-cipher`, one weight, ASCII + Russian). OFL texts in `fonts/OFL-*.txt`. |
 | `tokens.css` | `:root` custom properties. |
 | `base.css` | Reset, body defaults, type helpers, focus ring, reduced motion. |
 | `components.css` | Buttons, chips, panels, key/value rows, readouts, form field, switch, toast, sheet. |
@@ -206,7 +206,10 @@ if (neon) {                       // null: no WebGL, use Strekoza.Backdrop and C
 One canvas, one fragment shader. The header of the file lists every call. What the
 light says is true: `setFlow(down, up)` takes the measured bytes per second (blue
 streaks fall into the ring, red ones leave it), `ping()` is one measured ping.
-`rest(true)` stops it for a picture that is scrolled away.
+`rest(true)` stops it for a picture that is scrolled away. With `cipher: true` hex
+digits stand around the ring and light up behind the grid where a shock wave passes;
+`setKey(share)` lets them settle with the real steps of a connection. They are a
+drawing, never the user's data.
 
 The canvas starts with up to 1.5 pixels per CSS pixel on phones and lowers that by
 itself when frames come late; on phones the slow moods run at 30 frames a second. A

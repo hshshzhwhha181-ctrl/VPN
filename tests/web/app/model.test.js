@@ -28,11 +28,7 @@ const server = (location, latencyMs, more) => Object.assign({ url: 'https://' + 
 const state = (raw) => normalizeState(raw, 'android');
 const say = (raw, options) => Model.say(state(raw), Object.assign({ editing: false, switching: false, restoring: false, mouse: false, line: '' }, options));
 
-test('figures: bytes, duration, time ago', () => {
-  assert.equal(Model.formatBytes(0), '0\u00a0Б');
-  assert.equal(Model.formatBytes(1536), '1,5\u00a0КБ');
-  assert.equal(Model.formatBytes(148.3 * 1048576), '148\u00a0МБ');
-  assert.equal(Model.formatBytes(1.5e15), '1364\u00a0ТБ');
+test('figures: duration, time ago', () => {
   assert.equal(Model.formatDuration(27 * 60000 + 14999), '00:27:14');
   assert.equal(Model.formatDuration(100 * 3600000), '100:00:00');
   assert.equal(Model.formatDuration(-5), '00:00:00');
@@ -41,21 +37,44 @@ test('figures: bytes, duration, time ago', () => {
   assert.equal(Model.formatAgo(5 * 60000), '5 мин назад');
 });
 
-test('formatSince: the time today, the date for an older session', () => {
-  const now = new Date(2026, 11, 23, 14, 0, 0).getTime();
-  assert.equal(Model.formatSince(new Date(2026, 11, 23, 9, 5, 0).getTime(), now), 'с 09:05');
-  assert.equal(Model.formatSince(new Date(2026, 11, 22, 23, 59, 0).getTime(), now), 'с 22 дек.');
-});
-
 test('place: Russian names, a city state once, unknown places in the words of their owner', () => {
-  assert.deepEqual(placeOf(server('Stockholm')), { cc: 'SE', title: 'Швеция', sub: 'Стокгольм', line: 'Швеция, Стокгольм', lat: 59.3, lon: 18.1 });
+  assert.deepEqual(placeOf(server('Stockholm')), { cc: 'SE', title: 'Швеция', sub: 'Стокгольм', line: 'Швеция, Стокгольм', lat: 59.3, lon: 18.1, nameless: false });
   assert.equal(placeOf(server('Singapore')).line, 'Сингапур');
   assert.equal(placeOf(server('SE')).line, 'Швеция');
-  assert.deepEqual(placeOf({ url: 'https://a.example.com', name: 'Домашний', location: 'Гараж' }), { cc: null, title: 'Гараж', sub: 'Домашний', line: 'Гараж', lat: null, lon: null });
-  assert.equal(placeOf({ url: 'https://a.example.com', name: null, location: null }).title, 'a.example.com');
+  assert.deepEqual(placeOf({ url: 'https://a.example.com', name: 'Домашний', location: 'Гараж' }), { cc: null, title: 'Гараж', sub: 'Домашний', line: 'Гараж', lat: null, lon: null, nameless: false });
+  assert.equal(placeOf({ url: 'https://a.example.com', name: null, location: null }).title, 'Сервер');
   assert.equal(placeOf({ url: null, name: null, location: null }).title, '—');
   // without the dictionary the label stays as it is
   assert.equal(Model.place(server('Stockholm'), undefined).title, 'Stockholm');
+});
+
+test('place: an address is never shown, whoever wrote it', () => {
+  for (const address of ['103.0.113.7', '103.0.113.7:51820', 'http://103.0.113.7', 'vpn.example.com', '[2001:db8::1]:443', '2001:db8::1', 'node 103.0.113.7']) {
+    const place = placeOf({ url: 'http://103.0.113.7', name: address, location: address });
+    assert.deepEqual([place.title, place.sub, place.line, place.nameless], ['Сервер', '', 'Сервер', true], address);
+  }
+  for (const name of ['Домашний', 'strekoza-1', 'St. Petersburg', 'Мой сервер.']) {
+    assert.equal(placeOf({ url: 'http://103.0.113.7', name, location: null }).title, name);
+  }
+});
+
+test('arrange: servers without a name or alike get numbers', () => {
+  const bare = (url, more) => Object.assign({ url, name: null, location: null, latencyMs: 9, status: 'available' }, more);
+  const titles = (list) => Model.arrange(list, placeOf).map((block) => block.items[0].place.title);
+  assert.deepEqual(titles([bare('http://192.0.2.1')]), ['Сервер']);
+  assert.deepEqual(titles([bare('http://192.0.2.1'), server('Stockholm', 34), bare('http://192.0.2.2')]), ['Сервер 1', 'Швеция', 'Сервер 2']);
+  const twins = Model.arrange([server('Stockholm', 34, { name: '192.0.2.1' }), server('Stockholm', 36)], placeOf);
+  assert.deepEqual(twins.map((block) => block.items[0].sub), ['Стокгольм · 1', 'Стокгольм · 2']);
+});
+
+test('seen: plain words without a tunnel, cipher step by step, nothing uncertain after a failure', () => {
+  const seen = (raw) => Model.seen(state(raw));
+  assert.deepEqual(seen({ status: 'disconnected' }), { label: 'Сеть видит', plain: 'какие сайты вы открываете', share: 0 });
+  const steps = [null, 'servers', 'key', 'handshake'].map((step) => seen({ status: 'connecting', step }).share);
+  assert.ok(steps[0] === steps[1] && steps[1] > 0 && steps[1] < steps[2] && steps[2] < steps[3] && steps[3] < 1, steps.join());
+  assert.equal(seen({ status: 'connected' }).share, 1);
+  assert.equal(seen({ status: 'error', error: { code: 'offline', message: '' } }).plain, 'ничего: интернета нет');
+  assert.equal(seen({ status: 'error', error: { code: 'all_servers_down', message: '' } }), null);
 });
 
 test('arrange: a country is a group only when it has several cities', () => {

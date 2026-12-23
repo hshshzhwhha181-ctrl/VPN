@@ -103,6 +103,7 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
         bakedServers = baked.servers(),
         pinnedServerKeys = baked.pinnedKeys(),
         sites = SiteClient(open = outside::open),
+        bakedLocations = baked.locations(),
     )
 
     init {

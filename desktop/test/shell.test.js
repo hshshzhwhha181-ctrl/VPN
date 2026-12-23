@@ -125,6 +125,11 @@ test('write-build-config script: writes the file from the environment, removes i
   assert.deepEqual(loadBuildConfig(out), JSON.parse(fs.readFileSync(out, 'utf8')), 'the app reads back what the script wrote');
   assert.equal(run({ VPN_SERVER_URLS: 'https://a.example.com,ftp://b.example.com' }).status, 1);
 
+  const placed = { VPN_SERVER_URLS: 'http://192.0.2.1,http://192.0.2.2,http://192.0.2.3' };
+  assert.equal(run({ ...placed, VPN_SERVER_LOCATIONS: 'Stockholm, ,Frankfurt am Main' }).status, 0);
+  assert.deepEqual(loadBuildConfig(out).serverLocations, { 'http://192.0.2.1': 'Stockholm', 'http://192.0.2.3': 'Frankfurt am Main' });
+  assert.equal(run({ ...placed, VPN_SERVER_LOCATIONS: 'a,b,c,d' }).status, 1, 'more places than servers');
+
   const invalid = run({ VPN_SERVER_URL: 'https://vpn.example.com', VPN_SERVER_PUBKEY: 'nope' });
   assert.equal(invalid.status, 1);
 
@@ -134,9 +139,9 @@ test('write-build-config script: writes the file from the environment, removes i
 
 test('tray: the status line names the server while it is in use', () => {
   const server = { url: 'https://a.example.com', name: 'Стрекоза', location: 'Амстердам' };
-  assert.equal(statusLabel({ status: 'connected', server }), 'Стрекоза VPN: подключено — Стрекоза — Амстердам');
+  assert.equal(statusLabel({ status: 'connected', server }), 'Стрекоза VPN: подключено — Нидерланды, Амстердам');
   assert.equal(statusLabel({ status: 'connecting', server: { ...server, location: '' } }), 'Стрекоза VPN: подключение… — Стрекоза');
-  assert.equal(statusLabel({ status: 'connected', server: { url: 'https://a.example.com:8443', name: null, location: null } }), 'Стрекоза VPN: подключено — a.example.com:8443');
+  assert.equal(statusLabel({ status: 'connected', server: { url: 'https://a.example.com:8443', name: null, location: null } }), 'Стрекоза VPN: подключено — Сервер', 'an address is never shown');
   assert.equal(statusLabel({ status: 'disconnected', server }), 'Стрекоза VPN: отключено');
   assert.equal(statusLabel({ status: 'error', server }), 'Стрекоза VPN: ошибка');
   assert.equal(statusLabel({ status: 'error', error: { code: 'all_servers_down' }, server }), 'Стрекоза VPN: ошибка');
@@ -157,11 +162,14 @@ test('tray: the "Сервер" submenu appears with more than one server and ref
   const picked = [];
   const auto = serverMenu({ servers: [a, b, c], serverMode: 'auto', server: a }, (url) => picked.push(url));
   assert.equal(auto.label, 'Сервер');
-  assert.deepEqual(auto.submenu.map((item) => item.label ?? item.type), ['Авто', 'separator', 'Альфа — Амстердам', 'Бета (недоступен)', 'c.example.com']);
+  assert.deepEqual(auto.submenu.map((item) => item.label ?? item.type), ['Авто', 'separator', 'Нидерланды, Амстердам', 'Бета (недоступен)', 'Сервер']);
   assert.deepEqual(auto.submenu.filter((item) => item.type === 'radio').map((item) => item.checked), [true, false, false, false]);
   auto.submenu[0].click();
   auto.submenu[3].click();
   assert.deepEqual(picked, [null, 'https://b.example.com']);
+
+  const alike = serverMenu({ servers: [c, a, { ...c, url: 'http://10.0.0.9' }, { ...a, url: 'https://d.example.com' }], serverMode: 'auto', server: a }, () => {});
+  assert.deepEqual(alike.submenu.slice(2).map((item) => item.label), ['Сервер 1', 'Нидерланды, Амстердам 1', 'Сервер 2', 'Нидерланды, Амстердам 2']);
 
   const manual = serverMenu({ servers: [a, b, c], serverMode: 'manual', server: b }, () => {});
   assert.deepEqual(manual.submenu.filter((item) => item.type === 'radio').map((item) => item.checked), [false, false, true, false]);
