@@ -51,6 +51,15 @@ class Prefs(context: Context) {
         get() = prefs.getBoolean(KEY_ADBLOCK, false)
         set(value) = prefs.edit { putBoolean(KEY_ADBLOCK, value) }
 
+    var pausedUntil: Long?
+        get() = prefs.getLong(KEY_PAUSED_UNTIL, 0).takeIf { it > 0 }
+        set(value) = prefs.edit { if (value == null) remove(KEY_PAUSED_UNTIL) else putLong(KEY_PAUSED_UNTIL, value) }
+
+    /** Off by default: most people take the VPN key of the system for a sign of a working connection. */
+    var holdOnBreak: Boolean
+        get() = prefs.getBoolean(KEY_HOLD, false)
+        set(value) = prefs.edit { putBoolean(KEY_HOLD, value) }
+
     /** Off by default, but the selection is kept while it is off. */
     var bypassApps: BypassApps
         get() = BypassApps(
@@ -73,6 +82,8 @@ class Prefs(context: Context) {
         private const val KEY_PINNED_SERVER = "pinned_server"
         private const val KEY_LAST_SERVER = "last_server"
         private const val KEY_ADBLOCK = "adblock"
+        private const val KEY_PAUSED_UNTIL = "paused_until"
+        private const val KEY_HOLD = "hold_on_break"
         private const val KEY_BYPASS_ENABLED = "bypass_enabled"
         private const val KEY_BYPASS_APPS = "bypass_apps"
     }

@@ -14,9 +14,10 @@
  *   selectServer(urlOrNull)  // pin one known server; null = automatic choice
  *   testServers()            // measure the ping of every known server, in any state
  *   refreshServers()         // the older form of the same request
- *   setAdblock(enabled)
+ *   setAdblock(enabled), setHoldOnBreak(enabled)
  *   requestApps() -> Promise<[{ id, label, recommended, selected }]>
  *   setBypassApps(enabled, ids), addTile(), bypassWhitelist()
+ *   pause(minutes)           // off for 1..60 minutes, then on again by itself ('pause')
  *   openVpnSettings()        // the system's list of VPN apps (feature 'alwaysOn')
  *   copyReport()             // what a developer needs, to the clipboard ('report')
  *   openExternal(url), haptic('tap' | 'on' | 'error')   // a short knock, where the device can
@@ -39,8 +40,12 @@
  *                        tunnel, only while connected; a new pingAt = a new sample,
  *                        with pingMs null when that sample got no answer
  *   testing: boolean     a ping test of all servers is running
- *   features: subset of ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report']; the
- *                        page hides the rest
+ *   features: subset of ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report', 'hold',
+ *                        'pause']; the page hides the rest
+ *   pausedUntil: epoch ms | null   disconnected until then, on again by itself
+ *   holdOnBreak: boolean an interrupted connection keeps the other apps offline
+ *   tunnelUp: boolean | null   a tunnel is up, working or not: all traffic goes into it;
+ *                        null = the client does not say
  *   adblock: boolean, bypassApps: { enabled, count } | null
  *   bypassRoute: boolean a way around a white list exists
  *   networkType: 'wifi' | 'cellular' | 'other' | null
@@ -54,7 +59,7 @@
  * invoke('testServers'), invoke('refreshServers'), invoke('setAdblock', { enabled });
  * Android StrekozaAndroid.selectServer(url) with "" for automatic, testServers(),
  * refreshServers(), setAdblock(enabled), setBypassApps(enabled, jsonArrayOfIds),
- * addTile(), openVpnSettings(), copyReport(), haptic(kind) and requestApps(), which is answered by a call of
+ * addTile(), pause(minutes), openVpnSettings(), copyReport(), haptic(kind) and requestApps(), which is answered by a call of
  * window.__strekozaOnApps(list). A native without testServers gets refreshServers.
  * Android hardware Back: native evaluates window.__strekozaOnBack(), which the
  * page (app.js) defines; true means the page handled it.
@@ -64,6 +69,7 @@
  *                        pins the initial state (no autoplay)
  *   ?error=all_servers_down|update_required|whitelist|offline, ?retrying=1
  *                        with ?state=error
+ *   ?pause=1...60        with ?state=disconnected: a pause of so many minutes
  *   ?autoplay=0          disables the automatic connect
  *   ?servers=1...10      size of the demo fleet (default 3)
  *   ?demo=failover       about 4 s after connecting the active server stops
@@ -86,7 +92,7 @@
   var STATUSES = ['setup', 'permission', 'disconnected', 'connecting', 'connected', 'disconnecting', 'error'];
   var PLATFORMS = ['android', 'windows', 'linux', 'macos', 'demo'];
   var SERVER_STATUSES = ['active', 'available', 'down', 'unknown'];
-  var FEATURES = ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report'];
+  var FEATURES = ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report', 'hold', 'pause'];
   var NETWORK_TYPES = ['wifi', 'cellular', 'other'];
   var STEPS = ['servers', 'key', 'handshake'];
   var MAX_SERVERS = 16;
@@ -246,6 +252,9 @@
       step: status === 'connecting' ? oneOf(STEPS, raw.step) : null,
       features: Array.isArray(raw.features) ? FEATURES.filter(function (name) { return raw.features.indexOf(name) !== -1; }) : [],
       adblock: raw.adblock === true,
+      holdOnBreak: raw.holdOnBreak === true,
+      pausedUntil: status === 'disconnected' && raw.pausedUntil > 0 ? Number(raw.pausedUntil) : null,
+      tunnelUp: typeof raw.tunnelUp === 'boolean' ? raw.tunnelUp : null,
       bypassApps: normalizeBypassApps(raw.bypassApps),
       bypassRoute: raw.bypassRoute === true,
       networkType: networkType,
@@ -435,9 +444,11 @@
           case 'testServers':      // an app from before 1.1 knows only refreshServers
             return typeof android.testServers === 'function' ? android.testServers() : android.refreshServers();
           case 'setAdblock': return android.setAdblock(!!payload.enabled);
+          case 'setHoldOnBreak': return android.setHoldOnBreak(!!payload.enabled);
           case 'requestApps': return android.requestApps();   // answered by __strekozaOnApps
           case 'setBypassApps': return android.setBypassApps(!!payload.enabled, JSON.stringify(payload.ids));
           case 'addTile': return android.addTile();
+          case 'pause': return android.pause(payload.minutes);
           case 'openVpnSettings': return android.openVpnSettings();
           case 'copyReport': return android.copyReport();
           case 'bypassWhitelist': return android.bypassWhitelist();
@@ -519,6 +530,7 @@
     var active = fleet[0];       // the server in use or being tried
     var pinned = null;           // manual mode: the chosen fleet entry
     var tried = [];              // servers that failed in the current cycle
+    var pauseTimer = 0;
     var failoverArmed = query.demo === 'failover';
     // Why no server can answer: null | 'whitelist' | 'offline'
     var blocked = query.demo === 'whitelist' ? 'whitelist' : null;
@@ -540,6 +552,8 @@
       testing: false,
       features: query.features === undefined ? FEATURES : query.features.split(','),
       adblock: false,
+      holdOnBreak: false,
+      pausedUntil: null,
       bypassApps: { enabled: false, count: 0 },
       bypassRoute: query.bypass === '1',
       networkType: oneOf(NETWORK_TYPES, query.network) || 'cellular',
@@ -660,6 +674,8 @@
       stopTimers();
       active = server;
       state.status = 'connecting';
+      state.pausedUntil = null;
+      global.clearTimeout(pauseTimer);
       state.error = null;
       state.connectedSince = null;
       state.assignedIp = null;
@@ -727,7 +743,22 @@
       startCycle();
     }
 
+    function pause(minutes) {
+      if (state.status !== 'connecting' && state.status !== 'connected' && !state.pausedUntil) {
+        return;
+      }
+      disconnect();
+      state.pausedUntil = Date.now() + minutes * 60000;
+      pauseTimer = global.setTimeout(connect, minutes * 60000);
+      emit();
+    }
+
     function disconnect() {
+      global.clearTimeout(pauseTimer);
+      if (state.pausedUntil) {
+        state.pausedUntil = null;
+        emit();
+      }
       if (state.status !== 'connecting' && state.status !== 'connected') {
         return;
       }
@@ -861,6 +892,10 @@
       active = null;
     } else if (pin) {
       state.status = pin;
+      if (pin === 'disconnected' && query.pause) {
+        state.pausedUntil = Date.now() + Number(query.pause) * 60000;
+        pauseTimer = global.setTimeout(connect, Number(query.pause) * 60000);
+      }
     } else if (query.autoplay !== '0') {
       phaseTimer = global.setTimeout(function () {
         if (state.autoConnect && state.status === 'disconnected') {
@@ -887,11 +922,15 @@
           case 'setAdblock':
             state.adblock = payload.enabled;
             return emit();
+          case 'setHoldOnBreak':
+            state.holdOnBreak = payload.enabled;
+            return emit();
           case 'requestApps':
             global.setTimeout(function () { global.__strekozaOnApps(apps); }, 250);
             return undefined;
           case 'setBypassApps': return setBypassApps(payload);
           case 'addTile':
+          case 'pause': return pause(payload.minutes);
           case 'openVpnSettings':
           case 'copyReport': return undefined;
           case 'bypassWhitelist':
@@ -1040,6 +1079,9 @@
     setAdblock: function (enabled) {
       return call('setAdblock', { enabled: !!enabled });
     },
+    setHoldOnBreak: function (enabled) {
+      return call('setHoldOnBreak', { enabled: !!enabled });
+    },
     requestApps: requestApps,
     setBypassApps: function (enabled, ids) {
       if (!Array.isArray(ids) || !ids.every(function (id) { return typeof id === 'string'; })) {
@@ -1049,6 +1091,12 @@
     },
     addTile: function () {
       return call('addTile');
+    },
+    pause: function (minutes) {
+      if (!(minutes >= 1 && minutes <= 60)) {
+        return Promise.reject(new TypeError('minutes must be 1 to 60'));
+      }
+      return call('pause', { minutes: Math.round(minutes) });
     },
     openVpnSettings: function () {
       return call('openVpnSettings');

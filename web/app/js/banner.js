@@ -49,9 +49,9 @@
     ' vec2 p=(at-.5)*(uBox.xy+.7)+uBox.xy*.5-uBox.zw;',
     ' fold=vec3(0.);',
     ' wave(p,.150,vec2(4.3,.9),1.,0.);',
-    ' wave(p,.062,vec2(7.9,-1.5),1.63,1.);',
+    ' wave(p,.062,vec2(7.9,-1.5),1.42,1.);',
     ' wave(p,.040,vec2(2.1,4.2),.61,2.);',
-    ' wave(p,.016,vec2(15.,2.6),2.7,0.);',
+    ' wave(p,.016,vec2(15.,2.6),2.1,0.);',
     // Seen a little from the side and from above, so that the picture sways with the folds
     ' vec2 q=(p+fold.z*vec2(.36,.24)+uBox.zw)/uBox.xy;',
     ' vPicture=p*vec2(.66667,1.)+.5;vAt=q;vFold=fold;',
@@ -217,7 +217,7 @@
         level[key] += (mood[key] - level[key]) * Math.min(1, step * 1.2);
       });
       gust *= Math.exp(-step * 0.9);
-      phase += step * (0.6 + 0.85 * level.wind + 0.5 * gust);   // slow motion
+      phase += step * (0.32 + 0.36 * level.wind + 0.2 * swell);   // slow motion: a fold passes in nine seconds
       swell += (gust - swell) * Math.min(1, step * 2);
       open = Math.min(1, open + step / OPEN);
       paint();

@@ -37,6 +37,14 @@
     headlineB: byId('headline-b'),
     subline: byId('subline'),
     openWhitelist: byId('open-whitelist'),
+    openPause: byId('open-pause'),
+    endPause: byId('end-pause'),
+    pauseSheet: byId('pause-sheet'),
+    closePause: byId('close-pause'),
+    lengths: byId('lengths'),
+    pauseApps: byId('pause-apps'),
+    pauseAppsRow: byId('pause-apps-row'),
+    timerName: byId('timer-name'),
     stage: byId('stage'),
     dial: byId('dial'),
     pad: byId('pad'),
@@ -74,6 +82,8 @@
     auto: byId('auto'),
     adblockRow: byId('adblock-row'),
     adblock: byId('adblock'),
+    holdRow: byId('hold-row'),
+    hold: byId('hold'),
     openApps: byId('open-apps'),
     appsValue: byId('apps-value'),
     appsHint: byId('apps-hint'),
@@ -305,8 +315,11 @@
 
   function renderTimer() {
     var since = current && current.status === 'connected' ? current.connectedSince : null;
-    el.session.hidden = !since;
-    setText(el.timer, since ? Model.formatDuration(Date.now() - since) : '');
+    var until = current && current.status === 'disconnected' ? current.pausedUntil : null;
+    el.session.hidden = !since && !until;
+    setText(el.timerName, until ? 'Осталось' : 'Сессия');
+    setText(el.timer, since ? Model.formatDuration(Date.now() - since) :
+      until ? Model.formatDuration(until - Date.now() + 999).replace(/^00:/, '') : '');
   }
 
   var reached = { url: null, share: 0 };   // the part of the line that was cipher in this attempt
@@ -334,9 +347,10 @@
     if (scene) {
       scene.key(share);
     }
-    if (connected && !timerId) {
+    var ticking = connected || !!state.pausedUntil;
+    if (ticking && !timerId) {
       timerId = global.setInterval(renderTimer, 1000);
-    } else if (!connected && timerId) {
+    } else if (!ticking && timerId) {
       global.clearInterval(timerId);
       timerId = 0;
     }
@@ -362,6 +376,7 @@
 
   var renderAuto = createToggle(el.auto, 'autoConnect', VPN.setAutoConnect);
   var renderAdblock = createToggle(el.adblock, 'adblock', VPN.setAdblock);
+  var renderHold = createToggle(el.hold, 'holdOnBreak', VPN.setHoldOnBreak);
 
   function plural(n, one, few, many) {
     var tail = n % 100;
@@ -383,6 +398,8 @@
     renderAuto(state);
     el.adblockRow.hidden = !has('adblock');
     renderAdblock(state);
+    el.holdRow.hidden = !has('hold');
+    renderHold(state);
     el.openApps.hidden = !has('bypassApps');
     var apps = state.bypassApps;
     var direct = apps && apps.enabled ? apps.count : 0;
@@ -746,7 +763,7 @@
 
   function render(state, routeInfo) {
     var view = editingServer || state.status === 'setup' ? 'setup' : state.status === 'permission' ? 'permission' : 'tele';
-    var key = view === 'tele' ? state.status + (state.status === 'error' && state.error ? ' ' + state.error.code : '') : view;
+    var key = view === 'tele' ? state.status + (state.status === 'error' && state.error ? ' ' + state.error.code : state.pausedUntil ? ' pause' : '') : view;
     var changed = key !== headKey;
     headKey = key;
     var moving = routeInfo || lastRouteInfo;
@@ -775,10 +792,13 @@
     el.chip.className = 'chip' + (words.tone ? ' chip--' + words.tone : '');
     setText(el.chipText, words.chip);
     setDecoded(el.headlineA, words.a);
-    setDecoded(el.headlineB, words.b, 0.1);
+    setDecoded(el.headlineB, words.b, 0.06);
     setText(el.subline, words.sub);
     el.subline.hidden = !words.sub;
     el.openWhitelist.hidden = !words.help;
+    el.openPause.hidden = view !== 'tele' || state.status !== 'connected' || state.features.indexOf('pause') === -1;
+    el.endPause.hidden = view !== 'tele' || state.status !== 'disconnected' || !state.pausedUntil;
+    el.pauseAppsRow.hidden = state.features.indexOf('bypassApps') === -1;
 
     // Power switch
     var on = state.status === 'connected' || state.status === 'connecting';
@@ -972,6 +992,35 @@
   });
   el.adviceBtn.addEventListener('click', function () { setSheet('whitelist'); });
 
+  /* ---- Pause ------------------------------------------------------------------------------ */
+
+  el.lengths.addEventListener('click', function (event) {
+    var button = event.target.closest('[data-minutes]');
+    if (!button || debounced()) {
+      return;
+    }
+    setSheet(null);
+    VPN.haptic('tap');
+    if (current && current.status === 'connected') {
+      wish.ask();
+    }
+    follow(function () { return VPN.pause(Number(button.getAttribute('data-minutes'))); });
+  });
+
+  el.endPause.addEventListener('click', function () {
+    if (!debounced()) {
+      VPN.haptic('tap');
+      VPN.disconnect().catch(fail);
+    }
+  });
+
+  el.pauseApps.addEventListener('click', function () {
+    setSheet(null);
+    setPage('settings');
+    bypassApps.open(current && current.bypassApps);
+    setSheet('apps');
+  });
+
   /* ---- Pages ------------------------------------------------------------------------------ */
 
   var PAGES = { home: el.shell, servers: el.serversPage, settings: el.settingsPage };
@@ -1036,6 +1085,7 @@
   /* ---- Sheets ----------------------------------------------------------------------------- */
 
   var SHEETS = {
+    pause: { node: el.pauseSheet, opener: el.openPause, close: el.closePause },
     apps: { node: el.appsSheet, opener: el.openApps, close: el.closeApps },
     whitelist: { node: el.whitelistSheet, opener: el.openWhitelist, close: el.closeWhitelist }
   };

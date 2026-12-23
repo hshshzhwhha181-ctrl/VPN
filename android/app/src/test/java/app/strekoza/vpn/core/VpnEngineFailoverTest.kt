@@ -246,19 +246,24 @@ class VpnEngineFailoverTest {
         assertNull(engine.error)
         assertEquals(listOf("probe a", "probe b", "up a"), world.log.drop(8))
 
-        // The pause between whole cycles doubles from 5 s up to a minute.
-        settle(600_000)
+        // The pause between whole cycles doubles from 5 s up to a minute. A cycle that only asks
+        // the servers takes the 20 ms of the slower one.
+        settle(900_000)
         val pauses = ArrayList<Long>()
         for ((index, entry) in world.timeline.withIndex()) {
             if (entry.second == "probe a" && index > 0) pauses += entry.first - world.timeline[index - 1].first
         }
-        assertEquals(listOf(5_000L, 10_000, 20_000, 40_000, 60_000, 60_000), pauses.take(6))
-        assertTrue(pauses.drop(6).all { it == 60_000L })
-        assertTrue("every cycle tries both servers", world.timeline.count { it.second == "up b" } >= pauses.size)
+        assertEquals(listOf(5_000L, 10_000, 20_000, 40_000, 60_000, 60_000), pauses.take(6).map { it / 1_000 * 1_000 })
+        assertTrue(pauses.drop(6).all { it / 1_000 == 60L })
+        // Both are tried each time, but with nothing new to hope for not more often than every two minutes.
+        // (A try whose parameters are older than five minutes is two tunnels: before and after new ones.)
+        val tries = world.timeline.filter { it.second == "up b" }.map { it.first }.fold(emptyList<Long>()) { all, at -> if (all.isEmpty() || at - all.last() > 15_000) all + at else all }
+        assertTrue(world.timeline.count { it.second == "up a" } >= tries.size)
+        assertTrue("$tries", tries.takeLast(4).zipWithNext().all { (one, next) -> next - one in 120_000L..240_000L })
 
-        // One of them returns: the next cycle connects and the error is gone.
+        // One of them returns: the next attempt connects and the error is gone.
         world.server(b).alive = true
-        settle(100_000)
+        settle(200_000)
         assertEquals(Status.CONNECTED, engine.status)
         assertEquals(b, engine.activeUrl)
         assertNull(engine.error)
@@ -323,6 +328,7 @@ class VpnEngineFailoverTest {
     @Test
     fun onceConnectedTheTunnelIsHeldUpWhileEveryServerIsDown() = runTest {
         val world = world()
+        world.holdOnBreak = true
         world.server(a).latencyMs = 10
         world.server(b).latencyMs = 30
         val engine = fleet(world, a, b)
@@ -361,6 +367,7 @@ class VpnEngineFailoverTest {
     @Test
     fun retryByHandTakesTheHeldTunnelDownFirstAndHoldsItAgainAfterwards() = runTest {
         val world = world()
+        world.holdOnBreak = true
         world.server(a).latencyMs = 10
         world.server(b).latencyMs = 30
         val engine = fleet(world, a, b)
@@ -419,6 +426,7 @@ class VpnEngineFailoverTest {
     @Test
     fun liftingThePinDuringAPauseKeepsTheProtection() = runTest {
         val world = world()
+        world.holdOnBreak = true
         world.server(a).latencyMs = 10
         world.server(b).latencyMs = 30
         world.pinnedServer = a
@@ -463,6 +471,7 @@ class VpnEngineFailoverTest {
     @Test
     fun withoutNetworkNoServerIsBlamedAndNothingIsSwitched() = runTest {
         val world = world()
+        world.holdOnBreak = true
         world.server(a).latencyMs = 10
         world.server(b).latencyMs = 30
         val engine = fleet(world, a, b)
@@ -557,6 +566,7 @@ class VpnEngineFailoverTest {
     @Test
     fun pinnedServerIsTheOnlyOneEverUsed() = runTest {
         val world = world()
+        world.holdOnBreak = true
         world.server(a).latencyMs = 10
         world.server(b).latencyMs = 30
         val engine = fleet(world, a, b)

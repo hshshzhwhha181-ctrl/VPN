@@ -86,6 +86,7 @@ class VpnTileService : TileService() {
                 TileHint.NO_CONNECTION -> R.string.tile_no_connection
                 TileHint.OFFLINE -> R.string.tile_offline
                 TileHint.WHITELIST -> R.string.tile_whitelist
+                TileHint.PAUSE -> R.string.tile_pause
             }
         )
         // Before Android 10 a tile has one line of text, and it has to tell the truth as well.

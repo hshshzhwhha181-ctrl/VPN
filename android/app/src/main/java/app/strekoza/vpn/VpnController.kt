@@ -7,6 +7,7 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import app.strekoza.vpn.core.BakedConfig
 import app.strekoza.vpn.core.BypassApps
@@ -120,11 +121,13 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
     override var pinnedServer: String? by prefs::pinnedServer
     override var lastServer: String? by prefs::lastServer
     override var adblock: Boolean by prefs::adblock
+    override var pausedUntil: Long? by prefs::pausedUntil
     override var bypassApps: BypassApps by prefs::bypassApps
+    override var holdOnBreak: Boolean by prefs::holdOnBreak
 
     override val features: List<String>
         // Before Android 13 an app cannot offer its tile; the user finds it in the panel's own editor.
-        get() = listOfNotNull("adblock", "bypassApps", "tile".takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU }, "alwaysOn", "report")
+        get() = listOfNotNull("adblock", "bypassApps", "hold", "tile".takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU }, "alwaysOn", "report", "pause")
 
     override fun installed(packages: Set<String>): Set<String> = apps.installed(packages)
 
@@ -176,6 +179,20 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
     }
 
     override fun ownsVpnSlot(): Boolean = outside.allowed()
+
+    /**
+     * VpnService.isAlwaysOn() is, like protect(), a question to the system that needs no running
+     * service (see [OutsideTunnel]). VpnManagerService answers it only to the owner of a VPN that is
+     * up. Before Android 10 the setting itself is readable; it is not for apps that target 12+ on 12+.
+     */
+    override val alwaysOn: Boolean
+        get() = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) VpnService().isAlwaysOn
+            else Settings.Secure.getString(context.contentResolver, "always_on_vpn_app") == context.packageName
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Always-on state unknown", e)
+            false
+        }
 
     // ---- AmneziaWG backend --------------------------------------------------------------------
 

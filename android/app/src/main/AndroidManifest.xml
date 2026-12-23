@@ -9,8 +9,8 @@
          while the client waits in the background for a network that lets it through. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
-    <!-- Declared so the notification of that service can be shown on Android 13+. The app never asks for
-         it at runtime: the service works without it, the notification is just not displayed. -->
+    <!-- For the notification of that service on Android 13+. Asked for with the first pause; without
+         it everything works, the notification is just not displayed. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- "Приложения мимо VPN" lists what the launcher shows. Android 11+ hides other apps from

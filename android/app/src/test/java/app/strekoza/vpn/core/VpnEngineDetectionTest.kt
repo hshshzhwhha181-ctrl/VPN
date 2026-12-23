@@ -271,7 +271,7 @@ class VpnEngineDetectionTest {
 
     @Test
     fun withoutAnyNetworkEverythingStaysAndWaits() = runTest {
-        val (world, engine) = connected(visible = true) { appTraffic = 500 }
+        val (world, engine) = connected(visible = true) { appTraffic = 500; holdOnBreak = true }
         world.online = false
         engine.onNetworkChanged()
         settle(9_000)
@@ -316,7 +316,7 @@ class VpnEngineDetectionTest {
 
     @Test
     fun heldTunnelThatComesBackToLifeIsKept() = runTest {
-        val (world, engine) = connected(visible = true, a) { appTraffic = 500 }
+        val (world, engine) = connected(visible = true, a) { appTraffic = 500; holdOnBreak = true }
         world.server(a).apply { alive = false; apiUp = false }
         // Long enough for the pauses to have grown to a minute.
         settle(5 * 60_000)
@@ -358,7 +358,7 @@ class VpnEngineDetectionTest {
 
     @Test
     fun onlyServerIsNotRestartedOverAndOver() = runTest {
-        val (world, engine) = connected(visible = true, a) { appTraffic = 500 }
+        val (world, engine) = connected(visible = true, a) { appTraffic = 500; holdOnBreak = true }
         world.muteAfterHandshake = true
         settle(30 * 60_000)
         val restarts = world.log.count { it == "up a" }

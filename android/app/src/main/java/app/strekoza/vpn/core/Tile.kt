@@ -1,7 +1,7 @@
 package app.strekoza.vpn.core
 
 /** What the quick settings tile says below its name. */
-enum class TileHint { OFF, SETUP, PERMISSION, CONNECTING, CONNECTED, DISCONNECTING, NO_CONNECTION, OFFLINE, WHITELIST }
+enum class TileHint { OFF, SETUP, PERMISSION, CONNECTING, CONNECTED, DISCONNECTING, NO_CONNECTION, OFFLINE, WHITELIST, PAUSE }
 
 /** What a tap on the tile does. */
 enum class TileTap {
@@ -25,7 +25,7 @@ data class TileView(val lit: Boolean, val hint: TileHint, val tap: TileTap) {
         fun of(state: VpnState): TileView = when (state.status) {
             Status.SETUP -> TileView(lit = false, TileHint.SETUP, TileTap.OPEN_APP)
             Status.PERMISSION -> TileView(lit = false, TileHint.PERMISSION, TileTap.CONNECT)
-            Status.DISCONNECTED -> TileView(lit = false, TileHint.OFF, TileTap.CONNECT)
+            Status.DISCONNECTED -> TileView(lit = false, if (state.pausedUntil != null) TileHint.PAUSE else TileHint.OFF, TileTap.CONNECT)
             Status.CONNECTING -> TileView(lit = true, TileHint.CONNECTING, TileTap.DISCONNECT)
             Status.CONNECTED -> TileView(lit = true, TileHint.CONNECTED, TileTap.DISCONNECT)
             Status.DISCONNECTING -> TileView(lit = false, TileHint.DISCONNECTING, TileTap.CONNECT)

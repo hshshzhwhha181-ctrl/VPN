@@ -23,6 +23,12 @@ class TileTest {
     }
 
     @Test
+    fun aPauseIsNamedAndATapEndsIt() {
+        val paused = VpnState(Status.DISCONNECTED, pausedUntil = 1_000)
+        assertEquals(TileView(lit = false, TileHint.PAUSE, TileTap.CONNECT), TileView.of(paused))
+    }
+
+    @Test
     fun onlyAWorkingTunnelIsCalledConnected() {
         for (status in Status.entries) assertEquals("$status", status == Status.CONNECTED, TileView.of(VpnState(status)).hint == TileHint.CONNECTED)
     }

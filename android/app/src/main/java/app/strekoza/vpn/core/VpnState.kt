@@ -98,16 +98,28 @@ data class VpnState(
     /** Optional abilities of this build on this device; the UI hides the settings of the others. */
     val features: List<String> = emptyList(),
     val adblock: Boolean = false,
+    /** Whether an interrupted connection keeps the device cut off (the user's setting). */
+    val holdOnBreak: Boolean = false,
+    /**
+     * Whether a tunnel is up, working or not: the system shows its VPN key, and all traffic goes
+     * into it. With any other [status] than connected that means no internet for the other apps.
+     */
+    val tunnelUp: Boolean = false,
     val bypassApps: BypassInfo? = null,
     /** What the device is connected through, below the tunnel. */
     val networkType: NetworkType? = null,
     /** Only while [status] is connecting, and null even then while none of the steps is running. */
     val step: Step? = null,
+    /** The user has switched the VPN off until this time, epoch milliseconds; it comes back by itself. */
+    val pausedUntil: Long? = null,
 ) {
     val tunnelActive: Boolean get() = status == Status.CONNECTING || status == Status.CONNECTED
 
     /** The client is connected or keeps trying to be, without the user doing anything. */
     val tunnelWanted: Boolean get() = tunnelActive || (status == Status.ERROR && error?.retrying == true)
+
+    /** This app still has something to do for the user, now or when the pause is over. */
+    val needed: Boolean get() = tunnelWanted || pausedUntil != null
 
     /** Serialises to the contract shape. org.json escapes every string, so the result is a safe JS literal. */
     fun toJson(appVersion: String): JSONObject = JSONObject()
@@ -149,8 +161,11 @@ data class VpnState(
         .put("pingMs", pingMs ?: JSONObject.NULL)
         .put("pingAt", pingAt ?: JSONObject.NULL)
         .put("testing", testing)
+        .put("pausedUntil", pausedUntil ?: JSONObject.NULL)
         .put("features", JSONArray(features))
         .put("adblock", adblock)
+        .put("holdOnBreak", holdOnBreak)
+        .put("tunnelUp", tunnelUp)
         .put("bypassApps", bypassApps?.let { JSONObject().put("enabled", it.enabled).put("count", it.count) } ?: JSONObject.NULL)
         // No version of this client knows a way around a white list yet.
         .put("bypassRoute", false)
@@ -190,8 +205,13 @@ sealed interface Event {
     data class Pinged(val ms: Long?, val atMs: Long) : Event
     data class Testing(val running: Boolean) : Event
     data class AdblockChanged(val enabled: Boolean) : Event
+    data class HoldChanged(val enabled: Boolean) : Event
+    /** The tunnel's network interface came up or went down. */
+    data class TunnelUp(val up: Boolean) : Event
     data class BypassChanged(val apps: BypassInfo) : Event
     data class NetworkDescribed(val type: NetworkType?) : Event
+    /** A pause begins, or (null) the user does not want the VPN back. */
+    data class Paused(val untilMs: Long?) : Event
     data object Disconnecting : Event
     data object Disconnected : Event
     data class Failed(val error: VpnError) : Event
@@ -206,6 +226,7 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
         // These belong to the device, not to the server.
         features = state.features,
         adblock = state.adblock,
+        holdOnBreak = state.holdOnBreak,
         bypassApps = state.bypassApps,
         networkType = state.networkType,
     )
@@ -224,7 +245,7 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
 
     Event.SessionStarted ->
         if (state.status == Status.SETUP) state
-        else state.idle(Status.CONNECTING).copy(rxBytes = 0, txBytes = 0)
+        else state.idle(Status.CONNECTING).copy(rxBytes = 0, txBytes = 0, pausedUntil = null)
 
     Event.PermissionRequired ->
         if (state.status == Status.SETUP) state else state.idle(Status.PERMISSION)
@@ -256,9 +277,15 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
 
     is Event.AdblockChanged -> state.copy(adblock = event.enabled)
 
+    is Event.HoldChanged -> state.copy(holdOnBreak = event.enabled)
+
+    is Event.TunnelUp -> state.copy(tunnelUp = event.up)
+
     is Event.BypassChanged -> state.copy(bypassApps = event.apps)
 
     is Event.NetworkDescribed -> state.copy(networkType = event.type)
+
+    is Event.Paused -> state.copy(pausedUntil = event.untilMs)
 
     Event.Disconnecting ->
         if (state.tunnelActive || state.status == Status.ERROR) {

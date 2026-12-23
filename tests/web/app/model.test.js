@@ -105,6 +105,8 @@ test('seen: plain words without a tunnel, cipher step by step, nothing uncertain
   assert.deepEqual([past(3), past(0), past(3, false)], ['В туннеле', 'Сеть видит', 'Сеть видит']);
   assert.equal(seen({ status: 'error', error: { code: 'offline', message: '' } }).plain, 'ничего: интернета нет');
   assert.equal(seen({ status: 'error', error: { code: 'all_servers_down', message: '' } }), null);
+  assert.equal(seen({ status: 'error', error: { code: 'all_servers_down', message: '' }, tunnelUp: true }), null);
+  assert.equal(seen({ status: 'error', error: { code: 'all_servers_down', message: '' }, tunnelUp: false }).plain, 'какие сайты вы открываете');
 });
 
 test('arrange: a country is a group only when it has several cities', () => {
@@ -197,6 +199,8 @@ test('say: every status has its words', () => {
 });
 
 test('say: the route when it is known, the step only when the native reports one', () => {
+  const paused = say({ status: 'disconnected', pausedUntil: new Date(2026, 0, 2, 9, 5).getTime() }, { mouse: true });
+  assert.deepEqual([paused.chip, paused.a, paused.b, paused.sub], ['Пауза', 'Пауза.', 'Вернусь сам.', 'VPN включится в 9:05.']);
   assert.equal(say({ status: 'connected' }, { line: 'Швеция, Стокгольм' }).sub, 'Маршрут: Швеция, Стокгольм.');
   assert.equal(say({ status: 'connected' }).sub, 'Туннель работает.');
   assert.equal(say({ status: 'connecting' }).sub, 'Соединяюсь с сервером.');
@@ -211,6 +215,10 @@ test('say: errors promise a retry only when there is one', () => {
   assert.equal(error('no_handshake', { retrying: true }).b, 'Пробую снова.');
   assert.equal(error('all_servers_down', { retrying: true }).a, 'Серверы молчат.');
   assert.equal(error('no_handshake').look, 'error');
+  assert.equal(error('no_handshake', { retrying: true, tunnelUp: false }).sub, 'Текст. Пока интернет идёт без VPN.');
+  assert.equal(error('no_handshake', { retrying: true, tunnelUp: true }).sub, 'Текст. Интернет на паузе: включена защита при обрыве.');
+  assert.equal(error('no_handshake', { retrying: true }).sub, 'Текст.');
+  assert.equal(error('offline', { retrying: true, tunnelUp: false }).sub, 'Проверьте Wi-Fi или мобильную сеть.');
   assert.equal(error('offline', { retrying: true }).b, 'Жду сеть.');
   assert.equal(error('offline').b, 'Повторите.');
   // the headline has said "Нет интернета" already

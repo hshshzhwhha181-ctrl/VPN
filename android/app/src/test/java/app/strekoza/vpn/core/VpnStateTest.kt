@@ -139,8 +139,8 @@ class VpnStateTest {
         assertEquals(
             setOf(
                 "status", "error", "autoConnect", "connectedSince", "rxBytes", "txBytes", "lastHandshake", "server", "assignedIp",
-                "appVersion", "platform", "servers", "serverMode", "pingMs", "pingAt", "testing", "features", "adblock", "bypassApps",
-                "bypassRoute", "networkType", "step",
+                "appVersion", "platform", "servers", "serverMode", "pingMs", "pingAt", "testing", "pausedUntil", "features", "adblock", "bypassApps",
+                "holdOnBreak", "tunnelUp", "bypassRoute", "networkType", "step",
             ),
             json.keys().asSequence().toSet(),
         )
@@ -165,7 +165,7 @@ class VpnStateTest {
     fun jsonOfTheFieldsAddedInVersion11MatchesTheContract() {
         val fresh = VpnState(status = Status.DISCONNECTED).toJson("1.1.0")
         for (key in listOf("pingMs", "pingAt", "bypassApps", "networkType", "step")) assertTrue(key, fresh.has(key) && fresh.isNull(key))
-        for (key in listOf("testing", "adblock", "bypassRoute")) assertEquals(key, false, fresh.getBoolean(key))
+        for (key in listOf("testing", "adblock", "bypassRoute", "holdOnBreak", "tunnelUp")) assertEquals(key, false, fresh.getBoolean(key))
         assertEquals(0, fresh.getJSONArray("features").length())
 
         val json = idle.copy(features = listOf("adblock", "tile")).on(

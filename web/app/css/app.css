@@ -325,6 +325,50 @@ body {
   background: rgba(var(--rgb-accent), .4);
 }
 
+/* A small button beside the line about the route; its touch area is 44px high */
+.rest {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  margin-top: -5px;
+  padding: 0 13px;
+  border: 1px solid var(--c-line);
+  border-radius: 16px;
+  background: rgba(8, 10, 16, .72);
+  color: var(--c-text);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.rest[hidden] {
+  display: none;
+}
+
+.rest .icon {
+  width: 14px;
+  height: 14px;
+  margin-left: -3px;
+}
+
+.rest::before {
+  content: "";
+  position: absolute;
+  top: -7px;
+  right: -4px;
+  bottom: -7px;
+  left: -4px;
+}
+
+.rest:active {
+  border-color: rgba(var(--rgb-accent), .8);
+  background: rgba(var(--rgb-accent), .22);
+}
+
 /* ---- Stage: the dial and its button ---------------------------------------- */
 
 .stage {
@@ -1777,6 +1821,41 @@ body {
   display: grid;
   gap: 10px;
   margin-top: 22px;
+}
+
+/* ---- Sheet "Пауза" ----------------------------------------------------------- */
+
+.lengths {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin-top: 20px;
+}
+
+.length {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  padding: 18px 4px 16px;
+  border: 1px solid var(--c-line);
+  border-radius: 20px;
+  background: linear-gradient(160deg, rgba(41, 182, 246, .13), rgba(0, 0, 0, 0) 55%, rgba(255, 45, 70, .12));
+  color: var(--c-muted);
+  font-size: 13px;
+  touch-action: manipulation;
+}
+
+.length__n {
+  color: var(--c-text);
+  font-family: var(--font-display);
+  font-size: 32px;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.length:active {
+  border-color: var(--c-blue);
+  background: rgba(41, 182, 246, .2);
 }
 
 .noscript {

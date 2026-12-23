@@ -160,6 +160,9 @@ test('normalizeState: fills every field from an empty object', () => {
     step: null,
     features: [],
     adblock: false,
+    holdOnBreak: false,
+    pausedUntil: null,
+    tunnelUp: null,
     bypassApps: null,
     bypassRoute: false,
     networkType: null,
@@ -556,16 +559,17 @@ test('testServers: the new call where it exists, refreshServers otherwise', asyn
 test('adblock, apps past the VPN, tile and the way around reach the native', async () => {
   const { android } = fakeAndroid({});
   const calls = [];
-  for (const name of ['setAdblock', 'setBypassApps', 'addTile', 'bypassWhitelist']) {
+  for (const name of ['setAdblock', 'setHoldOnBreak', 'setBypassApps', 'addTile', 'bypassWhitelist']) {
     android[name] = (...args) => { calls.push([name, ...args]); };
   }
   const { VPN } = boot({ StrekozaAndroid: android });
   await VPN.setAdblock(1);
+  await VPN.setHoldOnBreak(true);
   await VPN.setBypassApps(true, ['ru.example.bank']);
   await VPN.setBypassApps(false, []);
   await VPN.addTile();
   await VPN.bypassWhitelist();
-  assert.deepEqual(calls, [['setAdblock', true], ['setBypassApps', true, '["ru.example.bank"]'], ['setBypassApps', false, '[]'], ['addTile'], ['bypassWhitelist']]);
+  assert.deepEqual(calls, [['setAdblock', true], ['setHoldOnBreak', true], ['setBypassApps', true, '["ru.example.bank"]'], ['setBypassApps', false, '[]'], ['addTile'], ['bypassWhitelist']]);
   await assert.rejects(VPN.setBypassApps(true, 'ru.example.bank'));
   await assert.rejects(VPN.setBypassApps(true, [7]));
 
@@ -603,7 +607,7 @@ test('demo back end: live ping, features, ping test and up to ten servers', asyn
   assert.equal(state.servers.length, 10);
   assert.equal(typeof state.pingMs, 'number');
   assert.equal(typeof state.pingAt, 'number');
-  assert.deepEqual(plain(state.features), ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report']);
+  assert.deepEqual(plain(state.features), ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report', 'hold', 'pause']);
   assert.equal((await boot({}, '?servers=99').VPN.getState()).servers.length, 10);
   assert.deepEqual(plain((await boot({}, '?features=adblock').VPN.getState()).features), ['adblock']);
 
@@ -619,6 +623,30 @@ test('demo back end: live ping, features, ping test and up to ten servers', asyn
   assert.ok(apps.length > 8 && apps.some((app) => app.recommended));
   await VPN.setBypassApps(true, [apps[0].id]);
   assert.deepEqual(plain((await VPN.getState()).bypassApps), { enabled: true, count: 1 });
+});
+
+test('pause: minutes go to the native, nonsense does not; the demo shows until when', async () => {
+  const calls = [];
+  const android = { getState: () => '{"status":"connected","platform":"android"}', pause: (minutes) => calls.push(minutes) };
+  const real = boot({ StrekozaAndroid: android }, '').VPN;
+  await real.pause(15);
+  for (const wrong of [0, 61, NaN, undefined]) await assert.rejects(real.pause(wrong), { name: 'TypeError' });
+  assert.deepEqual(calls, [15]);
+
+  const { VPN } = boot({}, '?state=connected');
+  await VPN.pause(5);
+  await new Promise((resolve) => { setTimeout(resolve, 1500); });
+  const paused = await VPN.getState();
+  assert.equal(paused.status, 'disconnected');
+  assert.ok(Math.abs(paused.pausedUntil - Date.now() - 5 * 60000) < 3000);
+  await VPN.disconnect();
+  assert.equal((await VPN.getState()).pausedUntil, null);
+});
+
+test('normalizeState: a pause belongs to the disconnected state only', () => {
+  assert.equal(normalizeState({ status: 'disconnected', pausedUntil: 1700000000000 }).pausedUntil, 1700000000000);
+  assert.equal(normalizeState({ status: 'connecting', pausedUntil: 1700000000000 }).pausedUntil, null);
+  for (const nonsense of [null, 'soon', -5, {}]) assert.equal(normalizeState({ status: 'disconnected', pausedUntil: nonsense }).pausedUntil, null);
 });
 
 test('demo back end: white list and offline, the way around only when asked for', async () => {

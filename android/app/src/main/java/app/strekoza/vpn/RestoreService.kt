@@ -41,7 +41,8 @@ import kotlinx.coroutines.launch
  * operator's white list lasts for hours, and the app promises to connect by itself when it is over.
  * There is no time limit, because giving up in silence would break that promise. The notification
  * says what is being waited for and has a button that ends it. No wake lock is held: a sleeping
- * phone goes on sleeping, and the next attempt is made when it wakes up.
+ * phone goes on sleeping, and the next attempt is made when it wakes up. A pause the user has asked
+ * for ([app.strekoza.vpn.core.VpnEngine.pause]) is spent in the same way.
  *
  * Why a foreground service: since Android 8 a process started by a broadcast may not start
  * ordinary services, and GoBackend starts its VpnService with a plain startService(). Right after
@@ -78,7 +79,15 @@ class RestoreService : Service() {
             vpn.waiting.collect { reason ->
                 val before = waiting
                 waiting = reason
-                if (reason != null) enterForeground() else if (before != null) leaveForeground()
+                when {
+                    reason != null -> enterForeground()
+                    // The pause is over, but its end is not the connection yet.
+                    before == WaitReason.PAUSE && vpn.state.value.tunnelWanted -> {
+                        enterForeground()
+                        restore(afterKill = false)
+                    }
+                    before != null -> leaveForeground()
+                }
             }
         }
     }
@@ -87,8 +96,12 @@ class RestoreService : Service() {
         if (intent?.action == ACTION_STOP) {
             vpn.disconnect()
             // With nothing to disconnect there will be no change of state to end this service.
-            if (!vpn.state.value.tunnelWanted) stopSelf()
+            if (!vpn.state.value.needed) stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_CONNECT) {
+            vpn.connect()
+            return START_STICKY
         }
         // Android hands over a request the killed process did not get to: that one means "restore".
         val afterKill = intent == null || (intent.action == ACTION_KEEP && !keptByThisProcess)
@@ -97,20 +110,24 @@ class RestoreService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        restore(afterKill)
+        return START_STICKY
+    }
+
+    private fun restore(afterKill: Boolean) {
         restoring++
         scope.launch {
             vpn.restoreAfterBoot(RESTORE_TIMEOUT_MS, afterKill)
             restoring--
             leaveForeground()
         }
-        return START_STICKY
     }
 
     /** Unless there still is a reason to stay. */
     private fun leaveForeground() {
         if (restoring > 0 || waiting != null) return
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        if (!vpn.state.value.tunnelWanted) stopSelf()
+        if (!vpn.state.value.needed) stopSelf()
     }
 
     override fun onDestroy() {
@@ -148,6 +165,7 @@ class RestoreService : Service() {
             WaitReason.WHITELIST -> R.string.notif_whitelist_title to R.string.notif_whitelist_text
             WaitReason.OFFLINE -> R.string.notif_offline_title to R.string.notif_offline_text
             WaitReason.SERVERS -> R.string.notif_servers_title to R.string.notif_servers_text
+            WaitReason.PAUSE -> R.string.notif_pause_title to R.string.notif_pause_text
             null -> R.string.app_name to R.string.notif_restore_text
         }
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -160,13 +178,21 @@ class RestoreService : Service() {
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
+        val pausedUntil = vpn.state.value.pausedUntil
+        if (waiting == WaitReason.PAUSE && pausedUntil != null) {
+            builder.setWhen(pausedUntil).setShowWhen(true).setUsesChronometer(true).setChronometerCountDown(true)
+            builder.addAction(0, getString(R.string.notif_connect), request(ACTION_CONNECT))
+        }
         if (waiting != null) {
-            val stop = PendingIntent.getService(this, 0, Intent(this, RestoreService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
+            val stop = getString(if (waiting == WaitReason.PAUSE) R.string.notif_stay_off else R.string.notif_stop)
             // Like the tile: switching the VPN off is not for anybody who picks up the locked phone.
-            builder.addAction(NotificationCompat.Action.Builder(0, getString(R.string.notif_stop), stop).setAuthenticationRequired(true).build())
+            builder.addAction(NotificationCompat.Action.Builder(0, stop, request(ACTION_STOP)).setAuthenticationRequired(true).build())
         }
         return builder.build()
     }
+
+    private fun request(action: String): PendingIntent =
+        PendingIntent.getService(this, 0, Intent(this, RestoreService::class.java).setAction(action), PendingIntent.FLAG_IMMUTABLE)
 
     companion object {
         private const val TAG = "Strekoza/Restore"
@@ -179,6 +205,9 @@ class RestoreService : Service() {
 
         /** The button of the notification: stop waiting. */
         private const val ACTION_STOP = "app.strekoza.vpn.action.STOP"
+
+        /** The other button during a pause: end it now. */
+        private const val ACTION_CONNECT = "app.strekoza.vpn.action.CONNECT"
 
         /**
          * The user has switched the VPN on without opening the app, so nothing but the open quick

@@ -27,8 +27,8 @@
   /* ---- Letters that settle ----------------------------------------------------- */
 
   var STEP = 0.045;              // s between two digits in one place
-  var FIRST = 0.12;              // s until the first letter settles
-  var SPREAD = 0.4;              // s from the first letter to the last
+  var FIRST = 0.06;              // s until the first letter settles
+  var SPREAD = 0.26;             // s from the first letter to the last
 
   // When letter `index` of `count` settles
   function settleTime(index, count) {

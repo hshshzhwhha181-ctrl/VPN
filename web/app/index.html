@@ -37,6 +37,11 @@
         <div class="head__more">
           <p class="subline" id="subline">Трафик идёт напрямую.</p>
           <button class="help" id="open-whitelist" type="button" aria-label="Что такое белый список" aria-haspopup="dialog" hidden>?</button>
+          <button class="rest" id="open-pause" type="button" aria-haspopup="dialog" hidden>
+            <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-pause"></use></svg>
+            Пауза
+          </button>
+          <button class="rest" id="end-pause" type="button" hidden>Не включать</button>
         </div>
       </section>
 
@@ -78,7 +83,7 @@
               <dd class="wire"><span class="sr-only" id="wire-words"></span><span class="wire__line" id="wire" aria-hidden="true"></span></dd>
             </div>
             <div class="tele__time" id="session" hidden>
-              <dt class="tele__name">Сессия</dt>
+              <dt class="tele__name" id="timer-name">Сессия</dt>
               <dd class="tele__value num" id="timer"></dd>
             </div>
           </dl>
@@ -143,6 +148,14 @@
         <span class="switch__track"></span>
         <span class="switch__text">Блокировать рекламу
           <span class="option__hint">Через DNS AdGuard. Часть рекламы внутри приложений останется.</span>
+        </span>
+      </label>
+
+      <label class="switch option" id="hold-row" hidden>
+        <input type="checkbox" role="switch" id="hold">
+        <span class="switch__track"></span>
+        <span class="switch__text">Защита при обрыве
+          <span class="option__hint">Если VPN прервётся, интернет остановится, пока связь не вернётся.</span>
         </span>
       </label>
 
@@ -250,6 +263,27 @@
     <p class="servers__note">Некоторые приложения всё равно замечают включённый VPN.</p>
     <div class="apps__done">
       <button class="btn btn--primary btn--block" id="apps-done" type="button">Готово</button>
+    </div>
+  </section>
+
+  <section class="sheet whitelist" id="pause-sheet" role="dialog" aria-modal="true" aria-labelledby="pause-title" tabindex="-1">
+    <div class="sheet__handle"></div>
+    <header class="sheet__head">
+      <h2 class="sheet__title" id="pause-title">Пауза</h2>
+      <button class="btn btn--ghost btn--icon" id="close-pause" type="button" aria-label="Закрыть">
+        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-close"></use></svg>
+      </button>
+    </header>
+    <div class="whitelist__text">
+      <p>Банк или Госуслуги не открываются с VPN? Он выключится на время и включится сам.</p>
+    </div>
+    <div class="lengths" id="lengths">
+      <button class="length" type="button" data-minutes="5"><span class="length__n num">5</span> минут</button>
+      <button class="length" type="button" data-minutes="15"><span class="length__n num">15</span> минут</button>
+      <button class="length" type="button" data-minutes="60"><span class="length__n num">60</span> минут</button>
+    </div>
+    <div class="whitelist__actions" id="pause-apps-row">
+      <button class="btn btn--ghost btn--block" id="pause-apps" type="button">Всегда пускать их мимо VPN</button>
     </div>
   </section>
 

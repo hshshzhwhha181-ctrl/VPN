@@ -44,6 +44,9 @@ enum class ErrorCode(val code: String) {
 
 /** Why the client is waiting for a connection, as told outside of the app. */
 enum class WaitReason {
+    /** The user has asked for a break; see [VpnEngine.pause]. */
+    PAUSE,
+
     OFFLINE,
     WHITELIST,
 

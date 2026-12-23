@@ -11,6 +11,10 @@
     <string name="notif_servers_title">Нет связи с сервером</string>
     <string name="notif_servers_text">Пробуем подключиться снова.</string>
     <string name="notif_stop">Не ждать</string>
+    <string name="notif_pause_title">VPN на паузе</string>
+    <string name="notif_pause_text">Включится сам, когда время выйдет.</string>
+    <string name="notif_connect">Включить сейчас</string>
+    <string name="notif_stay_off">Не включать</string>
 
     <!-- Quick settings tile. The hints below its name have room for about 18 characters. -->
     <string name="tile_label">Стрекоза VPN</string>
@@ -23,6 +27,7 @@
     <string name="tile_no_connection">Нет связи</string>
     <string name="tile_offline">Нет интернета</string>
     <string name="tile_whitelist">Белый список</string>
+    <string name="tile_pause">Пауза</string>
     <string name="tile_added">Кнопка добавлена в шторку</string>
     <string name="tile_already_added">Кнопка уже есть в шторке</string>
     <string name="tile_add_failed">Не получилось. Откройте шторку, нажмите на карандаш и перетащите кнопку «Стрекоза VPN».</string>

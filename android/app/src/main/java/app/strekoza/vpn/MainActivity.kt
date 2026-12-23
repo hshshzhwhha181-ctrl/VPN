@@ -1,17 +1,20 @@
 package app.strekoza.vpn
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.StatusBarManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
@@ -61,11 +64,15 @@ class MainActivity : ComponentActivity() {
 
     private var webView: WebView? = null
     private var pageReady = false
+    private var pageReadyAt = 0L
 
     private val consentLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             vpn.onConsentResult(result.resultCode == RESULT_OK)
         }
+
+    // Whatever the answer is, the VPN works the same.
+    private val notificationsLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(SystemBarStyle.dark(Color.TRANSPARENT), SystemBarStyle.dark(Color.TRANSPARENT))
@@ -250,6 +257,7 @@ class MainActivity : ComponentActivity() {
 
         override fun onPageFinished(view: WebView, url: String) {
             pageReady = true
+            pageReadyAt = SystemClock.uptimeMillis()
             pushState(vpn.state.value)
             maybeAskForConsent()
         }
@@ -302,6 +310,20 @@ class MainActivity : ComponentActivity() {
 
     fun haptic(effect: Int) {
         webView?.performHapticFeedback(effect)
+    }
+
+    /**
+     * The notification counts the minutes of a pause and can end it. Asked for with the first pause
+     * and not before, when it is plain what for; after two refusals the system asks no more.
+     */
+    fun askForNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        try {
+            notificationsLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "The system does not ask for notifications", e)
+        }
     }
 
     fun copyReport() {
@@ -379,7 +401,8 @@ class MainActivity : ComponentActivity() {
     private fun maybeAskForConsent() {
         if (!pageReady || !vpn.takeConsentRequest()) return
         lifecycleScope.launch {
-            delay(CONSENT_DELAY_MS)
+            // Whoever has pressed the button on a page that has long been there is not kept waiting.
+            delay(CONSENT_DELAY_MS - (SystemClock.uptimeMillis() - pageReadyAt))
             withResumed { launchConsentDialog() }
         }
     }

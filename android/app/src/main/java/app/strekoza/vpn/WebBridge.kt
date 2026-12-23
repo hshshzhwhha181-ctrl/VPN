@@ -63,6 +63,11 @@ class WebBridge(private val activity: MainActivity, private val vpn: VpnEngine) 
         vpn.setAdblock(enabled)
     }
 
+    @JavascriptInterface
+    fun setHoldOnBreak(enabled: Boolean) {
+        vpn.setHoldOnBreak(enabled)
+    }
+
     /** Answered with `window.__strekozaOnApps([{ id, label, recommended, selected }])`. */
     @JavascriptInterface
     fun requestApps() {
@@ -80,6 +85,13 @@ class WebBridge(private val activity: MainActivity, private val vpn: VpnEngine) 
     @JavascriptInterface
     fun addTile() {
         activity.runOnUiThread { activity.addTile() }
+    }
+
+    /** Switches the VPN off for so many minutes. */
+    @JavascriptInterface
+    fun pause(minutes: Int) {
+        vpn.pause(minutes * 60_000L)
+        activity.runOnUiThread { activity.askForNotifications() }
     }
 
     /** Puts the diagnostic report on the clipboard; see [Report]. */

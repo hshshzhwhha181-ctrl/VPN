@@ -36,6 +36,7 @@
     'key': '<circle cx="8" cy="15.5" r="4"/><path d="M11 12.5L20 3.5M16.5 7l2.5 2.5M14 9.5l2 2"/>',
     'server': '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M7 7.5h.01M7 16.5h.01M11 7.5h6M11 16.5h6"/>',
     'globe': '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.9 3.2 2.9 14.8 0 18M12 3c-2.9 3.2-2.9 14.8 0 18"/>',
+    'pause': '<path d="M9 6v12M15 6v12"/>',
     'clock': '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.2 2"/>',
     'bolt': '<path d="M13 3L5 14h6l-1 7 8-11h-6z"/>',
     'alert': '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',

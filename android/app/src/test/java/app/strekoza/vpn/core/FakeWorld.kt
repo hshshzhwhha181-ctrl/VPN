@@ -57,7 +57,13 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
     override var pinnedServer: String? = null
     override var lastServer: String? = null
     override var adblock = false
+    override var pausedUntil: Long? = null
     override var bypassApps = BypassApps()
+    override var holdOnBreak = false
+
+    /** "Always-on VPN" in the system settings; the system says so only while a tunnel is up. */
+    var systemAlwaysOn = false
+    override val alwaysOn: Boolean get() = systemAlwaysOn && tunnelIsUp
     override val features = listOf("adblock", "bypassApps")
     override var online = true
     override var networkType: NetworkType? = NetworkType.WIFI
@@ -127,6 +133,9 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
 
     /** False when the servers cannot be pinged past the tunnel. */
     var canPingOutside = true
+
+    /** Something on the way takes every TCP connection, but does not speak for the servers. */
+    var pingsAnsweredByOthers = false
     val serverPings = ArrayList<String>()
 
     /** Round trip through the tunnel. */
@@ -156,7 +165,8 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
 
     private val servers = LinkedHashMap<String, FakeServer>()
     private var upAt = 0L
-    private var lastHandshake: Long? = null
+    var lastHandshake: Long? = null
+        private set
     private var countedUntil = 0L
     private var keepaliveAt = 0L
     private var unansweredSince: Long? = null
@@ -276,6 +286,7 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         serverPings += url
         if (!canPingOutside) return Ping.Unmeasured
         if (!online) return Ping.Silent
+        if (pingsAnsweredByOthers) return Ping.Answered(5)
         if (!server.apiUp) {
             delay(timeoutMs.toLong())
             return Ping.Silent

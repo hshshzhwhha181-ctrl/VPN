@@ -540,6 +540,7 @@ class VpnEngineTest {
     @Test
     fun deadTunnelIsRestartedThenReenrolledThenRetriedWithBackoff() = runTest {
         val world = world()
+        world.holdOnBreak = true
         val engine = connectedEngine(world)
         val firstConnectedSince = engine.state.value.connectedSince
         world.clearHistory()
@@ -588,6 +589,7 @@ class VpnEngineTest {
     @Test
     fun revokingTheHeldTunnelDuringARetryPauseEndsTheSession() = runTest {
         val world = world()
+        world.holdOnBreak = true
         val engine = connectedEngine(world)
         world.serverAlive = false
         world.enrollFailure = VpnFailure(ErrorCode.NETWORK, retryable = true)
@@ -623,6 +625,7 @@ class VpnEngineTest {
     @Test
     fun withoutAnyNetworkTheTunnelIsLeftAloneAndRecoversByItself() = runTest {
         val world = world()
+        world.holdOnBreak = true
         val engine = connectedEngine(world)
         world.clearHistory()
 

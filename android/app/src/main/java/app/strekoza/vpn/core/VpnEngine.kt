@@ -64,6 +64,18 @@ interface VpnPlatform {
     /** The applications the user lets past the tunnel. */
     var bypassApps: BypassApps
 
+    /** When a pause ends, epoch milliseconds; it outlives the process. See [VpnEngine.pause]. */
+    var pausedUntil: Long?
+
+    /** Whether an interrupted connection keeps the device cut off until it is back (see [VpnEngine]). */
+    var holdOnBreak: Boolean
+
+    /**
+     * Whether "Always-on VPN" of the system settings is switched on for this app. The system tells
+     * that only to an app whose tunnel is up; without one the answer is no.
+     */
+    val alwaysOn: Boolean
+
     /** What this device can do beyond the basics, in the words of [VpnState.features]. */
     val features: List<String>
 
@@ -192,6 +204,9 @@ class VpnEngine(
 
     /** Announces changed settings to the session once the user has stopped changing them. */
     private var settling: Job? = null
+
+    /** Waits for the end of the pause. */
+    private var pausing: Job? = null
     private var identity: KeyPair? = null
     private var activeUrl: String? = null
 
@@ -233,6 +248,19 @@ class VpnEngine(
     /** Set while the tunnel that is up replaced another one moments before; see the REVOKED handling in runTunnel. */
     private var restartedAtUptime: Long? = null
 
+    /** [VpnPlatform.alwaysOn] at the end of the last tunnel. */
+    private var alwaysOn = false
+
+    /**
+     * Whether an interruption is covered by a tunnel that leads nowhere: because the user wants
+     * that, or because the system has been told to do without any other way. A session that has not
+     * connected yet has nothing to cover.
+     */
+    private val holding: Boolean get() = lastGood != null && (platform.holdOnBreak || alwaysOn)
+
+    /** The network (see [networkChanges]) on which a server's port answered and the server did not. */
+    private var misleadingNetwork: Int? = null
+
     /** When the system last took a tunnel away. The session may get to read of it seconds later. */
     @Volatile
     private var revokedAtUptime = 0L
@@ -260,8 +288,10 @@ class VpnEngine(
             serverMode = if (pinnedServer() != null) ServerMode.MANUAL else ServerMode.AUTO,
             features = platform.features,
             adblock = platform.adblock,
+            holdOnBreak = platform.holdOnBreak,
             bypassApps = platform.bypassApps.let { BypassInfo(it.enabled, it.packages.size) },
             networkType = platform.networkType,
+            pausedUntil = platform.pausedUntil.takeIf { pauseLeftMs() > 0 },
         )
     )
     val state: StateFlow<VpnState> = _state.asStateFlow()
@@ -277,6 +307,8 @@ class VpnEngine(
             publishServers()
         }
         command { showBypass() }
+        // One that has ended meanwhile is up to [autoStart]: only that knows that a VPN may be started now.
+        if (pauseLeftMs() > 0) watchPause()
         scope.launch {
             combine(state, visible) { state, visible -> visible && state.status == Status.CONNECTED }
                 .distinctUntilChanged()
@@ -295,7 +327,43 @@ class VpnEngine(
     /** The user asked to disconnect. This sticks, across reboots, until the user connects again. */
     fun disconnect(): Job = command {
         platform.userDisconnected = true
+        endPause()
         stopSession()
+    }
+
+    /**
+     * Takes the VPN down for [ms] and brings it back by itself: some apps refuse to work while any
+     * VPN is on, and a VPN that was switched off for one of them is easily forgotten. The end is
+     * kept as a time of day, so it holds across a restart of the process and of the device, and
+     * it comes about even when in-app auto-connect is off. Connecting or disconnecting ends a pause.
+     */
+    fun pause(ms: Long): Job = command {
+        if (!_state.value.needed) return@command
+        val until = platform.wallMs() + ms.coerceIn(1, MAX_PAUSE_MS)
+        platform.pausedUntil = until
+        // Before anything else, so that nobody takes this process for one that is not needed any more.
+        dispatch(Event.Paused(until))
+        if (sessionActive.value || _state.value.status != Status.DISCONNECTED) stopSession()
+        watchPause()
+    }
+
+    private fun watchPause() {
+        pausing?.cancel()
+        pausing = scope.launch {
+            // The clock of delay() stands still while the device sleeps.
+            while (true) delay(minOf(pauseLeftMs().takeIf { it > 0 } ?: break, PAUSE_CHECK_MS))
+            command { if (platform.pausedUntil != null) startSession(userInitiated = false) }
+        }
+    }
+
+    /** Zero as well when somebody has turned back the clock: no pause is longer than [MAX_PAUSE_MS]. */
+    private fun pauseLeftMs(): Long = platform.pausedUntil?.let { it - platform.wallMs() }?.takeIf { it in 1..MAX_PAUSE_MS } ?: 0
+
+    private fun endPause() {
+        pausing?.cancel()
+        pausing = null
+        if (platform.pausedUntil != null) platform.pausedUntil = null
+        if (_state.value.pausedUntil != null) dispatch(Event.Paused(null))
     }
 
     fun setAutoConnect(enabled: Boolean): Job = command {
@@ -400,6 +468,13 @@ class VpnEngine(
         settle(quietMs = 0)
     }
 
+    /** Switches the protection during a break. Switched off in the middle of one, it ends at once. */
+    fun setHoldOnBreak(enabled: Boolean): Job = command {
+        platform.holdOnBreak = enabled
+        dispatch(Event.HoldChanged(enabled))
+        settle(quietMs = 0)
+    }
+
     /**
      * Sets which applications bypass the tunnel. A running tunnel is restarted, but not before the
      * user has stopped choosing for a moment: a list is ticked one entry at a time.
@@ -415,21 +490,25 @@ class VpnEngine(
      * the user has not disconnected by hand. Called when the UI appears and after boot.
      */
     fun autoStart(): Job = command {
+        if (pauseLeftMs() > 0) return@command
         val waitingForUser = _state.value.status == Status.PERMISSION && platform.consentPrompted
         if (wantsAutoConnect() && !waitingForUser) startSession(userInitiated = false)
     }
 
-    /** Whether a reboot or app update should bring the tunnel back. Safe to call from any thread. */
+    /**
+     * Whether a reboot or app update should bring the tunnel back, now or at the end of a pause.
+     * Safe to call from any thread.
+     */
     fun wantsAutoConnect(): Boolean =
-        platform.autoConnect && !platform.userDisconnected && rootServers().isNotEmpty()
+        ((platform.autoConnect && !platform.userDisconnected) || platform.pausedUntil != null) && rootServers().isNotEmpty()
 
     /**
      * The system started the VPN service on its own: the user enabled "Always-on VPN" for this
      * app in the system settings, or Android restarted the service after killing the process.
      * Both are explicit, system-level wishes for the tunnel to be up, so this connects even when
-     * in-app auto-connect is off.
+     * in-app auto-connect is off. Only a pause is a later and more explicit wish.
      */
-    fun onAlwaysOnTriggered(): Job = command { startSession(userInitiated = false) }
+    fun onAlwaysOnTriggered(): Job = command { if (pauseLeftMs() == 0L) startSession(userInitiated = false) }
 
     fun onConsentResult(granted: Boolean): Job = command {
         if (granted) startSession(userInitiated = true)
@@ -469,21 +548,24 @@ class VpnEngine(
     val consentRequested: StateFlow<Boolean> = _consentRequested.asStateFlow()
 
     /**
-     * Whether the process has to be kept: the client is connected, or keeps trying to be. It starts
+     * Whether the process has to be kept: the client is connected, keeps trying to be, or will be after a pause. It starts
      * with the first time that is so, however late the collector comes. Before that there is nothing
      * to say: a process that has just been started says "no" only because it did nothing yet, and
      * acting on that would put an end to whatever Android has started it for.
      */
-    val wanted: Flow<Boolean> = state.map { it.tunnelWanted }.distinctUntilChanged().dropWhile { !it }
+    val wanted: Flow<Boolean> = state.map { it.needed }.distinctUntilChanged().dropWhile { !it }
 
     /**
      * Set while the client keeps trying to connect with no tunnel up and nobody looking at the app.
      * Android sees an idle process then: within a minute it stops its services, may freeze it, and
      * would refuse to start the VPN service once there is something to connect to. Whoever collects
      * this has to prevent that (see RestoreService). The value stays the same during an attempt.
+     * A pause is the same kind of waiting, except that it ends with the attempt.
      */
     val waiting: Flow<WaitReason?> =
-        combine(stranded, visible) { reason, visible -> reason.takeUnless { visible } }.distinctUntilChanged()
+        combine(stranded, visible, state) { reason, visible, state ->
+            (if (state.pausedUntil != null) WaitReason.PAUSE else reason).takeUnless { visible }
+        }.distinctUntilChanged()
 
     /** Claims the pending consent request; true for exactly one caller. */
     fun takeConsentRequest(): Boolean = _consentRequested.compareAndSet(expect = true, update = false)
@@ -905,10 +987,10 @@ class VpnEngine(
         val candidates = if (cooling.size == before.size) before else before.filter { it.url !in cooling }
         val answering = before.filter { record(it.url).reachable == true }.mapTo(HashSet()) { it.url }
         if (!reuseProbes || !candidates.all { record(it.url).probedWithin(PROBE_REUSE_MS, now) }) probe(candidates)
-        silentRounds = if (heardFromServers) 0 else silentRounds + 1
-
         val known = knownServers()
         if (sparing() && known.none { record(it.url).reachable == true && it.url !in answering }) return emptyList()
+        // Only the rounds that try something take turns.
+        silentRounds = if (heardFromServers) 0 else silentRounds + 1
         val current = lastGood?.let { good -> known.firstOrNull { it.url == good.url } }
         if (current != null && platform.online && waitingForInternet()) return listOf(current)
         val ownKey = loadIdentity().publicKey.toBase64()
@@ -942,16 +1024,20 @@ class VpnEngine(
 
     /**
      * Whether this round may only look, and not start a tunnel unless a server answers that did not
-     * answer before. While a tunnel without an answer is up, no other app gets through either. With
-     * the user looking at this app that is the price of an attempt. But [waiting] goes on for hours,
+     * answer before. While a tunnel without an answer is up, no other app gets through either, and
+     * the system shows its VPN key for a connection there is not. But [waiting] goes on for hours,
      * and the sites that do work, if only those of a white list, have to keep working. So the
-     * attempts without any new hope get rarer in the background; a new network starts them over.
+     * attempts without any new hope get rarer; a new network starts them over, and so does the user.
      */
     private fun sparing(): Boolean {
         val reason = stranded.value
-        if (uiVisible || reason == null || vainRounds == 0) return false
+        if (reason == null || vainRounds == 0) return false
         // What lets nobody through to the servers' web ports will not let a tunnel through.
-        val pause = if (reason == WaitReason.WHITELIST) UNSEEN_PAUSE_MAX_MS else unseenPause.delayMs(vainRounds - 1)
+        val pause = when {
+            reason == WaitReason.WHITELIST -> UNSEEN_PAUSE_MAX_MS
+            uiVisible -> minOf(unseenPause.delayMs(vainRounds - 1), SEEN_PAUSE_MAX_MS)
+            else -> unseenPause.delayMs(vainRounds - 1)
+        }
         return platform.uptimeMs() - tunnelUpAtUptime < pause
     }
 
@@ -1016,6 +1102,10 @@ class VpnEngine(
 
     private suspend fun startSession(userInitiated: Boolean) {
         if (knownServers().isEmpty()) return
+        if (platform.pausedUntil != null) {
+            pausing?.cancel()
+            platform.pausedUntil = null
+        }
         val interrupted = session?.takeIf { it.isActive }
         if (interrupted != null) {
             // Already connecting or connected: nothing to do. Otherwise the session is waiting out
@@ -1026,6 +1116,8 @@ class VpnEngine(
             if (activeUrl != null && !userInitiated) return
             interrupted.cancelAndJoin()
         }
+        // Whoever asks gets a real attempt.
+        if (userInitiated) vainRounds = 0
         // The session measures the servers itself, with nothing else in the way.
         refresh?.cancelAndJoin()
         while (signals.tryReceive().isSuccess) Unit
@@ -1101,6 +1193,7 @@ class VpnEngine(
                     lastGood = server
                     stranded.value = null
                     vainRounds = 0
+                    misleadingNetwork = null
                 })
                 // runServers returns only when the system revoked the VPN. Treat it like a manual
                 // disconnect so the app does not fight another VPN app or the system settings.
@@ -1123,7 +1216,7 @@ class VpnEngine(
                 tunnelDown()
                 if (tunnelTried) vainRounds++
                 // Cover first, explain later: looking for the reason takes seconds.
-                val held = lastGood?.takeIf { e.retryable }?.let { holdTunnel(it) }
+                val held = lastGood?.takeIf { e.retryable && holding }?.let { holdTunnel(it) }
                 val code = explain(e)
                 dispatch(Event.Failed(platform.errorText(code).copy(retrying = e.retryable)))
                 releaseActiveServer()
@@ -1170,9 +1263,11 @@ class VpnEngine(
     /**
      * Runs next to the attempt to get a first handshake from [server], until there is one or the
      * attempt is over. When the network is the reason why nobody answers, the user should not have
-     * to wait for the last of the known servers to fail before reading so. The error is shown early
-     * then, and the attempts go on behind it, because a network may block the servers' web ports
-     * and still let a tunnel through. Where it does that takes seconds, and nothing is shown.
+     * to wait for the last of the known servers to fail before reading so. A network may block the
+     * servers' web ports and still let a tunnel through; where it does that takes seconds, and
+     * nothing is shown. Otherwise the attempt ends here, because an error on the screen and the
+     * system's VPN key above it contradict each other. While [holding] the key is meant to stay, and
+     * the attempts go on behind the error.
      */
     private suspend fun explainMeanwhile(server: ServerRef) {
         val startedAt = platform.uptimeMs()
@@ -1190,11 +1285,14 @@ class VpnEngine(
             Ping.Unmeasured -> delay(PATIENCE_MS)
         }
         val reason = reasonForSilence() ?: return
-        delay(PATIENCE_MS - (platform.uptimeMs() - startedAt))
+        // On a very slow network the sites do not answer in time either: there the tunnel gets all of it.
+        val patience = if (reason == ErrorCode.OFFLINE && platform.online && !holding) HANDSHAKE_WAIT_MS else PATIENCE_MS
+        delay(patience - (platform.uptimeMs() - startedAt))
         // Neither the old network nor a server that has answered meanwhile is worth an explanation.
         if (network != networkChanges.get() || record.enrolledAtUptime != enrolledAt) return
         // For [explain], which should come to the same conclusion once the attempt is over.
         heardFromServers = false
+        if (!holding) throw VpnFailure(reason, retryable = true)
         dispatch(Event.Failed(platform.errorText(reason).copy(retrying = true)))
     }
 
@@ -1231,10 +1329,12 @@ class VpnEngine(
     }
 
     /**
-     * Once a session has carried traffic, the pauses between attempts are spent with a tunnel
-     * up: the device's traffic must not quietly flow around a VPN the user believes to be on,
-     * and a running VPN service is also what keeps Android from freezing the app (and with it
-     * the retries) in the background. The tunnel goes to the server that last worked, and the
+     * With [holding], the pauses between attempts are spent with a tunnel up once a session has
+     * carried traffic: nothing of the device's traffic flows around the VPN then, and a running VPN
+     * service also keeps Android from freezing the app (and with it the retries) in the background.
+     * Without it the tunnel goes down as soon as the repairs have failed: the system's VPN key says
+     * the truth, the internet works as if there were no VPN, and the client waits as described
+     * at [waiting]. The held tunnel goes to the server that last worked, and the
      * engine inside keeps trying to reach it: when the network or the server returns, the held
      * tunnel is the first to know (see [awaitRetry]). Until then nothing gets through it; the
      * user can end that by disconnecting.
@@ -1303,6 +1403,8 @@ class VpnEngine(
                     noteFailure(server, e)
                     releaseActiveServer()
                     if (wasConnected && pinnedServer() == null) {
+                        // This server's repairs have to wait, and going round the others is no use either.
+                        if (e.retryAfterMs > 0 && e.code == ErrorCode.NO_HANDSHAKE) throw e
                         // Not one of the servers can be heard: it is this device that has lost
                         // the internet. The session waits, with a tunnel to this very server.
                         if (!heardFromServers) throw VpnFailure(ErrorCode.NETWORK, retryable = true, cause = e)
@@ -1503,7 +1605,10 @@ class VpnEngine(
                 when {
                     // The network went away in the middle of a repair: nothing can be concluded
                     // about the server. The tunnel stays up and the wait goes on.
-                    everConnected && !platform.online -> continue
+                    everConnected && !platform.online -> {
+                        abandonOffline(offlineSince ?: now.also { offlineSince = it }, now)
+                        continue
+                    }
                     // The server confirmed these parameters moments ago and still does not answer
                     // on UDP; so did a server that was just asked again. And one whose API did not
                     // answer moments ago cannot be asked.
@@ -1531,6 +1636,7 @@ class VpnEngine(
                     doubted = true
                     if (_state.value.status == Status.CONNECTED) dispatch(Event.Reconnecting)
                 }
+                abandonOffline(since, now)
                 continue
             }
             offlineSince = null
@@ -1549,13 +1655,18 @@ class VpnEngine(
             // must not send the client in circles: with nowhere else to go, the repairs get rarer.
             if (aliveAt - connectedAt >= STABLE_MS) record.revivals = 0
             val freeRepairs = if (pinnedServer() == null && knownServers().size > 1) 1 else 0
-            if (record.revivals > freeRepairs && now - record.revivedAtUptime < repairPause.delayMs(record.revivals - freeRepairs - 1)) continue
+            if (record.revivals > freeRepairs) {
+                val pause = repairPause.delayMs(record.revivals - freeRepairs - 1) - (now - record.revivedAtUptime)
+                if (pause > 0) if (holding) continue else throw VpnFailure(ErrorCode.NO_HANDSHAKE, retryable = true, retryAfterMs = pause)
+            }
             // Nor must a fleet whose servers all do that, one after the other.
             val useless = aliveAt - connectedAt < FLEETING_MS
             if (!useless) fleeting = 0
             val excess = fleeting - FLEETING_ROUNDS * knownServers().size
-            if (excess >= 0 && now - connectedAt < repairPause.delayMs(excess)) continue
+            val pause = if (excess < 0) 0 else repairPause.delayMs(excess) - (now - connectedAt)
+            if (pause > 0 && holding) continue
             if (useless) fleeting++
+            if (pause > 0) throw VpnFailure(ErrorCode.NO_HANDSHAKE, retryable = true, retryAfterMs = pause)
 
             platform.log("Nothing comes back from ${server.displayHost}: " + if (stalled) "handshake too old" else "traffic unanswered")
             tunnelDown()
@@ -1567,6 +1678,17 @@ class VpnEngine(
             phase = Phase.RESTARTED
             deadline = platform.uptimeMs() + REPAIR_WAIT_MS
         }
+    }
+
+    /**
+     * A gap in the network is waited out with the tunnel up, which is back at once afterwards. After
+     * [OFFLINE_KEEP_MS] it is no gap any more.
+     */
+    private fun abandonOffline(sinceUptime: Long, nowUptime: Long) {
+        if (holding || nowUptime - sinceUptime < OFFLINE_KEEP_MS) return
+        // It is not the server's fault, and none of the others is asked either.
+        heardFromServers = false
+        throw VpnFailure(ErrorCode.NETWORK, retryable = true)
     }
 
     /** A server that was working moments ago gets less time than one that is tried for the first time. */
@@ -1592,22 +1714,42 @@ class VpnEngine(
      */
     private suspend fun awaitRetry(delayMs: Long, wakeOnNetwork: Boolean, held: Enrollment?): Retry {
         val heldKey = held?.let { Key.fromBase64(it.serverPublicKey) }
+        // Without a tunnel nothing tells when the silence is over, except asking.
+        val network = networkChanges.get()
+        val looking = held == null && wakeOnNetwork && !heardFromServers && network != misleadingNetwork
+        val pollMs = when {
+            looking -> if (uiVisible) LOOK_VISIBLE_MS else LOOK_UNSEEN_MS
+            heldKey != null -> if (uiVisible) VISIBLE_POLL_MS else BACKGROUND_POLL_MS
+            else -> Long.MAX_VALUE
+        }
         return withTimeoutOrNull(delayMs) {
             var outcome: Retry? = null
             while (outcome == null) {
-                when (if (heldKey == null) signals.receive() else awaitSignal(if (uiVisible) VISIBLE_POLL_MS else BACKGROUND_POLL_MS)) {
+                when (awaitSignal(pollMs)) {
                     Signal.NETWORK -> if (wakeOnNetwork && platform.online) outcome = Retry.NOW
+                    null -> if (looking && platform.online && somebodyThere()) {
+                        // Whoever answers there may be something else than the server.
+                        misleadingNetwork = network
+                        outcome = Retry.NOW
+                    }
                     // Right after the tunnel was restarted this may be the old one going away
                     // (see runTunnel); then the wait simply goes on.
                     Signal.REVOKED -> if (heldKey != null && !revokedByRestart()) outcome = Retry.REVOKED
                     // Once it comes back to life, the held tunnel would go on with the old settings.
-                    Signal.SETTINGS -> if (heldKey != null && tunnelOptions() != upOptions) outcome = Retry.NOW
-                    Signal.POKE, null -> Unit
+                    // And if nothing is to be held any more, the tunnel goes down.
+                    Signal.SETTINGS -> if (heldKey != null && (!holding || tunnelOptions() != upOptions)) outcome = Retry.NOW
+                    Signal.POKE -> Unit
                 }
                 if (outcome == null && heldKey != null && platform.tunnelStats(heldKey)?.lastHandshakeMs != null) outcome = Retry.ALIVE
             }
             outcome
         } ?: Retry.NOW
+    }
+
+    /** Whether the port of any server that may be used can be reached. Sends no request. */
+    private suspend fun somebodyThere(): Boolean = coroutineScope {
+        (pinnedServer()?.let(::listOf) ?: knownServers())
+            .map { async { platform.pingServer(it.url, PING_TIMEOUT_MS) is Ping.Answered } }.awaitAll().any { it }
     }
 
     /** Whether the last revocation came on the heels of a restart of our own (see runTunnel). */
@@ -1705,10 +1847,14 @@ class VpnEngine(
     private suspend fun tunnelDown() {
         // Whatever becomes of the tunnel, nobody waits for its handshake any more.
         dispatch(Event.StepChanged(null))
-        if (tunnelIsUp) tunnelDownAtUptime = platform.uptimeMs()
+        if (tunnelIsUp) {
+            tunnelDownAtUptime = platform.uptimeMs()
+            alwaysOn = platform.alwaysOn
+        }
         tunnelIsUp = false
         upEnrollment = null
         platform.tunnelDown()
+        dispatch(Event.TunnelUp(false))
     }
 
     private suspend fun tunnelUp(keys: KeyPair, enrollment: Enrollment) {
@@ -1726,6 +1872,7 @@ class VpnEngine(
         tunnelUpAtUptime = now
         tunnelTried = true
         upEnrollment = enrollment
+        dispatch(Event.TunnelUp(true))
         upOptions = options
         // A tunnel that comes up on the heels of another one is a restart, whatever the reason
         // for it was (repair, new parameters, another server).
@@ -1828,11 +1975,24 @@ class VpnEngine(
         /** Without any network the state stays "connected" for this long: switching takes a moment. */
         private const val OFFLINE_NOTICE_MS = 10_000L
 
+        /** Without any network the tunnel is kept for this long; see [abandonOffline]. */
+        private const val OFFLINE_KEEP_MS = 2 * 60_000L
+
         /** While no server answers at all, only every this many rounds goes beyond the current one. */
         private const val SWEEP_EVERY = 3
 
         /** The longest time between two attempts that interrupt the other apps while the client waits in the background. */
         private const val UNSEEN_PAUSE_MAX_MS = 10 * 60_000L
+
+        /** The longest [pause], and how often its end is looked for. */
+        private const val MAX_PAUSE_MS = 60 * 60_000L
+        private const val PAUSE_CHECK_MS = 15_000L
+        /** The same while the user is looking and the servers answer everything but the tunnel. */
+        private const val SEEN_PAUSE_MAX_MS = 2 * 60_000L
+
+        /** How often a wait without a tunnel looks whether a silent server can be reached again. */
+        private const val LOOK_VISIBLE_MS = 5_000L
+        private const val LOOK_UNSEEN_MS = 30_000L
 
         /** Type, receiver, counter and tag of an empty transport message; S4 comes on top. */
         private const val KEEPALIVE_BYTES = 32

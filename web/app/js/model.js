@@ -272,6 +272,22 @@
     }
   }
 
+  // The time of day on this device
+  function clock(ms) {
+    var date = new Date(ms);
+    return date.getHours() + ':' + ('0' + date.getMinutes()).slice(-2);
+  }
+
+  // Where the traffic of the other apps goes while the client keeps trying, if it says so
+  function aside(state) {
+    var error = state.error || {};
+    if (!error.retrying || error.code === 'offline') {
+      return '';
+    }
+    return state.tunnelUp === true ? 'Интернет на паузе: включена защита при обрыве.' :
+      state.tunnelUp === false ? 'Пока интернет идёт без VPN.' : '';
+  }
+
   // options: { editing, switching, restoring, mouse, line } - line is the place of
   // the server in use ("Швеция, Стокгольм") or '' when nobody knows it.
   // help: the white list is explained; update: the way to a new version is offered;
@@ -287,6 +303,7 @@
       Object.keys(error).forEach(function (key) {
         out[key] = error[key];
       });
+      out.sub = (out.sub + ' ' + aside(state)).trim();
       if (state.checking) {
         out.chip = 'Проверяю связь';
         out.tone = 'busy';
@@ -299,6 +316,11 @@
         (options.switching ? 'Меняю сервер.' : options.restoring ? 'Восстанавливаю связь.' : copy.sub);
     } else if (state.status === 'connected' && options.line) {
       out.sub = 'Маршрут: ' + options.line + '.';
+    } else if (state.status === 'disconnected' && state.pausedUntil) {
+      out.chip = 'Пауза';
+      out.a = 'Пауза.';
+      out.b = 'Вернусь сам.';
+      out.sub = 'VPN включится в ' + clock(state.pausedUntil) + '.';
     } else if (state.status === 'disconnected' && options.mouse) {
       out.b = 'Один клик.';
     }
@@ -308,7 +330,7 @@
   // What somebody who listens on the network can read; apps that go past the VPN are read
   // as ever, and then the line speaks of the tunnel only. plain: the words without a tunnel;
   // share: how much of them is cipher, one more part with each step that is over. null
-  // after a failure: some clients then keep the tunnel shut, others do not.
+  // after a failure, unless the client says that no tunnel is up.
   var STEP_SHARE = { servers: 0.12, key: 0.4, handshake: 0.7 };
 
   function seen(state) {
@@ -323,7 +345,7 @@
       line.share = STEP_SHARE[state.step] || STEP_SHARE.servers;
     } else if (state.status === 'error') {
       if (!state.error || state.error.code !== 'offline') {
-        return null;
+        return state.tunnelUp === false ? line : null;
       }
       line.plain = 'ничего: интернета нет';
     }
