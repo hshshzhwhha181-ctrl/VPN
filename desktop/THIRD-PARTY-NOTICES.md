@@ -2,7 +2,8 @@
 
 Strekoza VPN uses the AmneziaWG protocol. The desktop client does not link any
 of the programs below into its own code; it installs them and runs them as
-separate programs. They are redistributed unmodified.
+separate programs. They are redistributed unmodified, except that
+`amneziawg-go` for Linux prints its real version number (`version.go`).
 
 "WireGuard" is a registered trademark of Jason A. Donenfeld. "AmneziaWG" and
 "Amnezia" belong to the Amnezia project. Strekoza VPN is not affiliated with
@@ -32,7 +33,7 @@ The complete corresponding source of `awg` and `awg-quick` is the commit named
 above, publicly available at the URL above, together with the build recipe in
 this repository: `desktop/scripts/build-awg-linux.sh`. That script fetches
 exactly these commits, verifies them, and produces the files that are packed;
-nothing is patched. If the upstream repository ever becomes unavailable, the
+nothing of `awg` and `awg-quick` is patched. If the upstream repository ever becomes unavailable, the
 distributor of a Strekoza VPN package provides the same source on request for
 as long as the package is distributed and for three years after.
 

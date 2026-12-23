@@ -12,6 +12,7 @@ import org.gradle.api.tasks.PathSensitive
 import org.gradle.api.tasks.PathSensitivity
 import org.gradle.api.tasks.TaskAction
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import java.security.MessageDigest
 import javax.inject.Inject
 
 plugins {
@@ -70,10 +71,18 @@ val vpnServerPubkeys = settingList("VPN_SERVER_PUBKEYS", "VPN_SERVER_PUBKEY").on
 // commits by scripts/build-awg-tunnel.sh and consumed as a file; nothing is downloaded prebuilt.
 val awgTunnelVersion: String = providers.gradleProperty("strekoza.awgTunnelVersion").get()
 val awgTunnelAar: File = rootProject.file("libs/awg-tunnel-$awgTunnelVersion.aar")
-if (!awgTunnelAar.isFile) {
+// A library from before the last change of awg-tunnel.patch has the same file name. The app would work
+// with it, only without what the change was for.
+val awgTunnelInfo: File = rootProject.file("libs/awg-tunnel-$awgTunnelVersion.buildinfo")
+fun sha256(file: File): String =
+    MessageDigest.getInstance("SHA-256").digest(file.readBytes()).joinToString("") { "%02x".format(it) }
+val awgTunnelFits: Boolean = awgTunnelAar.isFile && awgTunnelInfo.isFile && awgTunnelInfo.readText().let {
+    "patch=${sha256(rootProject.file("scripts/awg-tunnel.patch"))}" in it && "sha256=${sha256(awgTunnelAar)}" in it
+}
+if (!awgTunnelFits) {
     throw GradleException(
-        "The AmneziaWG tunnel library is missing: $awgTunnelAar\n" +
-            "Build it once from the pinned upstream sources (needs the Android SDK; takes a few minutes):\n" +
+        "The AmneziaWG tunnel library is missing or older than scripts/awg-tunnel.patch: $awgTunnelAar\n" +
+            "Build it from the pinned upstream sources (needs the Android SDK; takes a few minutes):\n" +
             "    ${rootProject.file("scripts/build-awg-tunnel.sh")}"
     )
 }

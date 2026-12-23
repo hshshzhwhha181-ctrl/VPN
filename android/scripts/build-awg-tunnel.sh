@@ -48,10 +48,10 @@ AWG_ANDROID_REPO=${AWG_ANDROID_REPO:-https://github.com/amnezia-vpn/amneziawg-an
 AWG_TOOLS_REPO=${AWG_TOOLS_REPO:-https://github.com/amnezia-vpn/amneziawg-tools}
 AWG_ELF_CLEANER_REPO=${AWG_ELF_CLEANER_REPO:-https://github.com/termux/termux-elf-cleaner}
 
-# sha256 of the AAR these pins and the patch produce on Linux x86_64. The build turned out to be deterministic
-# there (same hash from two independent checkouts in different directories). Another host
-# platform may legitimately produce other bytes, so a difference is reported, not fatal.
-AWG_AAR_SHA256_LINUX_X86_64=ce08ffecdd5a92d217abd22d43deb0ac036072bcaf69a8b3e99785528bb87539
+# sha256 of the AAR these pins and the patch produce on Linux x86_64. The build turned out to be
+# deterministic there (same hash from two independent checkouts in different directories). Another
+# host platform may legitimately produce other bytes, so a difference is reported, not fatal.
+AWG_AAR_SHA256_LINUX_X86_64=f47600bc0fc9495ca5b850889f1215559d10c93269680dc396888120f43bd6fd
 
 # The package name is compiled into the two root-only command line tools of the AAR (which the
 # app does not ship). It is set anyway so that the build has no dependency on upstream's default.
@@ -151,8 +151,11 @@ fetch_commit() {
 SRC=$CACHE/src/amneziawg-android-$AWG_ANDROID_COMMIT
 if [[ $MODE == force ]]; then rm -rf "$SRC"; fi
 mkdir -p "$CACHE/src"
-# An earlier run has left its patched files behind.
-if [[ -d $SRC/.git ]]; then git -C "$SRC" checkout -q -- . ; fi
+# An earlier run has left its patched files behind. One that could not fetch them has left a repository
+# without a commit: that is for fetch_commit, which starts anew.
+if [[ -d $SRC/.git ]] && git -C "$SRC" rev-parse --verify -q HEAD >/dev/null; then
+    git -C "$SRC" checkout -q -- .
+fi
 
 fetch_commit "$SRC" "$AWG_ANDROID_REPO" "$AWG_ANDROID_COMMIT"
 
@@ -275,11 +278,13 @@ for abi in "${ABIS[@]}"; do
     grep -qx "jni/$abi/libwg-go.so" <<<"$listing" || die "jni/$abi/libwg-go.so is missing from the AAR"
 done
 unzip -p "$BUILT" classes.jar > "$CACHE/classes.jar.tmp"
-unzip -Z1 "$CACHE/classes.jar.tmp" | grep -qx 'org/amnezia/awg/backend/GoBackend.class' \
+# Not through a pipe: grep -q leaves at the first match, and unzip then fails on a busy machine.
+listing=$(unzip -Z1 "$CACHE/classes.jar.tmp")
+grep -qx 'org/amnezia/awg/backend/GoBackend.class' <<<"$listing" \
     || die "org.amnezia.awg.backend.GoBackend is missing from the AAR"
 # The patched Java side would crash with an engine that does not have the patch.
 for abi in "${ABIS[@]}"; do
-    unzip -p "$BUILT" "jni/$abi/libwg-go.so" | grep -ac awgStart >/dev/null || die "the engine for $abi was built without $PATCH"
+    unzip -p "$BUILT" "jni/$abi/libwg-go.so" | grep -ac Java_org_amnezia_awg_GoBackend_awgStart >/dev/null || die "the engine for $abi was built without $PATCH"
 done
 rm -f "$CACHE/classes.jar.tmp"
 

@@ -2,8 +2,8 @@
 
 Strekoza VPN speaks the AmneziaWG protocol and does so with the programs of the
 AmneziaWG project. It distributes them unmodified, with two exceptions: the
-server image corrects the version number that amneziawg-go prints, and the
-Android tunnel library starts its engine in two steps, see
+server image and the Linux app correct the version number that amneziawg-go
+prints, and the Android tunnel library starts its engine in two steps, see
 `android/scripts/awg-tunnel.patch`. This file names every such piece, where it
 comes from and under which licence.
 
