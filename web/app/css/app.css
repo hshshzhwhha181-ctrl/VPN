@@ -2,10 +2,11 @@
  * Strekoza VPN - app screen. Requires ../shared/{fonts,tokens,base,components}.css.
  * Layout: one column on phones and in the 400x720 desktop window (top bar,
  * headline, dial, server row, readings); two columns on wide screens (texts
- * left, dial right). Lines and type carry the design: no glow, no blur, one
- * accent at a time, blue for everything and red for an error alone. State comes
- * from body[data-status], body[data-view] and body[data-error]; app.js sets the
- * one measured size, --dial.
+ * left, dial right). The look: pure black, blue against red, and light that
+ * shows what is going on. The ring, the halo and the grid are drawn by
+ * scene.js; the .dial__halo, __ring and __ticks here stand in for them only
+ * without WebGL (body.no-neon). State comes from body[data-status],
+ * body[data-view] and body[data-error]; app.js sets the one measured size, --dial.
  */
 
 html,
@@ -16,6 +17,7 @@ body {
 .app {
   --pad: 16px;
   --accent: var(--c-blue);
+  --rgb-accent: var(--rgb-blue);
   --headline: 30px;
 
   overflow: hidden;
@@ -24,20 +26,26 @@ body {
   user-select: none;
 }
 
-.app[data-status="error"][data-view="tele"] {
+.app[data-status="error"][data-view="tele"],
+.app[data-status="disconnected"][data-view="tele"] {
   --accent: var(--c-red);
+  --rgb-accent: var(--rgb-red);
 }
 
-.app__backdrop {
+/* Full-screen layers: the light, the drone behind the page, the drone before it */
+.app__layer {
   position: fixed;
   top: 0;
   right: 0;
   bottom: 0;
   left: 0;
-  z-index: var(--z-backdrop);
   overflow: hidden;
   pointer-events: none;
 }
+
+.app__backdrop { z-index: var(--z-backdrop); }
+.app__far { z-index: 1; }
+.app__near { z-index: var(--z-flight); }
 
 .shell {
   position: relative;
@@ -109,39 +117,34 @@ body {
 .top__settings .icon {
   width: 22px;
   height: 22px;
+  transition: transform var(--t-slow) var(--ease-out);
 }
 
-/* ---- Chips and buttons: the flat form ------------------------------------- */
-
-.app .chip {
-  background: transparent;
+.top__settings:active .icon {
+  transform: rotate(90deg);
 }
 
-.app .chip__dot {
-  width: 6px;
-  height: 6px;
-  box-shadow: none;
+@media (hover: hover) {
+  .top__settings:hover .icon {
+    transform: rotate(60deg);
+  }
 }
 
-.app .chip--busy {
+/* The mark of the brand glows in its two colours */
+.brand__glyph {
+  filter: drop-shadow(-3px 0 5px rgba(var(--rgb-blue), .8)) drop-shadow(3px 0 5px rgba(var(--rgb-red), .7));
+}
+
+/* ---- Chips ----------------------------------------------------------------- */
+
+.chip--busy {
+  border-color: rgba(var(--rgb-white), .34);
   color: var(--c-text);
 }
 
 .chip--busy .chip__dot {
-  background: var(--accent);
-  animation: chip-wait 1.1s var(--ease-in-out) infinite alternate;
-}
-
-@keyframes chip-wait {
-  to { opacity: .2; }
-}
-
-.app .btn--primary {
-  --btn-glow: none;
-}
-
-.app .switch input:checked + .switch__track {
-  box-shadow: none;
+  background: var(--c-blue);
+  animation: sz-duo .5s steps(1, end) infinite;
 }
 
 /* The toast covers the readings edge to edge */
@@ -216,8 +219,88 @@ body {
   --headline: 28px;
 }
 
+/* Neon letters: the second sentence is the light source */
+.headline__a {
+  text-shadow: 0 0 26px rgba(var(--rgb-white), .16);
+}
+
 .headline__b {
   color: var(--accent);
+  text-shadow: 0 0 14px rgba(var(--rgb-accent), .55), 0 0 44px rgba(var(--rgb-accent), .45);
+}
+
+/* While the tunnel is being raised the second sentence runs blue to red */
+@supports ((-webkit-background-clip: text) or (background-clip: text)) {
+  .app[data-status="connecting"][data-view="tele"] .headline__b,
+  .app[data-status="disconnecting"][data-view="tele"] .headline__b {
+    width: -webkit-fit-content;
+    width: fit-content;
+    background: linear-gradient(90deg, var(--c-blue) 0%, var(--c-white-hot) 14%, var(--c-red) 30%, var(--c-red) 38%, var(--c-blue) 62%, var(--c-blue) 66%, var(--c-white-hot) 80%, var(--c-red) 96%);
+    background-size: 300% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    text-shadow: none;
+    animation: headline-run 1.3s linear infinite;
+  }
+}
+
+@keyframes headline-run {
+  from { background-position: 100% 0; }
+  to { background-position: 0 0; }
+}
+
+/* A new headline arrives as a blue and a red copy that slide into one */
+.headline span {
+  position: relative;
+}
+
+.headline.is-new span {
+  animation: headline-in .5s var(--ease-out);
+}
+
+.headline.is-new .headline__b {
+  animation-delay: .07s;
+  animation-fill-mode: backwards;
+}
+
+.headline.is-new span::before,
+.headline.is-new span::after {
+  content: attr(data-text);
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  text-shadow: none;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.headline.is-new span::before {
+  color: var(--c-blue);
+  animation: headline-blue .55s var(--ease-out);
+}
+
+.headline.is-new span::after {
+  color: var(--c-red);
+  animation: headline-red .55s var(--ease-out);
+}
+
+@keyframes headline-in {
+  from { opacity: 0; }
+  60% { opacity: .75; }
+}
+
+@keyframes headline-blue {
+  from { opacity: .95; transform: translateX(-34px) skewX(-14deg); }
+  80% { opacity: .7; }
+  to { opacity: 0; transform: none; }
+}
+
+@keyframes headline-red {
+  from { opacity: .95; transform: translateX(34px) skewX(-14deg); }
+  80% { opacity: .7; }
+  to { opacity: 0; transform: none; }
 }
 
 .head__more {
@@ -243,8 +326,10 @@ body {
   width: 32px;
   height: 32px;
   margin-top: 1px;
-  border: 1px solid var(--c-line-strong);
+  border: 1px solid rgba(var(--rgb-accent), .7);
   border-radius: 50%;
+  background: rgba(var(--rgb-accent), .14);
+  box-shadow: 0 0 16px -2px rgba(var(--rgb-accent), .7);
   color: var(--c-text);
   font-family: var(--font-display);
   font-size: 16px;
@@ -263,10 +348,10 @@ body {
 }
 
 .help:active {
-  background: rgba(var(--rgb-white), .12);
+  background: rgba(var(--rgb-accent), .4);
 }
 
-/* ---- Stage: the dial, or the drone of the setup views --------------------- */
+/* ---- Stage: the dial and its button ---------------------------------------- */
 
 .stage {
   position: relative;
@@ -274,118 +359,350 @@ body {
   min-height: 0;
 }
 
+/* Fractions of --dial: button .5, ring .604, marks .74 - .77 (scene.js, neon.js) */
 .dial {
   --dial: 236px;
-  --power: calc(var(--dial) * .33);
+  --face: calc(var(--dial) * .5);
 
   position: absolute;
   top: 50%;
   left: 50%;
   width: var(--dial);
   height: var(--dial);
-  transform: translate(-50%, -50%);
+  margin: calc(var(--dial) / -2) 0 0 calc(var(--dial) / -2);
 }
 
-.dial__face {
+.app[data-status="error"] .dial {
+  animation: dial-shake .5s var(--ease-out);
+}
+
+@keyframes dial-shake {
+  15% { transform: translateX(-9px); }
+  30% { transform: translateX(8px); }
+  45% { transform: translateX(-6px); }
+  60% { transform: translateX(4px); }
+  80% { transform: translateX(-2px); }
+}
+
+/* Landing pad: lit only while the drone stands on it or is coming in */
+.dial__pad {
+  position: absolute;
+  left: -1%;
+  bottom: 5%;
+  width: 27%;
+  height: 6px;
+  border: 1px solid var(--c-line-strong);
+  border-top: 0;
+  opacity: 0;
+  transition: opacity var(--t-slow) linear;
+}
+
+.dial__pad::before {
+  content: "";
+  position: absolute;
+  right: -30%;
+  bottom: -14px;
+  left: -30%;
+  height: 28px;
+  background: radial-gradient(closest-side, rgba(var(--rgb-red), .5), rgba(var(--rgb-red), 0));
+}
+
+.dial__pad::after {
+  content: "";
+  position: absolute;
+  bottom: -1px;
+  left: 50%;
+  width: 26px;
+  height: 2px;
+  margin-left: -13px;
+  background: var(--c-red);
+  box-shadow: 0 0 12px 1px rgba(var(--rgb-red), .8);
+  animation: pad-blink 1.3s var(--ease-in-out) infinite alternate;
+}
+
+@keyframes pad-blink {
+  from { opacity: .35; }
+}
+
+.app[data-status="disconnected"] .dial__pad,
+.app[data-status="disconnecting"] .dial__pad,
+.app[data-status="error"] .dial__pad {
+  opacity: 1;
+}
+
+/* The pressable face, with room around it for the ring */
+.power {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: var(--face);
+  height: var(--face);
+  margin: calc(var(--face) / -2) 0 0 calc(var(--face) / -2);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, .2);
+  border-radius: 50%;
+  background: radial-gradient(120% 120% at 50% 0%, #212835 0%, #10141b 48%, #06080b 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .3),
+    inset 0 -14px 26px rgba(0, 0, 0, .55),
+    0 18px 34px -14px #000,
+    0 0 0 4px rgba(0, 0, 0, .5);
+  color: var(--c-text);
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: box-shadow var(--t-base) var(--ease-out), border-color var(--t-base) linear;
+}
+
+.power:focus {
+  outline-offset: 5px;
+}
+
+/* Two beams sweep the face while the tunnel is being raised */
+.power__scan {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
   left: 0;
-}
-
-/* As wide as .main can show without cutting the propellers */
-.stage__hero {
-  position: absolute;
-  top: 0;
-  right: -8px;
-  bottom: 0;
-  left: -8px;
-}
-
-/* The switch: a black disc in a hairline ring */
-.power {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  width: var(--power);
-  height: var(--power);
-  min-width: 96px;
-  min-height: 96px;
-  max-width: 150px;
-  max-height: 150px;
-  border: 1px solid var(--c-line-strong);
   border-radius: 50%;
-  background: #000;
-  color: var(--c-text);
-  transform: translate(-50%, -50%);
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-  transition: border-color var(--t-base) linear;
+  opacity: 0;
+  transition: opacity var(--t-base) linear;
 }
 
+@supports (background: conic-gradient(from 0deg, #000, #fff)) {
+  .power__scan {
+    background: conic-gradient(from 0deg, rgba(var(--rgb-blue), 0) 0deg, rgba(var(--rgb-blue), .62) 88deg, rgba(var(--rgb-blue), 0) 90deg, rgba(var(--rgb-red), 0) 180deg, rgba(var(--rgb-red), .56) 268deg, rgba(var(--rgb-red), 0) 270deg);
+  }
+
+  .app[data-status="connecting"] .power__scan,
+  .app[data-status="disconnecting"] .power__scan {
+    opacity: 1;
+    animation: dial-cw 1.1s linear infinite;
+  }
+}
+
+/* Raised cap carrying the icon and the action word */
 .power__cap {
   position: absolute;
-  top: 5px;
-  right: 5px;
-  bottom: 5px;
-  left: 5px;
+  top: 7.5%;
+  right: 7.5%;
+  bottom: 7.5%;
+  left: 7.5%;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 8px;
+  border: 1px solid rgba(255, 255, 255, .12);
   border-radius: 50%;
-  background: var(--c-surface-2);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .1);
-  transition: transform var(--t-base) var(--ease-out), background-color var(--t-fast) linear;
+  background: radial-gradient(110% 110% at 50% 0%, #2a3240 0%, #151a23 46%, #0a0c10 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, .28),
+    inset 0 -8px 18px rgba(0, 0, 0, .5),
+    0 8px 18px -4px rgba(0, 0, 0, .9);
+  transition: transform var(--t-base) var(--ease-spring), box-shadow var(--t-base) var(--ease-out), border-color var(--t-base) linear;
+}
+
+/* The light of the state inside the cap; only its opacity is ever animated */
+.power__cap::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(var(--rgb-accent), .42), rgba(var(--rgb-accent), .1) 58%, rgba(var(--rgb-accent), .3) 100%);
+  opacity: .45;
+}
+
+.app[data-status="disconnected"] .power__cap::before {
+  animation: cap-breathe 1.3s var(--ease-in-out) infinite alternate;
+}
+
+.app[data-status="connected"] .power__cap::before {
+  opacity: .95;
+  animation: cap-breathe 2.4s var(--ease-in-out) infinite alternate;
+}
+
+@keyframes cap-breathe {
+  from { opacity: .3; }
+  to { opacity: .8; }
 }
 
 .power__icon {
-  width: 32px;
-  height: 32px;
+  position: relative;
+  width: 40px;
+  height: 40px;
   stroke-width: 1.9;
+  color: #ff7a86;
+  filter: drop-shadow(0 0 9px rgba(var(--rgb-accent), .8));
   transition: color var(--t-base) linear;
 }
 
 .power__label {
+  position: relative;
   font-family: var(--font-display);
   font-size: 13px;
   font-weight: 600;
-  letter-spacing: .06em;
+  letter-spacing: .14em;
   line-height: 1;
-  text-indent: .06em;
+  text-indent: .14em;
   text-transform: uppercase;
   color: var(--c-text);
 }
 
 @media (hover: hover) {
+  .power:hover {
+    border-color: rgba(255, 255, 255, .38);
+  }
+
   .power:hover .power__cap {
-    background: var(--c-surface-3);
+    transform: translateY(-1px);
+    box-shadow:
+      inset 0 1px 0 rgba(255, 255, 255, .36),
+      inset 0 -8px 18px rgba(0, 0, 0, .5),
+      0 12px 22px -4px rgba(0, 0, 0, .9);
   }
 }
 
+/* Pressed: the cap sinks into the bezel */
 .power:active .power__cap {
-  background: #06080b;
-  transform: scale(.95);
+  transform: translateY(2px) scale(.95);
+  box-shadow:
+    inset 0 6px 16px rgba(0, 0, 0, .75),
+    inset 0 -2px 6px rgba(255, 255, 255, .04),
+    0 1px 2px rgba(0, 0, 0, .9);
   transition-duration: var(--t-press);
 }
 
-/* At rest the one thing to do is the brightest ring on the screen */
-.app[data-status="disconnected"] .power {
-  border-color: rgba(var(--rgb-white), .6);
+.app[data-status="connecting"] .power__icon,
+.app[data-status="disconnecting"] .power__icon {
+  color: var(--c-text);
 }
 
-.app[data-status="connecting"] .power,
 .app[data-status="connected"] .power,
 .app[data-status="error"] .power {
-  border-color: var(--accent);
+  border-color: rgba(var(--rgb-accent), .7);
 }
 
-.app[data-status="connecting"] .power__icon,
+.app[data-status="connected"] .power__cap,
+.app[data-status="error"] .power__cap {
+  border-color: rgba(var(--rgb-accent), .55);
+}
+
 .app[data-status="connected"] .power__icon,
 .app[data-status="error"] .power__icon {
   color: var(--accent);
+}
+
+/* The moment the tunnel is up the icon strikes */
+.app[data-status="connected"] .power__icon {
+  animation: icon-strike .6s var(--ease-out);
+}
+
+@keyframes icon-strike {
+  from { color: #fff; transform: scale(1.35); }
+}
+
+/* ---- Without WebGL: halo, marks and comets in CSS ---------------------------- */
+
+.dial__halo,
+.dial__ticks,
+.dial__ring {
+  position: absolute;
+  display: none;
+  border-radius: 50%;
+  pointer-events: none;
+}
+
+.no-neon .dial__halo,
+.no-neon .dial__ticks,
+.no-neon .dial__ring {
+  display: block;
+}
+
+.dial__halo {
+  top: -6%;
+  right: -6%;
+  bottom: -6%;
+  left: -6%;
+  opacity: 0;
+  transition: opacity var(--t-slow) linear;
+}
+
+.dial__halo--blue {
+  background: radial-gradient(closest-side, rgba(var(--rgb-blue), .62) 50%, rgba(var(--rgb-blue-deep), .26) 70%, rgba(var(--rgb-blue-deep), 0) 100%);
+}
+
+.dial__halo--red {
+  background: radial-gradient(closest-side, rgba(var(--rgb-red), .56) 50%, rgba(var(--rgb-red), .2) 70%, rgba(var(--rgb-red), 0) 100%);
+}
+
+.app[data-status="connected"] .dial__halo--blue,
+.app[data-status="disconnected"] .dial__halo--red,
+.app[data-status="error"] .dial__halo--red {
+  opacity: .85;
+}
+
+.app[data-status="connecting"] .dial__halo {
+  opacity: .5;
+  animation: halo-beacon .9s var(--ease-in-out) infinite alternate;
+}
+
+.app[data-status="connecting"] .dial__halo--red {
+  animation-direction: alternate-reverse;
+}
+
+@keyframes halo-beacon {
+  from { opacity: .05; }
+  to { opacity: .95; }
+}
+
+.dial__ticks {
+  top: 11.5%;
+  right: 11.5%;
+  bottom: 11.5%;
+  left: 11.5%;
+  border: 1px dashed var(--c-line-strong);
+}
+
+.dial__ring {
+  --period: 9s;
+
+  top: 19.8%;
+  right: 19.8%;
+  bottom: 19.8%;
+  left: 19.8%;
+  border: 3px solid transparent;
+  border-top-color: var(--c-blue);
+  border-right-color: rgba(var(--rgb-blue), .35);
+  animation: dial-cw var(--period) linear infinite;
+}
+
+.dial__ring--red {
+  top: 21.6%;
+  right: 21.6%;
+  bottom: 21.6%;
+  left: 21.6%;
+  border-width: 2px;
+  border-color: transparent;
+  border-bottom-color: var(--c-red);
+  border-left-color: rgba(var(--rgb-red), .35);
+  animation-direction: reverse;
+}
+
+.app[data-status="connecting"] .dial__ring {
+  --period: 1s;
+}
+
+.app[data-status="error"] .dial__ring {
+  border-color: var(--c-red);
+  animation: none;
+}
+
+@keyframes dial-cw {
+  to { transform: rotate(360deg); }
 }
 
 /* ---- Deck: server row and readings / setup / permission ------------------- */
@@ -443,25 +760,27 @@ body {
   width: 100%;
   min-height: 68px;
   padding: 10px 8px 10px 14px;
-  border: 1px solid var(--c-line);
+  border: 1px solid transparent;
   border-radius: var(--r-panel);
-  background: rgba(10, 12, 16, .82);
+  /* A dark glass in a frame that is blue on the left and red on the right */
+  background:
+    linear-gradient(100deg, #0a1620, #0a0c10 42%, #0a0c10 60%, #190b10) padding-box,
+    linear-gradient(100deg, rgba(var(--rgb-blue), .95), rgba(var(--rgb-white), .16) 34%, rgba(var(--rgb-white), .16) 66%, rgba(var(--rgb-red), .95)) border-box;
+  box-shadow: -14px 0 34px -18px rgba(var(--rgb-blue), .9), 14px 0 34px -18px rgba(var(--rgb-red), .8);
   text-align: left;
   -webkit-tap-highlight-color: transparent;
   touch-action: manipulation;
-  transition: border-color var(--t-fast) linear, background-color var(--t-fast) linear;
+  transition: transform var(--t-base) var(--ease-spring), box-shadow var(--t-base) var(--ease-out);
 }
 
 @media (hover: hover) {
   .route:hover {
-    border-color: var(--c-line-strong);
-    background: var(--c-surface-2);
+    box-shadow: -14px 0 40px -12px rgba(var(--rgb-blue), 1), 14px 0 40px -12px rgba(var(--rgb-red), .9);
   }
 }
 
 .route:active {
-  border-color: var(--c-line-strong);
-  background: var(--c-surface-2);
+  transform: scale(.98);
   transition-duration: var(--t-press);
 }
 
@@ -556,13 +875,15 @@ body {
 .spark__line {
   fill: none;
   stroke: var(--c-blue);
-  stroke-width: 1.25;
+  stroke-width: 1.5;
   stroke-linecap: round;
   stroke-linejoin: round;
+  filter: drop-shadow(0 0 3px rgba(var(--rgb-blue), .9));
 }
 
 .spark__dot {
-  fill: var(--c-blue);
+  fill: var(--c-white-hot);
+  filter: drop-shadow(0 0 4px var(--c-blue));
 }
 
 .route__chevron {
@@ -600,7 +921,12 @@ body {
 
 .is-checking .act__dot {
   background: var(--accent);
-  animation: chip-wait 1.1s var(--ease-in-out) infinite alternate;
+  box-shadow: 0 0 8px var(--accent);
+  animation: act-wait 1.1s var(--ease-in-out) infinite alternate;
+}
+
+@keyframes act-wait {
+  to { opacity: .2; }
 }
 
 .tele {
@@ -650,6 +976,16 @@ body {
 
 .app[data-status="connected"] .tele__value {
   color: var(--c-text);
+  text-shadow: 0 0 18px rgba(var(--rgb-white), .28);
+}
+
+/* Received is blue, sent is red, as the streaks around the ring */
+.app[data-status="connected"] .tele__cell:nth-child(2) .tele__more {
+  color: var(--c-blue);
+}
+
+.app[data-status="connected"] .tele__cell:nth-child(3) .tele__more {
+  color: #ff6b7a;
 }
 
 .view--setup,
@@ -683,7 +1019,11 @@ body {
 }
 
 .app .sheet {
-  background: var(--c-surface-1);
+  background:
+    linear-gradient(90deg, var(--c-blue), rgba(var(--rgb-white), .3) 50%, var(--c-red)) no-repeat 0 0 / 100% 2px,
+    radial-gradient(70% 170px at 0 0, rgba(var(--rgb-blue), .2), rgba(var(--rgb-blue), 0)) no-repeat,
+    radial-gradient(70% 170px at 100% 0, rgba(var(--rgb-red), .17), rgba(var(--rgb-red), 0)) no-repeat,
+    var(--c-surface-1);
   -webkit-user-select: none;
   user-select: none;
 }
@@ -886,7 +1226,8 @@ body {
 }
 
 .srv[aria-checked="true"] {
-  box-shadow: inset 0 0 0 1px var(--c-blue);
+  background: rgba(var(--rgb-blue), .1);
+  box-shadow: inset 0 0 0 1px var(--c-blue), 0 0 26px -8px rgba(var(--rgb-blue), .9);
 }
 
 @media (hover: hover) {
@@ -1326,8 +1667,7 @@ body {
   .main { gap: 16px; padding-bottom: 20px; }
   .head { gap: 12px; padding-top: 8px; }
   .subline { font-size: 15px; }
-  .power__icon { width: 36px; height: 36px; }
-  .power__label { font-size: 14px; }
+  .power__icon { width: 46px; height: 46px; }
   .route { min-height: 72px; }
   .tele { margin-top: 16px; }
   .act { margin-top: 16px; }
@@ -1358,8 +1698,8 @@ body {
 
   .head { gap: 18px; padding-top: 0; }
   .subline { font-size: 17px; }
-  .power__icon { width: 48px; height: 48px; }
-  .power__label { font-size: 15px; }
+  .power__icon { width: 72px; height: 72px; }
+  .power__label { font-size: 17px; }
   .tele { margin-top: 24px; }
   .act { margin-top: 24px; }
   .tele__cell { padding-left: 20px; }

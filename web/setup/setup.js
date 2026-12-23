@@ -82,7 +82,7 @@
     if (scene === 'working') {
       backdrop.setMood('active');
       drone.set({ lights: 'alternate', trail: 1, cone: 0, wobble: 0 });
-      drone.orbit(centre, width * 0.13, { period: 1.5 });
+      drone.ring(centre, { radius: width * 0.16, squash: 0.45, tilt: -0.2, period: 1.5 });
     } else if (scene === 'error') {
       backdrop.setMood('alert');
       drone.set({ lights: 'alarm', trail: 0, cone: 0, wobble: 0 });

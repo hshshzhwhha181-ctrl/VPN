@@ -17,7 +17,7 @@ const awgProfile = Object.freeze({
 /** GET /api/v1/info exactly as the server contract describes it. */
 function infoBody(overrides = {}) {
   return {
-    name: 'Стрекоза', location: 'Амстердам', version: '1.1.0', enrollKeyRequired: false,
+    name: 'Стрекоза', location: 'Амстердам', version: '1.2.0', enrollKeyRequired: false,
     endpoint: 'vpn.example.com:51820', publicKey: serverKeys.publicKey, releasesUrl: null,
     protocol: 'amneziawg', awg: 1, servers: [],
     ...overrides,

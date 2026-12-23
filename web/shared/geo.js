@@ -1,7 +1,6 @@
 /*
- * Strekoza VPN - places: which country and city a server's label means, and
- * which city the device's time zone stands for. Plain script (no modules),
- * ES2017 max. No DOM, no network, no geolocation.
+ * Strekoza VPN - places: which country and city a server's label means. Plain
+ * script (no modules), ES2017 max. No DOM, no network, no geolocation.
  *
  * Strekoza.Geo.locate(location, name) -> { cc, country, city, lat, lon } | null
  *     location   what the server says about its place ("Stockholm", "Стокгольм",
@@ -11,11 +10,6 @@
  *     country, city are Russian. city is null when only the country is known;
  *     lat, lon then point at the city where that country usually hosts servers.
  *     null: nothing recognised, show the label as it is.
- *
- * Strekoza.Geo.here() -> { city, lat, lon } | null
- *     The main city of the device's time zone (Intl). It is a stand-in for the
- *     start of the route, not the position of the phone: all of European Russia
- *     from Smolensk to Kazan is "Москва".
  *
  * Strekoza.Geo.countries   { SE: 'Швеция', ... }, every country locate() knows.
  */
@@ -187,115 +181,6 @@
     ['ZA', 'Йоханнесбург', -26.20, 28.05, 'johannesburg', 'jnb']
   ];
 
-  // Time zone: Russian city name [, latitude, longitude when it is not in CITIES]
-  var ZONES = {
-    'Europe/Kaliningrad': ['Калининград', 54.71, 20.51],
-    'Europe/Moscow': ['Москва'],
-    'Europe/Simferopol': ['Симферополь', 44.95, 34.10],
-    'Europe/Kirov': ['Киров', 58.60, 49.66],
-    'Europe/Volgograd': ['Волгоград', 48.71, 44.51],
-    'Europe/Astrakhan': ['Астрахань', 46.35, 48.04],
-    'Europe/Saratov': ['Саратов', 51.53, 46.03],
-    'Europe/Ulyanovsk': ['Ульяновск', 54.32, 48.40],
-    'Europe/Samara': ['Самара', 53.20, 50.15],
-    'Asia/Yekaterinburg': ['Екатеринбург'],
-    'Asia/Omsk': ['Омск', 54.99, 73.37],
-    'Asia/Novosibirsk': ['Новосибирск'],
-    'Asia/Barnaul': ['Барнаул', 53.35, 83.78],
-    'Asia/Tomsk': ['Томск', 56.50, 84.97],
-    'Asia/Novokuznetsk': ['Новокузнецк', 53.76, 87.11],
-    'Asia/Krasnoyarsk': ['Красноярск', 56.01, 92.87],
-    'Asia/Irkutsk': ['Иркутск', 52.29, 104.30],
-    'Asia/Chita': ['Чита', 52.03, 113.50],
-    'Asia/Yakutsk': ['Якутск', 62.03, 129.73],
-    'Asia/Khandyga': ['Хандыга', 62.66, 135.55],
-    'Asia/Vladivostok': ['Владивосток'],
-    'Asia/Ust-Nera': ['Усть-Нера', 64.57, 143.23],
-    'Asia/Magadan': ['Магадан', 59.57, 150.80],
-    'Asia/Sakhalin': ['Южно-Сахалинск', 46.96, 142.74],
-    'Asia/Srednekolymsk': ['Среднеколымск', 67.46, 153.71],
-    'Asia/Kamchatka': ['Петропавловск-Камчатский', 53.02, 158.65],
-    'Asia/Anadyr': ['Анадырь', 64.73, 177.51],
-    'Europe/Minsk': ['Минск'],
-    'Europe/Kiev': ['Киев'],
-    'Europe/Kyiv': ['Киев'],
-    'Europe/Chisinau': ['Кишинёв'],
-    'Europe/Tallinn': ['Таллин'],
-    'Europe/Riga': ['Рига'],
-    'Europe/Vilnius': ['Вильнюс'],
-    'Asia/Tbilisi': ['Тбилиси'],
-    'Asia/Yerevan': ['Ереван'],
-    'Asia/Baku': ['Баку'],
-    'Asia/Almaty': ['Алматы'],
-    'Asia/Qostanay': ['Костанай', 53.21, 63.62],
-    'Asia/Qyzylorda': ['Кызылорда', 44.85, 65.51],
-    'Asia/Aqtobe': ['Актобе', 50.28, 57.21],
-    'Asia/Aqtau': ['Актау', 43.65, 51.16],
-    'Asia/Atyrau': ['Атырау', 47.11, 51.92],
-    'Asia/Oral': ['Уральск', 51.23, 51.37],
-    'Asia/Tashkent': ['Ташкент'],
-    'Asia/Samarkand': ['Самарканд', 39.65, 66.96],
-    'Asia/Bishkek': ['Бишкек', 42.87, 74.59],
-    'Asia/Dushanbe': ['Душанбе', 38.56, 68.77],
-    'Asia/Ashgabat': ['Ашхабад', 37.95, 58.38],
-    'Europe/Helsinki': ['Хельсинки'],
-    'Europe/Stockholm': ['Стокгольм'],
-    'Europe/Oslo': ['Осло'],
-    'Europe/Copenhagen': ['Копенгаген'],
-    'Europe/Warsaw': ['Варшава'],
-    'Europe/Berlin': ['Берлин'],
-    'Europe/Amsterdam': ['Амстердам'],
-    'Europe/Brussels': ['Брюссель'],
-    'Europe/Paris': ['Париж'],
-    'Europe/London': ['Лондон'],
-    'Europe/Dublin': ['Дублин'],
-    'Europe/Madrid': ['Мадрид'],
-    'Europe/Lisbon': ['Лиссабон'],
-    'Europe/Rome': ['Рим'],
-    'Europe/Zurich': ['Цюрих'],
-    'Europe/Vienna': ['Вена'],
-    'Europe/Prague': ['Прага'],
-    'Europe/Bratislava': ['Братислава'],
-    'Europe/Budapest': ['Будапешт'],
-    'Europe/Belgrade': ['Белград'],
-    'Europe/Podgorica': ['Подгорица', 42.44, 19.26],
-    'Europe/Zagreb': ['Загреб', 45.81, 15.98],
-    'Europe/Ljubljana': ['Любляна', 46.06, 14.51],
-    'Europe/Bucharest': ['Бухарест'],
-    'Europe/Sofia': ['София'],
-    'Europe/Athens': ['Афины'],
-    'Europe/Istanbul': ['Стамбул'],
-    'Asia/Istanbul': ['Стамбул'],
-    'Asia/Nicosia': ['Никосия'],
-    'Europe/Nicosia': ['Никосия'],
-    'Asia/Jerusalem': ['Тель-Авив'],
-    'Africa/Cairo': ['Каир', 30.04, 31.24],
-    'Asia/Dubai': ['Дубай'],
-    'Asia/Kolkata': ['Мумбаи'],
-    'Asia/Calcutta': ['Мумбаи'],
-    'Asia/Colombo': ['Коломбо', 6.93, 79.85],
-    'Asia/Bangkok': ['Бангкок', 13.76, 100.50],
-    'Asia/Ho_Chi_Minh': ['Хошимин', 10.82, 106.63],
-    'Asia/Saigon': ['Хошимин', 10.82, 106.63],
-    'Asia/Makassar': ['Денпасар', -8.65, 115.22],
-    'Asia/Jakarta': ['Джакарта', -6.21, 106.85],
-    'Asia/Singapore': ['Сингапур'],
-    'Asia/Hong_Kong': ['Гонконг'],
-    'Asia/Shanghai': ['Шанхай', 31.23, 121.47],
-    'Asia/Ulaanbaatar': ['Улан-Батор', 47.92, 106.92],
-    'Asia/Seoul': ['Сеул'],
-    'Asia/Tokyo': ['Токио'],
-    'America/New_York': ['Нью-Йорк'],
-    'America/Toronto': ['Торонто'],
-    'America/Chicago': ['Чикаго'],
-    'America/Denver': ['Денвер'],
-    'America/Los_Angeles': ['Лос-Анджелес'],
-    'America/Sao_Paulo': ['Сан-Паулу'],
-    'America/Argentina/Buenos_Aires': ['Буэнос-Айрес', -34.60, -58.38],
-    'America/Buenos_Aires': ['Буэнос-Айрес', -34.60, -58.38],
-    'Australia/Sydney': ['Сидней']
-  };
-
   /* ---- Lookup tables --------------------------------------------------------- */
 
   // Lower case, no accents, "ё" and "й" folded the same way on both sides,
@@ -417,29 +302,10 @@
     };
   }
 
-  function placeOfZone(zone) {
-    var entry = Object.prototype.hasOwnProperty.call(ZONES, zone) ? ZONES[zone] : null;
-    if (!entry) {
-      return null;
-    }
-    var city = entry.length > 1 ? null : cityByName[fold(entry[0])];
-    return { city: entry[0], lat: city ? city[2] : entry[1], lon: city ? city[3] : entry[2] };
-  }
-
-  function here() {
-    var zone = '';
-    try {
-      zone = new Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-    } catch (error) {
-      // No Intl in this engine: the start of the route stays unknown
-    }
-    return placeOfZone(zone);
-  }
-
-  var Geo = { locate: locate, here: here, countries: countryNames };
+  var Geo = { locate: locate, countries: countryNames };
 
   if (typeof module === 'object' && module.exports) {
-    module.exports = { Geo: Geo, placeOfZone: placeOfZone, ZONES: ZONES, CITIES: CITIES };
+    module.exports = { Geo: Geo, CITIES: CITIES };
   }
   if (global) {
     global.Strekoza = global.Strekoza || {};

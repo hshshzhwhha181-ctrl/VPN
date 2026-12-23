@@ -14,11 +14,10 @@
   <link rel="stylesheet" href="shared/components.css">
   <link rel="stylesheet" href="assets/site.css">
   <link rel="stylesheet" href="assets/landing.css">
-  <link rel="preload" as="image" href="shared/art/drone-front.webp">
-  <link rel="preload" as="image" href="shared/art/night.webp">
+  <link rel="preload" as="image" href="shared/art/drone-neon.webp">
 </head>
 <body class="site">
-  <div class="site__backdrop" id="backdrop"></div>
+  <div class="site__backdrop"></div>
   <a class="skip" href="#main">К содержанию</a>
 
   <header class="masthead">
@@ -42,13 +41,10 @@
 
   <main id="main">
     <section class="hero" id="hero" aria-labelledby="hero-title">
+      <div class="hero__layer hero__light" id="hero-light" aria-hidden="true"></div>
+      <div class="hero__layer hero__far" id="hero-far" aria-hidden="true"></div>
+      <div class="hero__layer hero__near" id="hero-near" aria-hidden="true"></div>
       <div class="container hero__grid">
-        <div class="hero__drone" aria-hidden="true">
-          <div class="hero__craft" id="drone">
-            <noscript><img src="shared/art/drone-front.webp" alt="" width="900" height="322"></noscript>
-          </div>
-        </div>
-
         <div class="hero__copy">
           <h1 class="display hero__title" id="hero-title">
             <span>Скачали.</span>
@@ -56,11 +52,11 @@
           </h1>
           <p class="lead hero__lead"><span>Скачайте приложение — оно подключится само.</span> <span>Без регистрации и настроек.</span></p>
           <div class="hero__actions">
-            <a class="btn btn--primary btn--lg" id="hero-cta" href="#download">
+            <a class="btn btn--primary btn--lg btn--sweep" id="hero-cta" href="#download">
               <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-download" id="hero-cta-icon"></use></svg>
               <span id="hero-cta-label">Скачать приложение</span>
             </a>
-            <a class="btn btn--ghost btn--lg" href="#download">Другие устройства</a>
+            <a class="btn btn--tint-blue btn--lg" href="#download">Другие устройства</a>
           </div>
           <p class="hero__meta" id="hero-meta">Android, Windows и Linux. iPhone и Mac — через приложение AmneziaWG.</p>
         </div>
@@ -143,13 +139,13 @@
       <div class="container features__grid">
         <header class="section-head">
           <p class="eyebrow">Возможности</p>
-          <h2 class="h2" id="features-title"><span>Показывает путь.</span> <span>Объясняет сбои.</span></h2>
+          <h2 class="h2" id="features-title"><span>Показывает скорость.</span> <span>Объясняет сбои.</span></h2>
         </header>
 
         <ul class="features__list">
           <li class="features__item">
-            <h3 class="h3">Маршрут на карте</h3>
-            <p>Карта показывает, в каком городе сервер, и прямую линию до него. Рядом живой пинг: пока экран открыт, приложение измеряет его каждые две секунды. Точка вылета — город вашего часового пояса, геолокация не нужна.</p>
+            <h3 class="h3">Живой экран</h3>
+            <p>Свет вокруг кнопки показывает настоящий трафик: синие лучи — то, что вы получаете, красные — то, что отправляете. Чем выше скорость, тем их больше. Рядом живой пинг: пока экран открыт, приложение измеряет его каждые две секунды.</p>
           </li>
           <li class="features__item">
             <h3 class="h3">Выбор сервера</h3>
@@ -312,8 +308,8 @@
 
   <script src="shared/core.js"></script>
   <script src="shared/icons.js"></script>
-  <script src="shared/hero.js"></script>
-  <script src="shared/flight.js"></script>
+  <script src="shared/neon.js"></script>
+  <script src="shared/drone.js"></script>
   <script src="assets/site.js"></script>
   <script src="assets/landing.js"></script>
 </body>

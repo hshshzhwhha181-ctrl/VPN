@@ -3,7 +3,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { Geo, placeOfZone, ZONES, CITIES } = require('../../../web/shared/geo.js');
+const { Geo, CITIES } = require('../../../web/shared/geo.js');
 
 const where = (location, name) => {
   const place = Geo.locate(location, name);
@@ -79,24 +79,4 @@ test('tables: every city belongs to a known country, has a real point and is fou
     assert.equal(Geo.locate(cc).cc, cc);
     assert.equal(Geo.locate(Geo.countries[cc]).cc, cc);
   }
-});
-
-test('here: every time zone of the table is one this engine knows and has a point', () => {
-  for (const zone of Object.keys(ZONES)) {
-    assert.doesNotThrow(() => new Intl.DateTimeFormat('ru', { timeZone: zone }), zone);
-    const place = placeOfZone(zone);
-    assert.match(place.city, /^[А-ЯЁ]/, zone);
-    assert.ok(Number.isFinite(place.lat) && Number.isFinite(place.lon), zone);
-  }
-  assert.deepEqual(placeOfZone('Europe/Moscow'), { city: 'Москва', lat: 55.76, lon: 37.62 });
-  for (const zone of ['UTC', 'Etc/GMT-3', '', undefined, 'toString']) {
-    assert.equal(placeOfZone(zone), null);
-  }
-});
-
-test('here: all zones of Russia are covered', () => {
-  const russian = ['Kaliningrad', 'Moscow', 'Simferopol', 'Kirov', 'Volgograd', 'Astrakhan', 'Saratov', 'Ulyanovsk', 'Samara'].map((city) => 'Europe/' + city)
-    .concat(['Yekaterinburg', 'Omsk', 'Novosibirsk', 'Barnaul', 'Tomsk', 'Novokuznetsk', 'Krasnoyarsk', 'Irkutsk', 'Chita', 'Yakutsk', 'Khandyga',
-      'Vladivostok', 'Ust-Nera', 'Magadan', 'Sakhalin', 'Srednekolymsk', 'Kamchatka', 'Anadyr'].map((city) => 'Asia/' + city));
-  assert.deepEqual(russian.filter((zone) => !placeOfZone(zone)), []);
 });

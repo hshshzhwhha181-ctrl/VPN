@@ -4,8 +4,9 @@
  * (see bridge.js) with the texts of model.js; the only local UI state is "the
  * user is editing the server", "which sheet is open", the samples of the live
  * ping and the short memory needed to tell a failover from a switch the user
- * asked for and an automatic attempt from one that began with a tap. The instrument, the hero drone and the night flight behind them
- * (web/shared) follow the same state; the screen works without them too.
+ * asked for and an automatic attempt from one that began with a tap. The light and
+ * the drone around the button (scene.js) follow the same state; the screen works
+ * without them too.
  *
  * window.__strekozaOnBack() is the Android hardware Back hook: it closes the
  * open sheet or leaves the server form and returns true, false otherwise.
@@ -38,7 +39,7 @@
     openWhitelist: byId('open-whitelist'),
     stage: byId('stage'),
     dial: byId('dial'),
-    hero: byId('hero'),
+    pad: byId('pad'),
     powerBtn: byId('power-btn'),
     powerLabel: byId('power-label'),
     powerGlyph: byId('power-glyph'),
@@ -101,7 +102,6 @@
     serversChecked: byId('servers-checked'),
     serversOld: byId('servers-old'),
     serversNote: byId('servers-note'),
-    serversOrigin: byId('servers-origin'),
     appsSheet: byId('apps-sheet'),
     closeApps: byId('close-apps'),
     appsDone: byId('apps-done'),
@@ -137,6 +137,14 @@
       node.textContent = textValue;
     }
     return node;
+  }
+
+  // data-text feeds the blue and the red copy behind the words (app.css)
+  function setHeadline(node, value) {
+    if (node.textContent !== value) {
+      node.textContent = value;
+      node.setAttribute('data-text', value);
+    }
   }
 
   // "34 мс" with a quiet unit; a dash for a value nobody has measured
@@ -203,89 +211,59 @@
     return places[key];
   }
 
-  var home = Strekoza.Geo ? Strekoza.Geo.here() : null;   // from the time zone, never geolocation
+  /* ---- Scene ------------------------------------------------------------------------- */
 
-  /* ---- Scene: instrument, hero, night flight ------------------------------------------ */
+  var DIAL_MAX = 340;
+  var DIAL_MAX_WIDE = 560;
+  var dialSize = 0;
+  var scene = null;
 
   // A picture that cannot be drawn must not take the power button with it
-  function attempt(make) {
-    try {
-      return make();
-    } catch (error) {
-      if (global.console) {
-        global.console.warn('Strekoza: a part of the picture is missing', error);
-      }
-      return null;
+  try {
+    scene = Strekoza.Scene.create({
+      backdrop: byId('backdrop'),
+      far: byId('far'),
+      near: byId('near'),
+      stage: el.stage,
+      dial: el.dial,
+      button: el.powerBtn,
+      pad: el.pad
+    });
+  } catch (error) {
+    body.classList.add('no-neon');
+    if (global.console) {
+      global.console.warn('Strekoza: a part of the picture is missing', error);
     }
   }
 
-  var DIAL_MAX = 340;
-  var DIAL_MAX_WIDE = 540;
-  var instrument = attempt(function () {
-    return Strekoza.Instrument.create(byId('instrument'), { button: el.powerBtn });
-  });
-  var flight = attempt(function () {
-    return Strekoza.Flight.create(byId('backdrop'));
-  });
-  var hero = null;
-  var dialSize = 0;
-  var routeKey = null;
-
   // The dial takes what the texts above and below leave to it
   function layout() {
-    if (body.getAttribute('data-view') !== 'tele') {
-      return;
-    }
-    var wide = global.innerWidth >= 960 && global.innerHeight >= 600;
-    var size = Math.floor(Math.min(
-      wide ? el.stage.clientWidth : global.innerWidth * 0.86,
-      el.stage.clientHeight,
-      wide ? DIAL_MAX_WIDE : DIAL_MAX
-    ));
-    if (size > 0 && size !== dialSize) {
-      dialSize = size;
-      el.dial.style.setProperty('--dial', size + 'px');
-      if (instrument) {
-        instrument.resize();
+    if (body.getAttribute('data-view') === 'tele') {
+      var wide = global.innerWidth >= 960 && global.innerHeight >= 600;
+      var size = Math.floor(Math.min(
+        wide ? el.stage.clientWidth : global.innerWidth * 0.88,
+        el.stage.clientHeight,
+        wide ? DIAL_MAX_WIDE : DIAL_MAX
+      ));
+      if (size > 0 && size !== dialSize) {
+        dialSize = size;
+        el.dial.style.setProperty('--dial', size + 'px');
       }
+    }
+    if (scene) {
+      scene.layout();
     }
   }
 
   // look: the status whose picture is shown, see say() in model.js
   function renderScene(state, view, look, newSample) {
-    var key = view === 'tele' ? look : view;
-    var place = placeOf(state.server);
-    var to = place.lat === null ? null : place;
-    var toKey = to ? to.lat + ',' + to.lon : '';
-    if (instrument && toKey !== routeKey) {
-      routeKey = toKey;
-      instrument.setRoute({ from: home, to: to });
-    }
-    if (instrument && newSample && state.pingMs !== null) {
-      instrument.pulse();
-    }
-    if (key === sceneKey) {
+    if (!scene) {
       return;
     }
-    sceneKey = key;
-    if (view === 'tele') {
-      if (hero) {
-        hero.destroy();
-        hero = null;
-      }
-      if (instrument) {
-        instrument.setStatus(look);
-      }
-    } else {
-      hero = hero || attempt(function () {
-        return Strekoza.Hero.create(el.hero);
-      });
-      if (hero) {
-        hero.setStatus(key);
-      }
-    }
-    if (flight) {
-      flight.setActive(key === 'connected');
+    scene.show(view === 'tele' ? look : view);
+    scene.flow(rates.rx, rates.tx);
+    if (newSample && state.pingMs !== null) {
+      scene.ping();
     }
   }
 
@@ -305,7 +283,9 @@
       return;
     }
     var dt = (now - last.t) / 1000;
-    if (dt < 0.4) {
+    // States also come for a new ping: the same counters are no pause in the traffic
+    var same = state.rxBytes === last.rx && state.txBytes === last.tx;
+    if (dt < (same ? 3 : 0.4)) {
       return;
     }
     rates.rx = (state.rxBytes - last.rx) / dt;
@@ -628,8 +608,6 @@
       chosen !== '' ?
         'Сервер выбран вручную: если он перестанет отвечать, приложение не уйдёт на другой.' :
         'В режиме «Авто» приложение само уходит с сервера, который перестал отвечать.');
-    el.serversOrigin.hidden = !home;
-    setText(el.serversOrigin, home ? 'Точка вылета на карте взята из часового пояса: ' + home.city + '.' : '');
   }
 
   // Follows which server the tunnel runs on. Returns what the screen should
@@ -694,15 +672,14 @@
     el.dial.hidden = view !== 'tele';
     el.viewSetup.hidden = view !== 'setup';
     el.viewPermission.hidden = view !== 'permission';
-    el.hero.hidden = view === 'tele';
     el.serverCancel.hidden = state.status === 'setup';
     setText(el.permissionText, PERMISSION_TEXT[state.platform] || PERMISSION_TEXT.other);
 
     // Head
     el.chip.className = 'chip' + (words.tone ? ' chip--' + words.tone : '');
     setText(el.chipText, words.chip);
-    setText(el.headlineA, words.a);
-    setText(el.headlineB, words.b);
+    setHeadline(el.headlineA, words.a);
+    setHeadline(el.headlineB, words.b);
     setText(el.subline, words.sub);
     el.subline.hidden = !words.sub;
     el.openWhitelist.hidden = !words.help;
@@ -750,11 +727,11 @@
       setText(el.announcer, announcement);
       lastAnnounced = announcement;
     }
-    if (changed && !first && !Strekoza.Motion.reduced && el.headline.animate) {
-      el.headline.animate(
-        [{ opacity: 0.2, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }],
-        { duration: 280, easing: 'cubic-bezier(.2,.8,.2,1)' }
-      );
+    if (changed && !first) {
+      // The blue and the red copy of the words slide together again
+      el.headline.classList.remove('is-new');
+      void el.headline.offsetWidth;
+      el.headline.classList.add('is-new');
     }
     layout();
     renderScene(state, view, words.look, newSample);
@@ -809,6 +786,9 @@
   el.powerBtn.addEventListener('click', function () {
     if (!current || debounced() || current.status === 'disconnecting') {
       return;
+    }
+    if (scene) {
+      scene.press();
     }
     if (current.status === 'connected' || current.status === 'connecting') {
       VPN.disconnect().catch(fail);

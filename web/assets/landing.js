@@ -1,19 +1,15 @@
 /*
  * Strekoza VPN - landing page behaviour. Plain script, ES2017 max.
- * Needs ../shared/{core,icons,hero,flight}.js and site.js.
+ * Needs ../shared/{core,icons,neon,drone}.js and site.js.
  *
  *   1. Platform detection: main call to action, "your device" row.
  *   2. Downloads: rows filled from ./api/v1/downloads and ./api/v1/info.
- *   3. The night behind the page: a photo; on wide screens also the video, but
- *      only after the page has loaded and while the hero is in view.
- *   4. The drone of the hero and the live demo in the phone. The demo connects
- *      when it comes into view, and the drone obeys it: a tap on its button
- *      stops and starts the propellers.
- *   5. The drone on the route of "how it works".
- *
- * Traffic: below 700 px and with the browser's data saver on, no video is
- * requested, by this page or by the demo. With the data saver the demo waits
- * for a tap.
+ *   3. The hero: a ring of light behind the phone and the drone that circles it.
+ *      Both rest while the hero is out of sight.
+ *   4. The live demo in the phone. It connects when it comes into view, and the
+ *      hero obeys it: a tap on its button changes the light of the whole page.
+ *      With the browser's data saver the demo waits for a tap.
+ *   5. The drone on the route of "how it works", sections that come in.
  */
 (function (global) {
   'use strict';
@@ -264,12 +260,7 @@
     return global.matchMedia ? global.matchMedia(query) : { matches: false };
   }
 
-  var roomy = media('(min-width: 700px)');
   var sideBySide = media('(min-width: 860px)');   // the route runs from left to right, see landing.css
-
-  function videoAllowed() {
-    return roomy.matches && !saveData;
-  }
 
   // Calls back with true or false as the element comes and goes. Without the
   // observer (old browsers) everything counts as seen.
@@ -284,19 +275,97 @@
     }, { threshold: [share] }).observe(element);
   }
 
-  /* ---- The night behind the page --------------------------------------------------- */
+  /* ---- The light and the drone around the phone -------------------------------------- */
 
-  var heroSeen = true;
-  var pageLoaded = false;
-  var night = Strekoza.Flight.create(byId('backdrop'));
+  // The page plays along with the demo in the phone: the same moods, the same waves
+  var scene = (function () {
+    var box = byId('hero');
+    var screen = doc.querySelector('.phone__screen');
+    var title = byId('hero-title');
+    var handheld = media('(pointer: coarse)').matches;
+    var light = Strekoza.Neon.create(byId('hero-light'), { mood: 'calm', density: handheld ? 0.9 : Math.min(1.5, global.devicePixelRatio || 1) });
+    var drone = Strekoza.Drone.create(byId('hero-near'), { behind: byId('hero-far'), at: { x: -160, y: 200 } });
+    var status = 'connected';
+    var queued = false;
 
-  function updateNight() {
-    night.setActive(pageLoaded && heroSeen && videoAllowed());
-  }
+    function place() {
+      var home = box.getBoundingClientRect();
+      var phone = screen.getBoundingClientRect();
+      var words = doc.createRange();
+      words.selectNodeContents(title);
+      var text = words.getBoundingClientRect();
+      var x = phone.left + phone.width / 2 - home.left;
+      var beside = phone.left > text.right;
+      var size = beside ? 148 : 104;
+      // Room to both sides of the middle of the phone; the headline stays free
+      var room = Math.min(home.width - x, beside ? x - (text.right - home.left) - 12 : x);
+      return {
+        size: size,
+        ring: { x: x, y: phone.top + phone.height * 0.5 - home.top, radius: Math.min(phone.height * 0.575, room - 6) },
+        orbit: { x: x, y: phone.top + phone.height * 0.02 - home.top },
+        radius: Math.min(phone.height * 0.62, room - size * 0.42)
+      };
+    }
 
-  /* ---- The drone and the live demo ---------------------------------------------------- */
+    function fly() {
+      var g = place();
+      drone.setSize(g.size);
+      if (light) {
+        light.setRing(g.ring.x, g.ring.y, g.ring.radius);
+      }
+      var fast = status === 'connecting';
+      var off = status === 'disconnected' || status === 'error';
+      drone.set({ lights: status === 'error' ? 'alarm' : fast ? 'alternate' : 'steady', trail: off ? 0.35 : 1, cone: 0, brightness: 1 });
+      drone.ring(g.orbit, { radius: g.radius, squash: 0.17, tilt: -0.13, period: fast ? 2.1 : off ? 9 : 5.2 });
+    }
 
-  var drone = Strekoza.Hero.create(byId('drone'));
+    function relayout() {
+      if (!queued) {
+        queued = true;
+        global.requestAnimationFrame(function () {
+          queued = false;
+          fly();
+        });
+      }
+    }
+
+    fly();
+    global.addEventListener('resize', relayout);
+    Strekoza.Motion.onChange(relayout);
+    if (doc.fonts && doc.fonts.ready) {
+      doc.fonts.ready.then(relayout);
+    }
+
+    return {
+      setStatus: function (next) {
+        if (next === status) {
+          return;
+        }
+        var before = status;
+        status = next;
+        fly();
+        if (!light) {
+          return;
+        }
+        light.setMood(next === 'connecting' ? 'active' : next === 'connected' ? 'calm' : next === 'error' ? 'alert' : 'standby');
+        light.wave(next === 'connected' ? 0 : 1, 1);
+        if (next === 'connected' && before === 'connecting') {
+          light.flash();
+          drone.roll();
+        }
+      },
+      rest: function (on) {
+        if (light) {
+          light.rest(on);
+        }
+        if (on) {
+          drone.park(drone.position());
+        } else {
+          fly();
+        }
+      }
+    };
+  })();
 
   var demo = (function () {
     var frame = byId('demo');
@@ -314,15 +383,6 @@
       }
     }
 
-    // The app plays the same video while it is connected. Where this page may not
-    // load it, neither may the demo: its Flight then keeps the photo.
-    function withoutVideo(target) {
-      var asset = target.Strekoza.asset;
-      target.Strekoza.asset = function (path) {
-        return /\.(mp4|webm)$/.test(path) ? '' : asset(path);
-      };
-    }
-
     function reveal() {
       if (!requested) {
         return;
@@ -334,12 +394,9 @@
           return;
         }
         app = target;
-        if (!videoAllowed()) {
-          withoutVideo(app);
-        }
         app.VPN.subscribe(function (state) {
           if (launched) {
-            drone.setStatus(state.status);
+            scene.setStatus(state.status);
           }
         });
       }
@@ -382,10 +439,8 @@
   watch(byId('phone'), 0.4, demo.see);
 
   watch(byId('hero'), 0, function (visible) {
-    heroSeen = visible;
-    byId('hero').classList.toggle('is-resting', !visible);
     demo.rest(!visible);
-    updateNight();
+    scene.rest(!visible);
   });
 
   // One blue button at a time: the one in the bar takes over from the one in the hero
@@ -398,8 +453,6 @@
   function onLoaded() {
     // Leave the first moments to the text and the pictures
     global.setTimeout(function () {
-      pageLoaded = true;
-      updateNight();
       demo.offer();
     }, 300);
   }
@@ -448,10 +501,7 @@
         queue();
       }
     }, { passive: true });
-    global.addEventListener('resize', function () {
-      updateNight();
-      queue();
-    });
+    global.addEventListener('resize', queue);
     if (doc.fonts && doc.fonts.ready) {
       doc.fonts.ready.then(queue);
     }
@@ -459,6 +509,28 @@
     watch(route, 0.6, function (visible) {
       reached = reached || visible;
       queue();
+    });
+  })();
+
+  /* ---- Sections come in as the reader reaches them ---------------------------------------- */
+
+  (function initReveal() {
+    if (!('IntersectionObserver' in global) || Strekoza.Motion.reduced) {
+      return;
+    }
+    var seen = new global.IntersectionObserver(function (entries) {
+      entries.forEach(function (entry) {
+        if (entry.isIntersecting) {
+          entry.target.classList.remove('is-ahead');
+          seen.unobserve(entry.target);
+        }
+      });
+    }, { rootMargin: '0px 0px -8% 0px' });
+    Array.prototype.forEach.call(doc.querySelectorAll('.section-head, .steps__item, .features__item, .shot, .hangar, .ledger__col'), function (item) {
+      if (item.getBoundingClientRect().top > global.innerHeight) {
+        item.classList.add('is-ahead');
+        seen.observe(item);
+      }
     });
   })();
 })(window);

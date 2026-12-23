@@ -1,28 +1,31 @@
 /*
  * Strekoza VPN - landing page. Requires ../shared/* and site.css.
  *
- * The same world as the app screen: a dark photo of the ground at night, one
- * photographed drone, hairlines and type. No glow and no blur; blue is the one
- * accent, red stays in the mark, the rear lights and the full stop of the
- * headline. Everything that moves follows something real: the drone obeys the
- * demo in the phone, the light on the route follows the reader (landing.js).
+ * The same world as the app screen: black, a ring of blue and red light and the
+ * drone that circles it (landing.js). Blue is what comes in and what is safe, red
+ * what goes out and what is open; the two always meet somewhere on the screen.
+ *
+ * Hero stacking (inside .hero, which isolates its own z-order): 0 the light,
+ * 1 the drone behind the phone, 2 copy and phone, 3 the drone before them.
  */
 
-/* ---- The night behind the page --------------------------------------------- */
+/* ---- Behind the page: a faint grid and two far lights ------------------------ */
 
-/* As tall as the whole photo (900 x 1600) at full width, so that wide screens
-   show its horizon and not a strip from its middle */
 .site__backdrop {
-  bottom: auto;
-  height: 177.8vw;
-  min-height: 100vh;
+  background:
+    radial-gradient(60vw 70vh at -8% 78%, rgba(var(--rgb-blue-deep), .2), rgba(var(--rgb-blue-deep), 0)),
+    radial-gradient(60vw 70vh at 108% 30%, rgba(var(--rgb-red), .15), rgba(var(--rgb-red), 0)),
+    linear-gradient(rgba(150, 185, 255, .055) 1px, transparent 1px) 0 0 / 44px 44px,
+    linear-gradient(90deg, rgba(150, 185, 255, .055) 1px, transparent 1px) 0 0 / 44px 44px;
 }
 
-/* A blur over a moving picture costs frames */
+/* The blue button passes under the bar: less of it may shine through */
 .site > .masthead {
-  background: rgba(0, 0, 0, .94);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  background: rgba(0, 0, 0, .86);
+}
+
+.site .brand__glyph {
+  filter: drop-shadow(-3px 0 5px rgba(var(--rgb-blue), .8)) drop-shadow(3px 0 5px rgba(var(--rgb-red), .7));
 }
 
 /* Four links need more room than the bar of the other pages */
@@ -32,69 +35,82 @@
   }
 }
 
-/* ---- Buttons and chips: the flat form of the app ---------------------------- */
-
-.site .btn {
-  --btn-glow: none;
-}
-
-.site .btn--primary {
-  --btn-hilite: none;
-}
-
-.site .chip--blue {
-  background: transparent;
-}
-
-.site .chip__dot {
-  width: 6px;
-  height: 6px;
-  box-shadow: none;
-}
-
 .nobr {
   white-space: nowrap;
+}
+
+/* Sections wait a little lower and come in as the reader reaches them; the class
+   is set by landing.js, so without the script everything is in its place */
+.section-head,
+.steps__item,
+.features__item,
+.shot,
+.hangar,
+.ledger__col {
+  transition: opacity .7s var(--ease-out), transform .7s var(--ease-out);
+}
+
+.is-ahead {
+  opacity: 0;
+  transform: translateY(34px);
+}
+
+/* Neon letters */
+.display,
+.h2 {
+  text-shadow: 0 0 34px rgba(var(--rgb-white), .14);
+}
+
+.h2 span:last-child:not(:first-child) {
+  color: var(--c-blue);
+  text-shadow: 0 0 14px rgba(var(--rgb-blue), .4), 0 0 46px rgba(var(--rgb-blue), .4);
+}
+
+.download .h2 span:last-child {
+  color: #ff5566;
+  text-shadow: 0 0 14px rgba(var(--rgb-red), .4), 0 0 46px rgba(var(--rgb-red), .4);
 }
 
 /* ---- Hero ----------------------------------------------------------------- */
 
 .hero {
   position: relative;
+  isolation: isolate;
   overflow: hidden;
-  padding: var(--sp-2) 0 var(--sp-12);
+  padding: var(--sp-10) 0 var(--sp-12);
 }
 
-.hero__grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-}
-
-/* On phones the drone comes first, from edge to edge */
-.hero__drone {
-  position: relative;
-  height: 38vw;
-  max-height: 260px;
-  margin: 0 calc(-1 * var(--gutter));
-  pointer-events: none;
-}
-
-.hero__craft {
+.hero__layer {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
   left: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 
-.hero__craft noscript img {
-  height: 100%;
-  margin: 0 auto;
-  object-fit: contain;
+.hero__light { z-index: 0; }
+.hero__far { z-index: 1; }
+.hero__near { z-index: 3; }
+
+/* The light ends before the next section begins */
+.hero__light::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  height: 140px;
+  background: linear-gradient(rgba(0, 0, 0, 0), #000);
 }
 
-/* Hero scrolled out of view (landing.js): without a size the drone uses no frames */
-.hero.is-resting .hero__craft {
-  display: none;
+.hero__grid {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .hero__copy {
@@ -102,7 +118,6 @@
   gap: var(--sp-4);
   justify-items: start;
   min-width: 0;
-  padding-top: var(--sp-3);
 }
 
 .hero__title {
@@ -115,12 +130,14 @@
 
 .hero__title-b {
   color: var(--c-blue);
+  text-shadow: 0 0 18px rgba(var(--rgb-blue), .5), 0 0 60px rgba(var(--rgb-blue), .5);
 }
 
 /* The full stop of the second sentence carries the red half of the pair */
 .hero__title-b i {
   font-style: normal;
   color: var(--c-red);
+  text-shadow: 0 0 18px rgba(var(--rgb-red), .8), 0 0 50px rgba(var(--rgb-red), .7);
 }
 
 .hero__lead {
@@ -135,8 +152,9 @@
 .hero__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-3);
-  padding-top: var(--sp-1);
+  gap: var(--sp-4);
+  /* Room for the running light around the main button */
+  padding: 6px 0 4px;
 }
 
 .hero__meta {
@@ -161,7 +179,7 @@
   display: grid;
   justify-items: center;
   gap: var(--sp-4);
-  margin: var(--sp-10) 0 0;
+  margin: var(--sp-16) 0 0;
 }
 
 .phone__screen {
@@ -234,22 +252,17 @@
 
 @media (min-width: 960px) {
   .hero {
-    --drone-h: min(236px, 18.4vw);
-    padding: 0 0 var(--sp-16);
+    padding: var(--sp-16) 0;
   }
 
   .hero__grid {
     grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr);
-    grid-template-rows: auto auto;
-    grid-template-areas: "copy drone" "copy phone";
+    align-items: center;
     column-gap: var(--sp-8);
   }
 
   .hero__copy {
-    grid-area: copy;
-    align-self: center;
     gap: var(--sp-6);
-    padding: 0 0 var(--sp-6);
   }
 
   .hero__title {
@@ -261,36 +274,34 @@
     font-size: 20px;
   }
 
-  .hero__drone {
-    grid-area: drone;
-    height: var(--drone-h);
-    max-height: none;
-  }
-
-  /* The camera hangs right over the screen, the legs stand beside it */
   .phone {
-    --k: .66;
-    grid-area: phone;
-    margin-top: calc(var(--drone-h) * -.2);
-  }
-}
-
-@media (min-width: 1280px) {
-  .hero__drone {
-    margin: 0 -60px;
+    --k: .72;
+    margin-top: 0;
   }
 }
 
 @media (min-width: 960px) and (min-height: 860px) {
-  .phone { --k: .78; }
+  .phone { --k: .8; }
 }
 
 /* ---- Facts strip ----------------------------------------------------------- */
 
 .facts {
-  border-top: 1px solid var(--c-line);
+  position: relative;
   border-bottom: 1px solid var(--c-line);
-  background: rgba(0, 0, 0, .5);
+  background: #000;
+}
+
+/* A line of light, blue to red, as under the bar of the page */
+.facts::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 1px;
+  background: linear-gradient(90deg, rgba(var(--rgb-blue), 0), var(--c-blue) 22%, rgba(var(--rgb-white), .5) 50%, var(--c-red) 78%, rgba(var(--rgb-red), 0));
+  box-shadow: 0 0 18px 1px rgba(var(--rgb-blue-deep), .7);
 }
 
 .facts__grid {
@@ -387,9 +398,8 @@
 /* ---- How it works: a route with three stops ---------------------------------- */
 
 /*
- * The signs are those of the map in the app: dashes for the way ahead, a solid
- * blue line for the way behind the drone, an open ring where it starts, a blue
- * disc where it arrives. --p is the share flown, 0..1 (landing.js); without the
+ * Dashes for the way ahead, a line of light for the way behind the drone, an open
+ * ring where it starts, a lit disc where it arrives. --p is the share flown, 0..1 (landing.js); without the
  * script the drone has arrived.
  */
 .route {
@@ -412,9 +422,10 @@
   position: absolute;
   top: 0;
   left: -1px;
-  width: 1.5px;
+  width: 2px;
   height: 100%;
-  background: var(--c-blue);
+  background: linear-gradient(var(--c-red), var(--c-blue));
+  box-shadow: 0 0 14px 1px rgba(var(--rgb-blue), .7);
   transform: scaleY(var(--p));
   transform-origin: 0 0;
   transition: transform .3s linear;
@@ -454,8 +465,9 @@
   width: 19px;
   height: 19px;
   margin: -9.5px 0 0 -9.5px;
-  border: 1px solid rgba(214, 226, 240, .3);
+  border: 1px solid rgba(var(--lamp), .9);
   border-radius: 50%;
+  box-shadow: 0 0 10px rgba(var(--lamp), .8);
   background: radial-gradient(circle, rgb(var(--lamp)) 1px, rgba(var(--lamp), .5) 2px, rgba(var(--lamp), 0) 5px), rgba(200, 214, 230, .1);
 }
 
@@ -491,14 +503,16 @@ ol.steps {
   left: calc(-36px - var(--stop) / 2);
   width: var(--stop);
   height: var(--stop);
-  border: 1px solid var(--c-text);
+  border: 1px solid var(--c-red);
   border-radius: 50%;
-  background: radial-gradient(circle, var(--c-text) 2px, #000 2.7px);
+  background: radial-gradient(circle, var(--c-red) 2px, #000 2.7px);
+  box-shadow: 0 0 16px rgba(var(--rgb-red), .8);
 }
 
 .steps__item:last-child::before {
   border-color: var(--c-blue);
   background: radial-gradient(circle, var(--c-blue) 4px, #000 4.7px);
+  box-shadow: 0 0 18px var(--c-blue);
 }
 
 .how__note {
@@ -526,7 +540,8 @@ ol.steps {
     top: -1px;
     left: 0;
     width: 100%;
-    height: 1.5px;
+    height: 2px;
+    background: linear-gradient(90deg, var(--c-red), var(--c-blue));
     transform: scaleX(var(--p));
     transition: transform 3.6s var(--ease-in-out);
   }
@@ -569,6 +584,7 @@ ol.steps {
 /* ---- What the app does ------------------------------------------------------- */
 
 .features {
+  overflow: hidden;
   padding-bottom: 0;
   border-top: 1px solid var(--c-line-soft);
 }
@@ -583,10 +599,28 @@ ol.steps {
 }
 
 .features__item {
+  position: relative;
   display: grid;
   gap: var(--sp-2);
   padding: var(--sp-5) 0;
   border-top: 1px solid var(--c-line);
+}
+
+/* A short light at the beginning of every line, blue and red in turn */
+.features__item::before {
+  --lamp: var(--rgb-blue);
+  content: "";
+  position: absolute;
+  top: -1px;
+  left: 0;
+  width: 88px;
+  height: 1px;
+  background: linear-gradient(90deg, rgb(var(--lamp)), rgba(var(--lamp), 0));
+  box-shadow: 0 0 12px 1px rgba(var(--lamp), .6);
+}
+
+.features__item:nth-child(even)::before {
+  --lamp: var(--rgb-red);
 }
 
 .features__item p {
@@ -613,6 +647,8 @@ ol.steps {
   height: 442px;
   padding: 8px 8px 0;
   overflow: hidden;
+  /* On the box that cuts, so that the glow follows the round corners */
+  filter: drop-shadow(0 0 34px rgba(var(--rgb-red), .45));
 }
 
 .shot__screen {
@@ -703,6 +739,8 @@ ol.steps {
   left: -1px;
   border: 1px solid var(--c-blue);
   border-radius: var(--r-panel);
+  background: linear-gradient(100deg, rgba(var(--rgb-blue), .12), rgba(var(--rgb-blue), 0) 60%);
+  box-shadow: 0 0 34px -8px rgba(var(--rgb-blue), .8);
   pointer-events: none;
 }
 
@@ -877,6 +915,7 @@ ol.steps {
   width: 10px;
   height: 2px;
   background: var(--mark);
+  box-shadow: 0 0 10px var(--mark);
 }
 
 .ledger__asks {

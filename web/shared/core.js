@@ -15,7 +15,7 @@
  *   Shows a transient message (needs components.css).
  *
  * window.Strekoza.asset(path)   URL of a file in web/shared, relative to the page
- *   ('art/night.webp' -> '../shared/art/night.webp'), wherever the page lives.
+ *   ('art/drone-neon.webp' -> '../shared/art/drone-neon.webp'), wherever the page lives.
  */
 (function (global) {
   'use strict';

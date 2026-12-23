@@ -1,0 +1,539 @@
+/*
+ * Strekoza VPN - the light behind the app: a plasma ring around the power button,
+ * a grid that shock waves run through and streaks of real traffic, all drawn by one
+ * WebGL shader. Plain script (no modules), ES2017 max. Load after core.js.
+ *
+ * var neon = Strekoza.Neon.create(container, options)   null without WebGL: the
+ *                 page then shows its CSS rings over Strekoza.Backdrop
+ *   container     positioned element the canvas fills
+ *   options.mood  initial mood, see setMood (default 'standby')
+ *   options.density  canvas pixels per CSS pixel to begin with (default: up to 1.5 on
+ *                 phones, 2 elsewhere); lowered by itself when frames come late
+ *
+ * neon.setMood('standby' | 'active' | 'calm' | 'alert')
+ *     standby  two slow comets, breathing red      (disconnected)
+ *     active   blue and red plasma at full speed   (connecting)
+ *     calm     a steady blue ring, one red comet   (connected)
+ *     alert    a torn red ring                     (error)
+ * neon.setRing(x, y, radius)  centre and radius of the ring in container px;
+ *                             radius 0 leaves only the light and the grid
+ * neon.setTilt(x, y)          -1..1, moves the grid against the ring (parallax)
+ * neon.setFlow(down, up)      bytes per second: blue streaks fall into the ring,
+ *                             red ones leave it; shown in 'calm' only
+ * neon.wave(hue, power)       a shock wave: hue 0 blue .. 1 red, power 0..1
+ * neon.flash()                the ring lights up white for a moment
+ * neon.glitch()               the picture tears for half a second
+ * neon.ping()                 a spark runs once around the ring
+ * neon.rest(on)               true: nothing moves until rest(false), for a picture
+ *                             that is scrolled away
+ * neon.resize()               re-measure (also runs on window resize)
+ * neon.destroy()
+ *
+ * Cost control: 60 frames a second at most, 30 on phones while nothing but the slow
+ * moods is on screen, none on a hidden page. Under prefers-reduced-motion one still
+ * is drawn per change.
+ *
+ * In Node (unit tests) the file exports its pure parts.
+ */
+(function (global) {
+  'use strict';
+
+  var TAU = Math.PI * 2;
+
+  // Levels the picture eases to. blue, red: light; heat: how far the strands leave
+  // the ring; solid: the part of the ring that is always lit; grid; spin of the two
+  // comets in rad/s; rush: streaks of light, 0..1; pace of those streaks.
+  var MOODS = {
+    standby: { blue: 0.42, red: 0.82, heat: 0.12, solid: 0.1, grid: 0.55, spinBlue: 0.55, spinRed: 0.8, rush: 0, pace: 0.2, breath: 1 },
+    active: { blue: 1, red: 1, heat: 1, solid: 0.3, grid: 1, spinBlue: 6.4, spinRed: 5.1, rush: 1, pace: 1.5, breath: 0 },
+    calm: { blue: 1, red: 0.5, heat: 0.34, solid: 0.55, grid: 0.8, spinBlue: 1.15, spinRed: 0.75, rush: 0.12, pace: 0.42, breath: 0.35 },
+    alert: { blue: 0, red: 1, heat: 0.55, solid: 0.5, grid: 0.6, spinBlue: 0.4, spinRed: 0.9, rush: 0, pace: 0.2, breath: 0.8 }
+  };
+  var LEVELS = Object.keys(MOODS.standby);
+  var WAVES = 4;
+  var WAVE_LIFE = 1.9;        // s
+
+  // 0 for silence, about .5 at 100 KB/s, 1 from 10 MB/s on
+  function flowLevel(bytesPerSecond) {
+    if (!(bytesPerSecond > 200)) {
+      return 0;
+    }
+    return Math.min(1, Math.log(bytesPerSecond / 200) / Math.LN10 / 4.7);
+  }
+
+  // Radius (in ring radii) and strength of a shock wave of the given age
+  function waveAt(age) {
+    if (!(age >= 0) || age >= WAVE_LIFE) {
+      return { radius: 0, strength: 0 };
+    }
+    var t = age / WAVE_LIFE;
+    return { radius: 0.8 + 5.2 * (1 - (1 - t) * (1 - t)), strength: (1 - t) * (1 - t) };
+  }
+
+  if (typeof module === 'object' && module.exports) {
+    module.exports = { MOODS: MOODS, flowLevel: flowLevel, waveAt: waveAt, WAVE_LIFE: WAVE_LIFE };
+    return;
+  }
+
+  var Strekoza = global.Strekoza = global.Strekoza || {};
+  var doc = global.document;
+
+  var VERTEX = 'attribute vec2 at;void main(){gl_Position=vec4(at,0.,1.);}';
+
+  // All lengths are CSS px with y down; r is measured in ring radii.
+  var FRAGMENT = [
+    '#ifdef GL_FRAGMENT_PRECISION_HIGH',
+    'precision highp float;',
+    '#else',
+    'precision mediump float;',
+    '#endif',
+    '#define TAU 6.2831853',
+    'uniform vec3 uView;',     // canvas height in px, px per CSS px, distance to the farthest corner
+    'uniform vec4 uRing;',     // centre, radius, 0 or 1: is there a ring
+    'uniform vec4 uLight;',    // blue, red, heat, solid
+    'uniform vec4 uTurn;',     // heads of the comets, angle of the two halves, time
+    'uniform vec4 uRush;',     // streaks in and out: strength, strength, phase, phase
+    'uniform vec4 uFx;',       // flash, glitch, ping 0..1 (-1: none), share of the ring drawn
+    'uniform vec4 uGrid;',     // level, offset x, offset y
+    'uniform vec4 uWave[' + WAVES + '];', // radius, strength, hue, thickness
+    'const vec3 BLUE=vec3(.10,.60,1.);',
+    'const vec3 DEEP=vec3(.05,.24,1.);',
+    'const vec3 RED=vec3(1.,.09,.15);',
+    'const vec3 HOT=vec3(.86,.95,1.);',
+
+    'float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*.1031);q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}',
+    'float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);',
+    ' return mix(mix(hash(i),hash(i+vec2(1.,0.)),f.x),mix(hash(i+vec2(0.,1.)),hash(i+vec2(1.,1.)),f.x),f.y);}',
+    'float cloud(vec2 p){return noise(p)*.56+noise(p*2.07+3.1)*.29+noise(p*4.3+9.7)*.15;}',
+
+    // Behind the head of a comet: 1 at the head, fading along the ring
+    'float tail(float x,float k){return pow(1.-x,k);}',
+
+    // Light of thin dashes that run along the radii
+    'float dashes(float a,float r,float cells,float seed,float shift,float amount){',
+    ' float c=a/TAU*cells;float id=mod(floor(c),cells);float h=hash(vec2(id,seed));',
+    ' if(hash(vec2(id,seed+5.))>amount)return 0.;',
+    ' float off=(fract(c)-.5-(h-.5)*.6)/cells*TAU*r*uRing.z;',
+    ' float f=fract(shift*(.6+.8*h)+h*7.);',
+    ' return exp(-off*off*.55)*exp(-f*4.2)*smoothstep(0.,.02,f)*(.35+.65*h);}',
+
+    'void main(){',
+    ' float t=uTurn.w;',
+    ' vec2 at=vec2(gl_FragCoord.x,uView.x-gl_FragCoord.y)/uView.y;',
+    ' if(uFx.y>0.){',
+    '  float slice=floor(at.y/9.);float beat=floor(t*22.);',
+    '  at.x+=(hash(vec2(slice,beat))-.5)*70.*uFx.y*step(.8,hash(vec2(slice,beat+31.)));',
+    ' }',
+    ' vec2 q=at-uRing.xy;',
+    ' vec2 p=q/uRing.z;',
+    ' float r=length(p)+1e-4;',
+    ' vec2 dir=p/r;',
+    ' float a=atan(p.y,p.x);',
+
+    // Shock waves: light, and a push that bends the grid
+    ' vec2 bend=vec2(0.);vec3 col=vec3(0.);float stir=0.;',
+    ' for(int i=0;i<' + WAVES + ';i++){',
+    '  vec4 w=uWave[i];',
+    '  if(w.y>0.){',
+    '   float d=(r-w.x)/w.w;float b=exp(-d*d);',
+    '   vec3 tint=mix(BLUE,RED,w.z);',
+    '   bend+=dir*b*w.y;stir+=b*w.y;',
+    '   col+=tint*b*w.y*.30;',
+    '   col+=mix(tint,HOT,.35-.28*w.z)*w.y*.55*exp(-abs(r-w.x)*46.);',
+    '   col+=mix(RED,BLUE,w.z)*w.y*.28*exp(-abs(r-w.x+.13)*34.);',
+    '  }',
+    ' }',
+
+    // The two halves of the light: blue on one side, red on the other
+    ' float half1=smoothstep(.12,.88,.5+.5*dot(dir,vec2(cos(uTurn.z),sin(uTurn.z)))+(noise(p*1.4+t*.05)-.5)*.35);',
+    ' half1=mix(half1,step(uLight.y,uLight.x),step(min(uLight.x,uLight.y),.02));',
+    ' float n=cloud(p*1.15+vec2(t*.06,-t*.045));',
+    ' float n2=cloud(p*1.8-vec2(t*.08,t*.05)+n*1.7);',
+    ' float reach=exp(-max(r-1.,0.)*1.75)*smoothstep(.1,.9,r);',
+    ' float far=exp(-r*.42);',
+    ' float mist=.22+1.15*n2*n2*1.6;',
+    ' col+=mix(DEEP,BLUE,n)*uLight.x*(reach*mist*.95*(.12+.88*half1)+far*.10*half1);',
+    ' col+=RED*uLight.y*(reach*mist*.95*(1.-half1*.94)+far*.10*(1.-half1));',
+
+    // Grid, lit by the ring and by the waves
+    ' vec2 g=(q-bend*30.+uGrid.yz)/44.;',
+    ' vec2 e=abs(fract(g)-.5)*44.;',
+    ' float thin=max(smoothstep(20.9,22.,e.x),smoothstep(20.9,22.,e.y));',
+    ' float knot=smoothstep(19.,22.,e.x)*smoothstep(19.,22.,e.y);',
+    ' vec3 ink=BLUE*(.25+uLight.x)*(.3+half1)+RED*(.1+uLight.y)*(1.2-half1);',
+    ' col+=ink*uGrid.x*(thin*(.055+.24*exp(-r*.62)+stir*.75)+knot*(.10+.5*exp(-r*.6)+stir));',
+
+    // Streaks: blue falls in, red leaves
+    ' if(uRush.x+uRush.y>.004&&r>1.02){',
+    '  float fade=smoothstep(1.04,1.4,r)*exp(-(r-1.)*.5);',
+    '  float k=r*.30;',
+    '  col+=mix(BLUE,HOT,.3)*fade*1.5*uRush.x*(dashes(a,r,64.,1.,k+uRush.z,.25+.55*uRush.x)+dashes(a+.03,r,38.,2.,k*.8+uRush.z*1.4,.2+.5*uRush.x));',
+    '  col+=mix(RED,HOT,.14)*fade*1.5*uRush.y*dashes(a+.05,r,52.,3.,uRush.w-k,.25+.5*uRush.y);',
+    ' }',
+
+    // The ring: strands of plasma around a true circle
+    ' if(uRing.w>0.&&r>.62&&r<1.9){',
+    '  float px=1./uRing.z;',
+    '  float headB=fract((uTurn.x-a)/TAU);',
+    '  float headR=fract((a-uTurn.y)/TAU);',
+    '  float drawn=smoothstep(0.,.02,uFx.w*1.03-fract(a/TAU+.25));',
+    // A strand may end sharply at the head, its glow must not
+    '  vec2 edgeB=vec2(smoothstep(0.,.006,headB),smoothstep(0.,.07,headB));',
+    '  vec2 edgeR=vec2(smoothstep(0.,.006,headR),smoothstep(0.,.07,headR));',
+    '  float hb=length(p-vec2(cos(uTurn.x),sin(uTurn.x)));',
+    '  float hr=length(p-.955*vec2(cos(uTurn.y),sin(uTurn.y)));',
+    '  float blue=0.;float red=0.;',
+    '  for(int i=0;i<3;i++){',
+    '   float f=float(i);',
+    '   vec2 s=dir*(1.7+f*1.3);',
+    '   float wob=(noise(s+vec2(t*(.55+.3*f),f*7.3))-.5)*2.;',
+    '   float wob2=(noise(s*1.25+vec2(f*3.1+20.,-t*(.65+.25*f)))-.5)*2.;',
+    '   float d1=abs(r-1.-wob*uLight.z*(.05+.055*f));',
+    '   float d2=abs(r-.955-wob2*uLight.z*(.05+.055*f));',
+    '   float w=px*(1.5-.35*f);',
+    '   float c1=tail(headB,1.9);float c2=tail(headR,2.4);float k1=uLight.w*(.75-.2*f);float k2=uLight.w*.35;',
+    '   float g1=w/(d1+w);float g2=w/(d2+w);',
+    '   float dim=1.-.27*f;',
+    '   blue+=dim*(max(c1*edgeB.x,k1)*g1*g1*1.25+max(c1*edgeB.y,k1)*.30*exp(-d1*17.));',
+    '   red+=dim*(max(c2*edgeR.x,k2)*g2*g2*1.15+max(c2*edgeR.y,k2)*.27*exp(-d2*17.));',
+    '  }',
+    '  float d=abs(r-1.);',
+    '  float dr=abs(r-.955);',
+    '  col+=(mix(DEEP,BLUE,.7)*blue+HOT*(exp(-headB*26.)*edgeB.x*exp(-d*52.)+exp(-hb*26.)*.9+.16*exp(-hb*7.)))*uLight.x*drawn*1.25;',
+    '  col+=(RED*red+vec3(1.,.66,.68)*exp(-headR*30.)*edgeR.x*exp(-dr*60.)+vec3(1.,.5,.52)*exp(-hr*28.)*.8+RED*.2*exp(-hr*7.))*uLight.y*drawn*1.2;',
+    // Marks of the bezel, lit by whatever passes them
+    '  float mark=a/TAU*72.;',
+    '  float major=step(mod(floor(mark+.5),6.),.5);',
+    '  float side=abs(fract(mark+.5)-.5)/72.*TAU*r*uRing.z;',
+    '  float along=smoothstep(1.185,1.195,r)*(1.-smoothstep(1.225+.025*major,1.235+.025*major,r));',
+    '  float lit=along*(1.-smoothstep(.45,1.25,side))*drawn;',
+    '  float cb=tail(headB,3.2)*uLight.x;float cr=tail(headR,3.6)*uLight.y;',
+    '  col+=lit*(vec3(.20,.23,.29)*(.55+.6*major)+mix(BLUE,HOT,.25)*(cb*1.3+uLight.w*uLight.x*.35)+RED*(cr*1.5+uLight.w*uLight.y*.25)+HOT*(uFx.x+stir));',
+    // One ping: a spark from the top once around
+    '  if(uFx.z>=0.){',
+    '   float turn=uFx.z*TAU-1.5708;',
+    '   float s=fract((turn-a)/TAU);',
+    '   float gone=1.-uFx.z*uFx.z;',
+    '   float ph=length(p-vec2(cos(turn),sin(turn)));',
+    '   col+=HOT*gone*(exp(-s*20.)*smoothstep(0.,.006,s)*(exp(-d*40.)+lit*1.6)+exp(-ph*24.)*1.1+.22*exp(-ph*6.5));',
+    '  }',
+    '  col+=HOT*uFx.x*(exp(-d*7.)*1.1+exp(-d*2.4)*.35);',
+    ' }',
+
+    // Down to black at the corners, and grain against bands in the dark
+    ' float edge=length(q)/uView.z;',
+    ' col*=1.-smoothstep(.22,1.,edge)*.92;',
+    // Bright light keeps its colour: red must not turn pink
+    ' float peak=max(col.r,max(col.g,col.b))+1e-4;',
+    ' col*=(1.-exp(-peak*1.45))/peak;',
+    ' col+=(hash(gl_FragCoord.xy+fract(t)*61.)-.5)/160.;',
+    ' gl_FragColor=vec4(col,1.);',
+    '}'
+  ].join('\n');
+
+  function isHandheld() {
+    var coarse = global.matchMedia && global.matchMedia('(pointer: coarse)').matches;
+    return coarse || Math.min(global.screen.width, global.screen.height) < 600;
+  }
+
+  function build(gl) {
+    function shader(type, source) {
+      var item = gl.createShader(type);
+      gl.shaderSource(item, source);
+      gl.compileShader(item);
+      return item;
+    }
+    var program = gl.createProgram();
+    gl.attachShader(program, shader(gl.VERTEX_SHADER, VERTEX));
+    gl.attachShader(program, shader(gl.FRAGMENT_SHADER, FRAGMENT));
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      return null;
+    }
+    gl.useProgram(program);
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+    var at = gl.getAttribLocation(program, 'at');
+    gl.enableVertexAttribArray(at);
+    gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
+    var spots = {};
+    ['uView', 'uRing', 'uLight', 'uTurn', 'uRush', 'uFx', 'uGrid', 'uWave'].forEach(function (name) {
+      spots[name] = gl.getUniformLocation(program, name);
+    });
+    return spots;
+  }
+
+  function create(container, options) {
+    options = options || {};
+    var canvas = doc.createElement('canvas');
+    canvas.className = 'sz-neon';
+    canvas.setAttribute('aria-hidden', 'true');
+    canvas.style.position = 'absolute';
+    canvas.style.left = '0';
+    canvas.style.top = '0';
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.style.pointerEvents = 'none';
+
+    var gl = canvas.getContext('webgl', {
+      alpha: false, antialias: false, depth: false, stencil: false,
+      powerPreference: 'low-power', failIfMajorPerformanceCaveat: false
+    });
+    var spots = gl ? build(gl) : null;
+    if (!spots) {
+      return null;
+    }
+    container.appendChild(canvas);
+
+    var handheld = isHandheld();
+    var density = options.density || Math.min(global.devicePixelRatio || 1, handheld ? 1.5 : 2);
+    var width = 0;
+    var height = 0;
+    var ring = { x: 0, y: 0, radius: 0, set: false };
+    var mood = MOODS[options.mood] || MOODS.standby;
+    var level = {};
+    LEVELS.forEach(function (key) {
+      level[key] = MOODS.standby[key];
+    });
+    var clock = 0;
+    var headBlue = -1.2;
+    var headRed = 2.4;
+    var sides = 3.5;            // the angle the blue half looks to
+    var phaseIn = 0;
+    var phaseOut = 0;
+    var flow = { down: 0, up: 0, wantDown: 0, wantUp: 0 };
+    var drift = { x: 0, y: 0 };
+    var tilt = { x: 0, y: 0 };
+    var waves = [];
+    var waveData = new Float32Array(WAVES * 4);
+    var flash = 0;
+    var tear = 0;
+    var pingAt = -1;
+    var drawn = 0;              // the ring draws itself once
+    var stopTicker = null;
+    var lost = false;
+    var resting = false;
+    var owed = 0;
+    var late = 0;
+    var paints = 0;
+
+    function measure() {
+      width = container.clientWidth;
+      height = container.clientHeight;
+      canvas.width = Math.max(1, Math.round(width * density));
+      canvas.height = Math.max(1, Math.round(height * density));
+      if (!ring.set) {
+        ring.x = width / 2;
+        ring.y = height * 0.45;
+      }
+    }
+
+    function paint() {
+      if (lost || !width) {
+        return;
+      }
+      var radius = ring.radius || Math.min(width, height) * 0.27;
+      var dx = Math.max(ring.x, width - ring.x);
+      var dy = Math.max(ring.y, height - ring.y);
+      var still = Strekoza.Motion.reduced;
+      // Heart beat: a strong and a weak stroke, then a rest
+      var beat = clock % 2.6;
+      var pulse = Math.exp(-beat * 3.2) + 0.55 * Math.exp(-Math.abs(beat - 0.42) * 5);
+      var swell = still ? 1 : 1 - level.breath * 0.42 + level.breath * 0.62 * pulse;
+      gl.viewport(0, 0, canvas.width, canvas.height);
+      gl.uniform3f(spots.uView, canvas.height, canvas.height / height, Math.sqrt(dx * dx + dy * dy));
+      gl.uniform4f(spots.uRing, ring.x, ring.y, radius, ring.radius ? 1 : 0);
+      gl.uniform4f(spots.uLight, level.blue * (0.7 + 0.3 * swell), level.red * swell, level.heat, level.solid);
+      gl.uniform4f(spots.uTurn, headBlue, headRed, sides, clock);
+      gl.uniform4f(spots.uRush, Math.max(level.rush, flow.down), Math.max(level.rush * 0.8, flow.up), phaseIn, phaseOut);
+      gl.uniform4f(spots.uFx, flash, tear, pingAt, still ? 1 : drawn);
+      gl.uniform4f(spots.uGrid, level.grid, drift.x + tilt.x * 14, drift.y + tilt.y * 14, 0);
+      for (var i = 0; i < WAVES; i++) {
+        var wave = waves[i];
+        var state = wave ? waveAt(clock - wave.born) : null;
+        waveData[i * 4] = state ? state.radius : 0;
+        waveData[i * 4 + 1] = state ? state.strength * wave.power : 0;
+        waveData[i * 4 + 2] = wave ? wave.hue : 0;
+        waveData[i * 4 + 3] = 0.22 + (state ? state.radius * 0.05 : 0);
+      }
+      gl.uniform4fv(spots.uWave, waveData);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    // Late frames for a while: fewer pixels, the light is soft anyway
+    function watchPace(dt) {
+      if (dt > 0.045) {
+        late += 1;
+      }
+      paints += 1;
+      if (paints >= 40) {
+        if (late > 18 && density > 0.6) {
+          density = Math.max(0.6, density * 0.72);
+          measure();
+        }
+        paints = 0;
+        late = 0;
+      }
+    }
+
+    function tick(dt) {
+      owed += dt;
+      var busy = !handheld || mood === MOODS.active || waves.length || flash > 0.02 || tear > 0 || drawn < 1;
+      if (owed < (busy ? 0.0145 : 0.031)) {
+        return;
+      }
+      var step = owed;
+      owed = 0;
+      clock += step;
+      if (busy) {
+        watchPace(step);
+      }
+      LEVELS.forEach(function (key) {
+        level[key] += (mood[key] - level[key]) * Math.min(1, step * (key === 'spinBlue' || key === 'spinRed' ? 2 : 3.6));
+      });
+      headBlue = (headBlue + level.spinBlue * step) % TAU;
+      headRed = (headRed - level.spinRed * step) % TAU;
+      sides = (sides + (0.12 + level.pace * 0.35) * step) % TAU;
+      phaseIn = (phaseIn + (level.pace + flow.down * 0.5) * step) % 1000;
+      phaseOut = (phaseOut + (level.pace + flow.up * 0.5) * step) % 1000;
+      flow.down += (flow.wantDown - flow.down) * Math.min(1, step * 2);
+      flow.up += (flow.wantUp - flow.up) * Math.min(1, step * 2);
+      drift.x = (drift.x + step * (3 + level.pace * 9)) % 44;
+      drift.y = (drift.y + step * (2 + level.pace * 5)) % 44;
+      flash = flash > 0.01 ? flash * Math.exp(-step * 4.2) : 0;
+      tear = Math.max(0, tear - step * 1.9);
+      drawn = Math.min(1, drawn + step / 0.9);
+      if (pingAt >= 0) {
+        pingAt += step / 1.05;
+        if (pingAt >= 1) {
+          pingAt = -1;
+        }
+      }
+      while (waves.length && clock - waves[0].born >= WAVE_LIFE) {
+        waves.shift();
+      }
+      paint();
+    }
+
+    // Moving pictures run on the shared clock; without motion each change is one still
+    function refresh() {
+      if (Strekoza.Motion.reduced || lost || resting) {
+        if (stopTicker) {
+          stopTicker();
+          stopTicker = null;
+        }
+        if (resting) {
+          return;
+        }
+        LEVELS.forEach(function (key) {
+          level[key] = mood[key];
+        });
+        waves.length = 0;
+        flash = 0;
+        tear = 0;
+        pingAt = -1;
+        paint();
+      } else if (!stopTicker) {
+        stopTicker = Strekoza.Ticker.add(tick);
+      }
+    }
+
+    function resize() {
+      measure();
+      paint();
+    }
+
+    function onLost(event) {
+      event.preventDefault();
+      lost = true;
+      refresh();
+    }
+
+    function onRestored() {
+      spots = build(gl);
+      lost = !spots;
+      refresh();
+    }
+
+    canvas.addEventListener('webglcontextlost', onLost);
+    canvas.addEventListener('webglcontextrestored', onRestored);
+    global.addEventListener('resize', resize);
+    var offMotion = Strekoza.Motion.onChange(refresh);
+    measure();
+    paint();
+    refresh();
+
+    return {
+      element: canvas,
+      setMood: function (name) {
+        mood = MOODS[name] || MOODS.standby;
+        refresh();
+      },
+      setRing: function (x, y, radius) {
+        if (ring.set && ring.x === x && ring.y === y && ring.radius === radius) {
+          return;
+        }
+        ring = { x: x, y: y, radius: radius, set: true };
+        if (!stopTicker) {
+          paint();
+        }
+      },
+      setTilt: function (x, y) {
+        tilt.x = x;
+        tilt.y = y;
+      },
+      setFlow: function (down, up) {
+        flow.wantDown = flowLevel(down);
+        flow.wantUp = flowLevel(up);
+      },
+      wave: function (hue, power) {
+        if (stopTicker) {
+          waves.push({ born: clock, hue: hue, power: power === undefined ? 1 : power });
+          if (waves.length > WAVES) {
+            waves.shift();
+          }
+        }
+      },
+      flash: function () {
+        if (stopTicker) {
+          flash = 1;
+        }
+      },
+      glitch: function () {
+        if (stopTicker) {
+          tear = 1;
+        }
+      },
+      ping: function () {
+        if (stopTicker) {
+          pingAt = 0;
+        }
+      },
+      rest: function (on) {
+        resting = !!on;
+        refresh();
+      },
+      resize: resize,
+      destroy: function () {
+        if (stopTicker) {
+          stopTicker();
+          stopTicker = null;
+        }
+        global.removeEventListener('resize', resize);
+        canvas.removeEventListener('webglcontextlost', onLost);
+        canvas.removeEventListener('webglcontextrestored', onRestored);
+        offMotion();
+        lost = true;
+        var release = gl.getExtension('WEBGL_lose_context');
+        if (release) {
+          release.loseContext();
+        }
+        if (canvas.parentNode) {
+          canvas.parentNode.removeChild(canvas);
+        }
+      }
+    };
+  }
+
+  Strekoza.Neon = { create: create };
+})(typeof window === 'undefined' ? this : window);

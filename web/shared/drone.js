@@ -1,25 +1,30 @@
 /*
- * Strekoza VPN - the flying quadcopter. Plain script (no modules), ES2017 max.
- * Load after core.js (uses Strekoza.Ticker and Strekoza.Motion).
+ * Strekoza VPN - the flying quadcopter: a lit picture with code-drawn propellers
+ * and lights, and the two ribbons of light its lamps leave in the air. Plain
+ * script (no modules), ES2017 max. Load after core.js.
  *
  * var drone = Strekoza.Drone.create(container, options)
  *   container        positioned element; all coordinates are CSS px relative to it
- *   options.size     craft width in px (default 96; height is 60% of it)
+ *   options.size     craft width in px, propellers included (default 96; height is 60% of it)
  *   options.at       {x, y} start point (default: container centre)
- *   options.trail    false to disable the trail canvas (default: enabled)
- *   options.trailContainer  element for the trail canvas (default: container);
- *                    must share the container's origin, lets the ribbon sit on
- *                    a lower z-layer than the craft
+ *   options.trail    false to disable the ribbons (default: enabled)
+ *   options.behind   element with the same origin on a lower z-layer: the craft and
+ *                    its ribbons move there while they are on the far half of a ring
  *
  * Flight behaviours (each replaces the previous one):
  *   drone.hover(at, { drift: 'eight' | 'none', radius: px })
  *   drone.flyTo(point, { speed: px/s })   -> Promise<boolean>  true on arrival,
  *                                            false if another behaviour took over
- *   drone.orbit(center, radius, { period: s, clockwise: bool })
- *   drone.patrol(function (t) { return { x, y, scale }; }, { duration: s, stiffness, speed })
- *                                         t = seconds since start; -> Promise<boolean>
+ *   drone.ring(center, { radius, squash: 0..1, tilt: rad, turn: rad/s, period: s, laps })
+ *                                         a circle seen at an angle, behind `center` on the
+ *                                         far half; turn: the whole ring rotates like a
+ *                                         gyroscope. -> Promise<boolean>, true after `laps`
+ *   drone.patrol(function (t) { return { x, y, z, scale }; }, { duration: s, stiffness, speed })
+ *                                         t = seconds since start; z -1 (far) .. 1 (near)
+ *                                         sets size and layer; -> Promise<boolean>
  *                                         true once `duration` has passed (never without it)
  *   drone.park(at)                        -> Promise<boolean>  lands, rotors spin down
+ *   drone.roll()                          one full roll on top of any behaviour
  *
  * Appearance (any subset): drone.set({
  *   lights: 'off' | 'standby' | 'steady' | 'blink' | 'alternate' | 'alarm',
@@ -30,13 +35,8 @@
  *
  * The craft sleeps (no frame work at all) once parked with rotors stopped.
  * Under prefers-reduced-motion it renders static poses and never animates
- * (hover / flyTo / park: the point itself; orbit: upper right of the circle;
- * patrol: pathFn(0)); promises resolve at once.
- *
- * Strekoza.Trail.create(container, { life: s }) is the fading blue-to-red ribbon
- * renderer the drone uses; it can be driven on its own:
- *   trail.push(x, y, width, level), trail.step(dt), trail.isEmpty(), trail.clear(),
- *   trail.resize(), trail.destroy()
+ * (hover / flyTo / park: the point itself; ring: upper right of it; patrol:
+ * pathFn(0)); promises resolve at once.
  */
 (function (global) {
   'use strict';
@@ -46,18 +46,28 @@
   var VIEW_W = 200;
   var VIEW_H = 120;
   var MAX_DPR = 2;
+  var DEPTH = 0.3;        // the craft is this much larger at the near point of a ring
+  var ROLL = 0.75;        // s
   var instanceCount = 0;
 
-  // Rotor discs in viewBox units. Rear rotors are smaller (further away).
-  var ROTORS = [
-    { x: 58, y: 36, rx: 27, ry: 6.5, dir: 1 },
-    { x: 142, y: 36, rx: 27, ry: 6.5, dir: -1 },
-    { x: 30, y: 54, rx: 34, ry: 8.5, dir: -1 },
-    { x: 170, y: 54, rx: 34, ry: 8.5, dir: 1 }
-  ];
+  // drone-neon.webp in viewBox units; its feet stand 14% of the width below the centre
+  var PICTURE = { src: 'art/drone-neon.webp', x: 25, y: 36, w: 150, h: 53.7 };
 
-  var BLUE = [41, 182, 246];
-  var RED = [255, 59, 78];
+  // Rotor discs in viewBox units. The rear pair is smaller (further away).
+  var ROTORS = [
+    { x: 57.3, y: 41.6, rx: 25, ry: 4.4, dir: 1, side: 'blue' },
+    { x: 143.2, y: 41.6, rx: 25, ry: 4.4, dir: -1, side: 'red' },
+    { x: 38.8, y: 49.6, rx: 31, ry: 6.2, dir: -1, side: 'blue' },
+    { x: 161.7, y: 49.6, rx: 31, ry: 6.2, dir: 1, side: 'red' }
+  ];
+  var LAMP = { x: 67, y: 2.7 };          // the lamps from the centre, viewBox units
+  var CAMERA = { x: 100, y: 72 };
+
+  // Ribbons of light from young to old: white-hot, the colour itself, its deep end
+  var RIBBONS = [
+    [[226, 243, 255], [41, 182, 246], [30, 80, 255], [14, 30, 120]],
+    [[255, 232, 234], [255, 59, 78], [240, 20, 50], [90, 4, 20]]
+  ];
 
   function clamp(value, min, max) {
     return value < min ? min : value > max ? max : value;
@@ -67,23 +77,26 @@
     return current + (target - current) * Math.min(1, rate * dt);
   }
 
-  /* ---- Trail: fading blue-to-red ribbon on a canvas ---------------------- */
+  /* ---- Trail: two fading ribbons on a canvas ----------------------------- */
 
-  var TRAIL_STEPS = 16;
-  var TRAIL_PIECE = 12;   // px of flight per ribbon segment, whatever the frame rate
-  var TRAIL_COLORS = [];
-  (function () {
+  var TRAIL_STEPS = 20;
+  var TRAIL_PIECE = 10;   // px of flight per ribbon segment, whatever the frame rate
+  var TRAIL_LIFE = 0.95;  // s
+  var PALETTES = RIBBONS.map(function (stops) {
+    var colors = [];
     for (var i = 0; i < TRAIL_STEPS; i++) {
-      var k = i / (TRAIL_STEPS - 1);
-      TRAIL_COLORS.push('rgb(' +
-        Math.round(BLUE[0] + (RED[0] - BLUE[0]) * k) + ',' +
-        Math.round(BLUE[1] + (RED[1] - BLUE[1]) * k) + ',' +
-        Math.round(BLUE[2] + (RED[2] - BLUE[2]) * k) + ')');
+      var at = Math.pow(i / (TRAIL_STEPS - 1), 0.75) * (stops.length - 1);
+      var from = stops[Math.floor(at)];
+      var to = stops[Math.min(stops.length - 1, Math.floor(at) + 1)];
+      var k = at - Math.floor(at);
+      colors.push('rgb(' + [0, 1, 2].map(function (c) {
+        return Math.round(from[c] + (to[c] - from[c]) * k);
+      }).join(',') + ')');
     }
-  })();
+    return colors;
+  });
 
-  function createTrail(container, options) {
-    var life = (options && options.life) || 0.8;
+  function createTrail(container) {
     var canvas = doc.createElement('canvas');
     canvas.className = 'sz-trail';
     canvas.setAttribute('aria-hidden', 'true');
@@ -96,7 +109,7 @@
     container.appendChild(canvas);
 
     var ctx = canvas.getContext('2d');
-    var points = [];
+    var ribbons = [[], []];
     var clock = 0;
     var dirty = null;
     var width = 0;
@@ -115,27 +128,27 @@
     // The ribbon is a strip of quads between consecutive points. Each point
     // gets a normal from its neighbours and a half-width that tapers with age;
     // neighbouring quads share an edge, so additive blending leaves no seams.
-    function ribbonPass(widthFactor, alphaFactor) {
+    function ribbonPass(points, colors, widthFactor, alphaFactor, youth) {
       var count = points.length;
       var prevLx = 0;
       var prevLy = 0;
       var prevRx = 0;
       var prevRy = 0;
       for (var i = 0; i < count; i++) {
-        var before = points[i > 0 ? i - 1 : 0];
-        var after = points[i < count - 1 ? i + 1 : i];
         var p = points[i];
+        // Across a gap the neighbour belongs to another stroke
+        var before = i > 0 && p.level ? points[i - 1] : p;
+        var after = i < count - 1 && points[i + 1].level ? points[i + 1] : p;
         var dx = after.x - before.x;
         var dy = after.y - before.y;
         var length = Math.sqrt(dx * dx + dy * dy) || 1;
-        var age = clamp((clock - p.t) / life, 0, 1);
-        var half = Math.max(0.3, p.w * (1 - age * 0.82) * widthFactor / 2);
+        var age = clamp((clock - p.t) / TRAIL_LIFE, 0, 1);
+        var half = Math.max(0.3, p.w * (1 - age * 0.8) * widthFactor / 2);
         var nx = -dy / length * half;
         var ny = dx / length * half;
-        if (i > 0) {
-          ctx.globalAlpha = p.level * (1 - age) * alphaFactor;
-          // Reach full red at 60% of the lifetime, while the tail is still visible
-          ctx.fillStyle = TRAIL_COLORS[Math.min(TRAIL_STEPS - 1, Math.floor(age * 1.65 * TRAIL_STEPS))];
+        if (i > 0 && p.level && age < youth) {
+          ctx.globalAlpha = p.level * (1 - age / youth) * alphaFactor;
+          ctx.fillStyle = colors[Math.min(TRAIL_STEPS - 1, Math.floor(age * TRAIL_STEPS))];
           ctx.beginPath();
           ctx.moveTo(prevLx, prevLy);
           ctx.lineTo(p.x + nx, p.y + ny);
@@ -153,36 +166,42 @@
 
     function step(dt) {
       clock += dt;
-      while (points.length && clock - points[0].t > life) {
-        points.shift();
-      }
       if (dirty) {
         ctx.clearRect(dirty.x, dirty.y, dirty.w, dirty.h);
         dirty = null;
-      }
-      if (points.length < 2) {
-        return;
       }
       var minX = Infinity;
       var minY = Infinity;
       var maxX = -Infinity;
       var maxY = -Infinity;
       var maxW = 0;
-      for (var i = 0; i < points.length; i++) {
-        var p = points[i];
-        if (p.x < minX) { minX = p.x; }
-        if (p.x > maxX) { maxX = p.x; }
-        if (p.y < minY) { minY = p.y; }
-        if (p.y > maxY) { maxY = p.y; }
-        if (p.w > maxW) { maxW = p.w; }
+      ribbons.forEach(function (points) {
+        while (points.length && clock - points[0].t > TRAIL_LIFE) {
+          points.shift();
+        }
+        for (var i = 0; i < points.length; i++) {
+          var p = points[i];
+          if (p.x < minX) { minX = p.x; }
+          if (p.x > maxX) { maxX = p.x; }
+          if (p.y < minY) { minY = p.y; }
+          if (p.y > maxY) { maxY = p.y; }
+          if (p.w > maxW) { maxW = p.w; }
+        }
+      });
+      if (ribbons[0].length < 2 && ribbons[1].length < 2) {
+        return;
       }
       ctx.globalCompositeOperation = 'lighter';
-      ribbonPass(4.2, 0.07);  // outer glow
-      ribbonPass(2.3, 0.16);  // inner glow
-      ribbonPass(1, 0.95);    // bright core
+      ribbons.forEach(function (points, index) {
+        var colors = PALETTES[index];
+        ribbonPass(points, colors, 7, 0.05, 1);    // the air around it
+        ribbonPass(points, colors, 3.4, 0.13, 1);  // glow
+        ribbonPass(points, colors, 1, 0.85, 1);    // the ribbon
+        ribbonPass(points, colors, 0.45, 0.8, 0.5); // hot core near the craft
+      });
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
-      var pad = maxW * 2.2 + 4;
+      var pad = maxW * 3.6 + 4;
       dirty = { x: minX - pad, y: minY - pad, w: maxX - minX + pad * 2, h: maxY - minY + pad * 2 };
     }
 
@@ -190,9 +209,11 @@
 
     return {
       element: canvas,
-      push: function (x, y, lineWidth, level) {
+      // level 0 lifts the pen: nothing is drawn on the way to this point
+      push: function (index, x, y, lineWidth, level) {
+        var points = ribbons[index];
         var last = points[points.length - 1];
-        if (last) {
+        if (last && level) {
           var dx = x - last.x;
           var dy = y - last.y;
           if (dx * dx + dy * dy < 4) {
@@ -203,10 +224,10 @@
       },
       step: step,
       isEmpty: function () {
-        return points.length < 2 && !dirty;
+        return ribbons[0].length < 2 && ribbons[1].length < 2 && !dirty;
       },
       clear: function () {
-        points.length = 0;
+        ribbons = [[], []];
         ctx.clearRect(0, 0, width, height);
         dirty = null;
       },
@@ -222,70 +243,56 @@
   /* ---- Drone artwork ------------------------------------------------------ */
 
   function droneMarkup(id) {
-    var rotors = '';
-    ROTORS.forEach(function (r, index) {
-      var rear = index < 2;
-      rotors +=
-        '<g transform="translate(' + r.x + ' ' + r.y + ')">' +
-          '<ellipse class="sz-drone__disc" rx="' + r.rx + '" ry="' + r.ry + '" fill="url(#' + id + '-disc)" stroke="rgba(214,236,255,.5)" stroke-width=".8" opacity="0"/>' +
-          '<g transform="scale(1 ' + (r.ry / r.rx).toFixed(3) + ')">' +
-            '<rect class="sz-drone__blade" x="' + (-r.rx) + '" y="-3.2" width="' + (r.rx * 2) + '" height="6.4" rx="3.2" fill="' + (rear ? '#7f8b9d' : '#aab6c8') + '"/>' +
-          '</g>' +
-          '<circle r="2.4" fill="' + (rear ? '#56606f' : '#6e7a8c') + '"/>' +
+    function rotorsOf(from, to) {
+      return ROTORS.slice(from, to).map(function (r) {
+        var ink = r.side === 'blue' ? '41,182,246' : '255,59,78';
+        return '<g transform="translate(' + r.x + ' ' + r.y + ')">' +
+            '<g class="sz-drone__disc" opacity="0">' +
+              '<ellipse rx="' + r.rx + '" ry="' + r.ry + '" fill="url(#' + id + '-' + r.side + '-disc)"/>' +
+              '<ellipse rx="' + r.rx + '" ry="' + r.ry + '" fill="none" stroke="rgba(' + ink + ',.3)" stroke-width="3.4"/>' +
+              '<ellipse rx="' + r.rx + '" ry="' + r.ry + '" fill="none" stroke="rgba(' + ink + ',.95)" stroke-width="1"/>' +
+            '</g>' +
+            '<g transform="scale(1 ' + (r.ry / r.rx).toFixed(3) + ')">' +
+              '<rect class="sz-drone__blade" x="' + (-r.rx) + '" y="-3.4" width="' + (r.rx * 2) + '" height="6.8" rx="3.4" fill="#aab6c8"/>' +
+            '</g>' +
+          '</g>';
+      }).join('');
+    }
+
+    function glow(name, core, rim) {
+      return '<radialGradient id="' + id + '-' + name + '">' +
+          '<stop offset="0" stop-color="' + core + '" stop-opacity=".95"/><stop offset=".3" stop-color="' + core + '" stop-opacity=".38"/><stop offset="1" stop-color="' + rim + '" stop-opacity="0"/>' +
+        '</radialGradient>' +
+        '<radialGradient id="' + id + '-' + name + '-disc">' +
+          '<stop offset="0" stop-color="' + core + '" stop-opacity="0"/><stop offset=".6" stop-color="' + core + '" stop-opacity=".1"/><stop offset="1" stop-color="' + core + '" stop-opacity=".42"/>' +
+        '</radialGradient>';
+    }
+
+    function lamp(side, x, core) {
+      return '<g class="sz-drone__nav sz-drone__nav--' + side + '">' +
+          '<circle cx="' + x + '" cy="' + (VIEW_H / 2 + LAMP.y) + '" r="21" fill="url(#' + id + '-' + (side === 'port' ? 'blue' : 'red') + ')"/>' +
+          '<circle cx="' + x + '" cy="' + (VIEW_H / 2 + LAMP.y) + '" r="2.8" fill="' + core + '"/>' +
         '</g>';
-    });
+    }
 
     return '' +
       '<svg viewBox="0 0 ' + VIEW_W + ' ' + VIEW_H + '" width="100%" height="100%" focusable="false">' +
-        '<defs>' +
-          '<linearGradient id="' + id + '-shell" x1="0" y1="0" x2="0" y2="1">' +
-            '<stop offset="0" stop-color="#465164"/><stop offset=".55" stop-color="#252c38"/><stop offset="1" stop-color="#12161d"/>' +
-          '</linearGradient>' +
-          '<radialGradient id="' + id + '-disc">' +
-            '<stop offset="0" stop-color="#cfe9ff" stop-opacity=".05"/><stop offset=".7" stop-color="#cfe9ff" stop-opacity=".16"/><stop offset="1" stop-color="#eaf6ff" stop-opacity=".34"/>' +
-          '</radialGradient>' +
-          '<radialGradient id="' + id + '-blue">' +
-            '<stop offset="0" stop-color="#29b6f6" stop-opacity=".95"/><stop offset=".35" stop-color="#29b6f6" stop-opacity=".35"/><stop offset="1" stop-color="#1e6bff" stop-opacity="0"/>' +
-          '</radialGradient>' +
-          '<radialGradient id="' + id + '-red">' +
-            '<stop offset="0" stop-color="#ff3b4e" stop-opacity=".95"/><stop offset=".35" stop-color="#ff3b4e" stop-opacity=".35"/><stop offset="1" stop-color="#ff3b4e" stop-opacity="0"/>' +
-          '</radialGradient>' +
-          '<linearGradient id="' + id + '-cone" gradientUnits="userSpaceOnUse" x1="0" y1="84" x2="0" y2="300">' +
-            '<stop offset="0" stop-color="#8fd8ff" stop-opacity=".42"/><stop offset=".5" stop-color="#29b6f6" stop-opacity=".12"/><stop offset="1" stop-color="#1e6bff" stop-opacity="0"/>' +
+        '<defs>' + glow('blue', '#29b6f6', '#1e6bff') + glow('red', '#ff3b4e', '#ff1030') +
+          '<linearGradient id="' + id + '-cone" gradientUnits="userSpaceOnUse" x1="0" y1="' + CAMERA.y + '" x2="0" y2="290">' +
+            '<stop offset="0" stop-color="#bfe8ff" stop-opacity=".55"/><stop offset=".4" stop-color="#29b6f6" stop-opacity=".16"/><stop offset="1" stop-color="#1e6bff" stop-opacity="0"/>' +
           '</linearGradient>' +
         '</defs>' +
         // Light cone under the camera (two layers fake a soft edge without filters)
         '<g class="sz-drone__cone" opacity="0">' +
-          '<path d="M100 84L18 300h164z" fill="url(#' + id + '-cone)" opacity=".55"/>' +
-          '<path d="M100 84L58 300h84z" fill="url(#' + id + '-cone)"/>' +
+          '<path d="M100 ' + CAMERA.y + 'L18 290h164z" fill="url(#' + id + '-cone)" opacity=".5"/>' +
+          '<path d="M100 ' + CAMERA.y + 'L58 290h84z" fill="url(#' + id + '-cone)"/>' +
         '</g>' +
-        // Rear arms and motors
-        '<path d="M90 52L58 44M110 52L142 44" stroke="#2b3340" stroke-width="5" stroke-linecap="round" fill="none"/>' +
-        '<rect x="54" y="36" width="8" height="10" rx="2" fill="#1e242e"/><rect x="138" y="36" width="8" height="10" rx="2" fill="#1e242e"/>' +
-        // Landing gear
-        '<path d="M86 68L79 88M114 68L121 88M72 88h14M114 88h14" stroke="#4a5567" stroke-width="2.6" stroke-linecap="round" fill="none"/>' +
-        // Front arms
-        '<path d="M82 63L30 68M118 63L170 68" stroke="#3c4657" stroke-width="6.5" stroke-linecap="round" fill="none"/>' +
-        '<path d="M80 61.5L32 66M120 61.5L168 66" stroke="rgba(255,255,255,.22)" stroke-width="1" stroke-linecap="round" fill="none"/>' +
-        // Camera gimbal
-        '<rect x="94" y="70" width="12" height="7" rx="2" fill="#1a2029"/>' +
-        '<circle cx="100" cy="80" r="5.6" fill="#0c0f14" stroke="rgba(255,255,255,.3)" stroke-width="1"/>' +
-        '<circle cx="100" cy="80" r="2.3" fill="#1e6bff"/><circle cx="99" cy="79" r=".9" fill="#eaf6ff"/>' +
-        // Body shell with visor
-        '<path d="M74 52Q100 41 126 52L130 65Q100 77 70 65Z" fill="url(#' + id + '-shell)" stroke="rgba(255,255,255,.38)" stroke-width="1" stroke-linejoin="round"/>' +
-        '<path d="M85 54.5Q100 49 115 54.5L113.5 60Q100 55.5 86.5 60Z" fill="#07090c" stroke="rgba(143,216,255,.45)" stroke-width=".8" stroke-linejoin="round"/>' +
-        '<circle class="sz-drone__status" cx="100" cy="66.5" r="1.7" fill="#eaf6ff"/>' +
-        // Front motors
-        '<rect x="24.5" y="56" width="11" height="15" rx="2.5" fill="#2a323f" stroke="rgba(255,255,255,.25)" stroke-width=".8"/>' +
-        '<rect x="164.5" y="56" width="11" height="15" rx="2.5" fill="#2a323f" stroke="rgba(255,255,255,.25)" stroke-width=".8"/>' +
-        // Navigation lights: blue to port (left), red to starboard (right)
-        '<g class="sz-drone__nav sz-drone__nav--port">' +
-          '<circle cx="30" cy="75" r="19" fill="url(#' + id + '-blue)"/><circle cx="30" cy="75" r="3.4" fill="#bfe8ff"/>' +
-        '</g>' +
-        '<g class="sz-drone__nav sz-drone__nav--starboard">' +
-          '<circle cx="170" cy="75" r="19" fill="url(#' + id + '-red)"/><circle cx="170" cy="75" r="3.4" fill="#ffd0d5"/>' +
-        '</g>' +
-        rotors +
+        rotorsOf(0, 2) +
+        '<image href="' + Strekoza.asset(PICTURE.src) + '" x="' + PICTURE.x + '" y="' + PICTURE.y + '" width="' + PICTURE.w + '" height="' + PICTURE.h + '" preserveAspectRatio="none"/>' +
+        '<circle class="sz-drone__status" cx="' + CAMERA.x + '" cy="' + CAMERA.y + '" r="2.2" fill="#8fd8ff" opacity=".8"/>' +
+        // Navigation lights: blue on the left, red on the right, as on the brand
+        lamp('port', VIEW_W / 2 - LAMP.x, '#e2f3ff') + lamp('starboard', VIEW_W / 2 + LAMP.x, '#ffe8ea') +
+        rotorsOf(2, 4) +
       '</svg>';
   }
 
@@ -341,7 +348,10 @@
     svg.style.display = 'block';
     svg.style.overflow = 'visible';
 
-    var trail = options.trail === false ? null : createTrail(options.trailContainer || container);
+    // One set of ribbons per layer: [near, far]
+    var layers = [container].concat(options.behind || []);
+    var trails = options.trail === false ? [] : layers.map(createTrail);
+    var layer = 0;
     container.appendChild(root);
 
     var blades = root.querySelectorAll('.sz-drone__blade');
@@ -357,6 +367,12 @@
     var vy = 0;
     var bank = 0;
     var scale = 1;
+    var z = 0;               // -1 far .. 1 near, on a ring only
+    var vz = 0;
+    var rolling = 0;         // seconds left of a roll
+    var penDown = false;
+    var pen = [null, null];  // where the lamps were a frame ago
+    var penAngle = 0;        // and how the craft was turned, radians
     var time = 0;
     var bobLevel = 0;
     var rotor = 0;
@@ -377,7 +393,7 @@
     }
 
     /* Behaviours are plain objects:
-       point(t) -> target {x, y, scale?};  rest -> pose under reduced motion;
+       point(t) -> target {x, y, z?, scale?};  rest -> pose under reduced motion;
        stiffness, maxSpeed, rotor (target speed), flying (bob on/off),
        arrive (callback(boolean)) for one-shot manoeuvres. */
     function setBehaviour(next) {
@@ -469,7 +485,12 @@
         }
         x += vx * dt;
         y += vy * dt;
-        scale = approach(scale, target.scale || 1, 3, dt);
+        // Depth follows with the same lag as the place, so size and layer fit it
+        var deep = target.z !== undefined;
+        vz += (k * ((target.z || 0) - z) - damping * vz) * dt;
+        z += vz * dt;
+        scale = deep ? (target.scale || 1) * (1 + DEPTH * z) : approach(scale, target.scale || 1, 3, dt);
+        useLayer(options.behind && deep && z < 0 ? 1 : 0);
 
         if (b.duration) {
           // Timed manoeuvre (patrol): done when its time is up
@@ -503,35 +524,77 @@
       var bob = Math.sin(time * 2.3) * 2.6 * bobLevel * scale;
       var sway = Math.sin(time * 1.7) * 1.3 * bobLevel;
       var shake = wobble * Math.sin(time * 13);
-      writeTransform(x + wobble * Math.sin(time * 17.3) * 2.5, y + bob, bank + sway + shake * 8);
+      var turn = 0;
+      if (rolling > 0) {
+        rolling = Math.max(0, rolling - dt);
+        var u = 1 - rolling / ROLL;
+        turn = 360 * u * u * (3 - 2 * u);
+      }
+      var angle = bank + sway + shake * 8 + turn;
+      writeTransform(x + wobble * Math.sin(time * 17.3) * 2.5, y + bob, angle);
       writeRotors();
       writeLook(LIGHT_PATTERNS[look.lights](time));
-
-      if (trail) {
-        if (look.trail > 0.01 && flying) {
-          // On slow frames the craft covers a long arc at once: follow the
-          // flight curve (cubic Hermite), or the ribbon shows corners.
-          var pieces = Math.min(8, Math.ceil(Math.sqrt((x - fromX) * (x - fromX) + (y - fromY) * (y - fromY)) / TRAIL_PIECE));
-          for (var n = 1; n <= pieces; n++) {
-            var s = n / pieces;
-            var end = s * s * (3 - 2 * s);
-            var leave = s * (1 - s) * (1 - s) * dt;
-            var enter = s * s * (s - 1) * dt;
-            trail.push(fromX + (x - fromX) * end + fromVx * leave + vx * enter,
-              fromY + (y - fromY) * end + fromVy * leave + vy * enter + bob, size * 0.085 * scale, look.trail);
-          }
-        }
-        trail.step(dt);
+      if (trails.length) {
+        drawTrails(dt, flying && look.trail > 0.01, fromX, fromY, fromVx, fromVy, bob, angle * Math.PI / 180);
       }
 
       // Parked, rotors stopped, nothing left to fade: stop consuming frames.
       if (b && b.landed && rotor < 0.01 && Math.abs(bank) < 0.05 && bobLevel < 0.01 &&
           Math.abs(cone - look.cone) < 0.01 && Math.abs(brightness - look.brightness) < 0.01 &&
-          wobble < 0.01 && look.wobble === 0 && (!trail || trail.isEmpty())) {
+          wobble < 0.01 && look.wobble === 0 && rolling === 0 && trails.every(function (trail) { return trail.isEmpty(); })) {
         rotor = 0;
         writeLook(LIGHT_STATIC[look.lights]);
         sleep();
       }
+    }
+
+    function useLayer(index) {
+      if (index !== layer) {
+        layer = index;
+        layers[index].appendChild(root);
+        penDown = false;          // the stroke goes on in the other canvas
+      }
+    }
+
+    // On slow frames the craft covers a long arc at once: follow the flight
+    // curve (cubic Hermite), or the ribbons show corners.
+    function drawTrails(dt, writing, fromX, fromY, fromVx, fromVy, bob, angle) {
+      if (writing) {
+        var trail = trails[layer];
+        var arm = size * scale / VIEW_W;
+        // The end of a roll is the same attitude as its start
+        var turned = (angle - penAngle) % (Math.PI * 2);
+        turned = turned > Math.PI ? turned - Math.PI * 2 : turned < -Math.PI ? turned + Math.PI * 2 : turned;
+        var way = Math.sqrt((x - fromX) * (x - fromX) + (y - fromY) * (y - fromY)) + Math.abs(turned) * LAMP.x * arm;
+        var pieces = Math.max(1, Math.min(12, Math.ceil(way / TRAIL_PIECE)));
+        for (var n = 1; n <= pieces; n++) {
+          var s = n / pieces;
+          var end = s * s * (3 - 2 * s);
+          var leave = s * (1 - s) * (1 - s) * dt;
+          var enter = s * s * (s - 1) * dt;
+          var px = fromX + (x - fromX) * end + fromVx * leave + vx * enter;
+          var py = fromY + (y - fromY) * end + fromVy * leave + vy * enter + bob;
+          var cos = Math.cos(angle - turned * (1 - s));
+          var sin = Math.sin(angle - turned * (1 - s));
+          for (var i = 0; i < 2; i++) {
+            var side = i ? 1 : -1;
+            var lx = px + (side * LAMP.x * cos - LAMP.y * sin) * arm;
+            var ly = py + (side * LAMP.x * sin + LAMP.y * cos) * arm;
+            if (!penDown) {
+              var start = pen[i] || { x: lx, y: ly };
+              trail.push(i, start.x, start.y, size * 0.05 * scale, 0);
+            }
+            trail.push(i, lx, ly, size * 0.05 * scale, look.trail);
+            pen[i] = { x: lx, y: ly };
+          }
+          penDown = true;
+        }
+      } else {
+        penDown = false;
+        pen = [null, null];
+      }
+      penAngle = angle;
+      trails.forEach(function (item) { item.step(dt); });
     }
 
     function renderStatic() {
@@ -540,7 +603,9 @@
         var pose = b.rest;
         x = pose.x;
         y = pose.y;
-        scale = pose.scale || 1;
+        z = pose.z || 0;
+        scale = (pose.scale || 1) * (1 + DEPTH * z);
+        useLayer(options.behind && z < 0 ? 1 : 0);
         if (b.lands) {
           b.landed = true;
         }
@@ -548,6 +613,8 @@
       }
       vx = 0;
       vy = 0;
+      vz = 0;
+      rolling = 0;
       bank = 0;
       bobLevel = 0;
       rotor = rotorTarget();
@@ -557,9 +624,7 @@
       writeTransform(x, y, look.wobble > 0 ? -9 : 0);
       writeRotors();
       writeLook(LIGHT_STATIC[look.lights]);
-      if (trail) {
-        trail.clear();
-      }
+      trails.forEach(function (trail) { trail.clear(); });
     }
 
     function wake() {
@@ -584,9 +649,7 @@
     }
 
     function onResize() {
-      if (trail) {
-        trail.resize();
-      }
+      trails.forEach(function (trail) { trail.resize(); });
     }
 
     var stopMotionWatch = Strekoza.Motion.onChange(wake);
@@ -640,26 +703,40 @@
         });
       },
 
-      orbit: function (center, radius, opts) {
-        var period = (opts && opts.period) || 1.7;
-        var direction = opts && opts.clockwise === false ? -1 : 1;
-        var omega = 2 * Math.PI / period;
+      ring: function (center, opts) {
+        var radius = opts.radius;
+        var squash = opts.squash === undefined ? 0.36 : opts.squash;
+        var omega = 2 * Math.PI / (opts.period || 2);
+        var tilt = opts.tilt || 0;
+        var turn = opts.turn || 0;
         var stiffness = 150;
-        // The spring follower lags a circular target; widen the target circle
+        // The spring follower lags a circular target; widen the target ring
         // so the craft itself keeps the requested radius.
-        var lead = radius * (1 + omega * omega / stiffness);
-        setBehaviour({
-          point: function (t) {
-            // Start from the point nearest to the bottom-left for a natural take-off arc
-            var angle = direction * omega * t + Math.PI * 0.75;
-            return { x: center.x + Math.cos(angle) * lead, y: center.y + Math.sin(angle) * lead };
-          },
-          // Static pose: upper right of the circle
-          rest: { x: center.x + radius * 0.707, y: center.y - radius * 0.707 },
-          stiffness: stiffness,
-          maxSpeed: 1400,
-          rotor: 1,
-          flying: true
+        var lead = 1 + omega * omega / stiffness;
+        // Start on the side the craft comes from
+        var first = x < center.x ? Math.PI * 0.9 : Math.PI * 0.1;
+
+        function at(angle, plane, widen) {
+          var lx = Math.cos(angle) * radius * widen;
+          var ly = Math.sin(angle) * radius * squash * widen;
+          return {
+            x: center.x + lx * Math.cos(plane) - ly * Math.sin(plane),
+            y: center.y + lx * Math.sin(plane) + ly * Math.cos(plane),
+            z: Math.sin(angle) * (widen > 1 ? lead : 1)
+          };
+        }
+
+        return oneShot(function (resolve) {
+          return {
+            point: function (t) { return at(first + omega * t, tilt + turn * t, lead); },
+            rest: at(-Math.PI * 0.2, tilt, 1),
+            stiffness: stiffness,
+            maxSpeed: 1600,
+            rotor: 1,
+            flying: true,
+            duration: opts.laps ? opts.laps * 2 * Math.PI / omega : Infinity,
+            arrive: resolve
+          };
         });
       },
 
@@ -691,6 +768,12 @@
             arrive: resolve
           };
         });
+      },
+
+      roll: function () {
+        if (stopTicker && !rolling) {
+          rolling = ROLL;
+        }
       },
 
       set: function (changes) {
@@ -740,9 +823,7 @@
         sleep();
         stopMotionWatch();
         global.removeEventListener('resize', onResize);
-        if (trail) {
-          trail.destroy();
-        }
+        trails.forEach(function (trail) { trail.destroy(); });
         if (root.parentNode) {
           root.parentNode.removeChild(root);
         }
@@ -750,6 +831,5 @@
     };
   }
 
-  Strekoza.Trail = { create: createTrail };
   Strekoza.Drone = { create: createDrone };
 })(window);
