@@ -54,7 +54,7 @@
   // [::1]:443) count as no words; "St. Gallen" and "Узел 2.0" are none.
   function label(text) {
     var words = (text || '').trim();
-    var address = /(\d{1,3}\.){3}\d|[^\s.]{2}\.[^\s.]{2}|:\S*:|:\d/.test(words) ||
+    var address = /(\d{1,3}[.-]){3}\d|[^\s.]{2}\.[^\s.]{2}|[a-z\d-]\.[a-z]{2}|:\S*:|:\d/i.test(words) ||
       (!/\s/.test(words) && /[^.]\.[^.]|:/.test(words));
     return address ? null : words || null;
   }
@@ -70,7 +70,7 @@
   function place(server, geo) {
     var found = null;
     if (geo && (server.location || server.name)) {
-      found = geo.locate(server.location, server.name);
+      found = geo.locate(server.location, label(server.name));
     }
     if (found) {
       // Гонконг, Сингапур: the country is the city
@@ -97,7 +97,8 @@
     };
   }
 
-  // The servers in the order of the native, each as { server, place, sub }. Those that would
+  // The servers in the order of the native, each as { server, place, sub, line }: the line is
+  // title and sub in one. Those that would
   // look the same are told apart by their names, or by numbers when the names do not do it.
   // A number stays with its server, whatever becomes of the others.
   function describe(servers, placeOf) {
@@ -119,6 +120,9 @@
         var title = row.place.title + ' ' + mark;
         row.place = Object.assign({}, row.place, { title: title, line: title });
       }
+    });
+    rows.forEach(function (row) {
+      row.line = row.place.title + (row.sub ? ', ' + row.sub : '');
     });
     return rows;
   }
@@ -146,6 +150,10 @@
       var cc = row.place.cc;
       var grouped = !!cc && cities[cc].length > 1;
       var item = { server: row.server, place: row.place, sub: row.sub };
+      if (grouped && !row.place.sub) {
+        // Under the name of the country, but which city is not known
+        item.sub = row.place.title + (row.sub ? ' · ' + row.sub : '');
+      }
       if (grouped && byCountry.hasOwnProperty(cc)) {
         byCountry[cc].items.push(item);
         return;

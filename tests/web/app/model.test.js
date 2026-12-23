@@ -53,14 +53,15 @@ test('place: an address is never shown, whoever wrote it', () => {
     const place = placeOf({ url: 'http://103.0.113.7', name: address, location: address });
     assert.deepEqual([place.title, place.sub, place.line], ['Сервер', '', 'Сервер'], address);
   }
+  assert.equal(placeOf({ url: 'https://a.example.com', name: 'vpn.example.ru', location: 'Дача' }).cc, null, 'the ending of a domain is no country');
   for (const name of ['Домашний', 'strekoza-1', 'St. Petersburg', 'Мой сервер.']) {
     assert.equal(placeOf({ url: 'http://103.0.113.7', name, location: null }).title, name);
   }
 });
 
 test('label: an address inside a phrase is one too, ordinary dots are not', () => {
-  for (const words of ['vpn1.example.com (резерв)', 'Узел 2a01:4f8::1', 'main 2001:db8::7', 'сервер 192.0.2.1:443', 'порт :8443']) assert.equal(Model.label(words), null, words);
-  for (const words of ['St. Gallen', 'Frankfurt a.M.', 'г. Москва', 'Стрекоза 2.0', 'Зал: север']) assert.equal(Model.label(words), words);
+  for (const words of ['vpn1.example.com (резерв)', 'Узел 2a01:4f8::1', 'main 2001:db8::7', 'сервер 192.0.2.1:443', 'порт :8443', 'ip-203-0-113-10', 'Узел 203-0-113-10', 'узел vpn.x.ru', 'Дом x.io']) assert.equal(Model.label(words), null, words);
+  for (const words of ['St. Gallen', 'Frankfurt a.M.', 'г. Москва', 'Стрекоза 2.0', 'Зал: север', 'fra-1', 'Дача 12-14']) assert.equal(Model.label(words), words);
 });
 
 test('hasSite: only a server with a domain has one', () => {
@@ -80,6 +81,7 @@ test('describe: numbers stay with their servers, names count only when they diff
   assert.deepEqual(rows([server('Stockholm', 34, same), server('Stockholm', 36, same)]), [['Швеция', 'Стокгольм · 1'], ['Швеция', 'Стокгольм · 2']]);
   assert.deepEqual(rows([bare('active', same), bare('available', same)]), [['Стрекоза 1', ''], ['Стрекоза 2', '']]);
   assert.deepEqual(rows([bare('active', { location: 'Дача' }), bare('available', { location: 'Дача', name: '192.0.2.1' })]), [['Дача 1', ''], ['Дача 2', '']]);
+  assert.deepEqual(Model.describe([server('Stockholm', 34, same), bare('active'), bare('active')], placeOf).map((row) => row.line), ['Швеция, Стокгольм', 'Сервер 1', 'Сервер 2']);
   assert.deepEqual(rows([bare('active', { location: 'Дача', name: 'А' }), bare('available', { location: 'Дача', name: 'Б' })]), [['Дача', 'А'], ['Дача', 'Б']]);
 });
 
@@ -113,6 +115,9 @@ test('arrange: a country is a group only when it has several cities', () => {
   ]);
   const flat = Model.arrange([server('Frankfurt', 41), server('Stockholm', 34)], placeOf);
   assert.deepEqual(flat.map((block) => block.country), [null, null]);
+  // One of the group does not say in which city it is: it goes by the country
+  const vague = Model.arrange([server('SE', 31), server('Stockholm', 34), server('SE', 40, { url: 'https://b.example.com' })], placeOf);
+  assert.deepEqual(vague.map((block) => [block.country, block.items.map((item) => item.sub)]), [['Швеция', ['Швеция · 1', 'Стокгольм', 'Швеция · 2']]]);
 });
 
 test('arrange: silent servers go last, the rest keep their order', () => {

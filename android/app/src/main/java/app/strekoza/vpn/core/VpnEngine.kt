@@ -637,6 +637,7 @@ class VpnEngine(
     private fun showEnrolled(enrollment: Enrollment) {
         record(enrollment.serverUrl).describe(enrollment)
         dispatch(Event.Enrolled(enrollment, describe(enrollment.serverUrl)))
+        publishServers()
     }
 
     private fun describe(url: String): ServerInfo =
@@ -661,6 +662,8 @@ class VpnEngine(
             )
         }
         dispatch(Event.Servers(entries, if (pinnedServer() != null) ServerMode.MANUAL else ServerMode.AUTO))
+        // The server in use goes by the same words
+        _state.value.server.url?.let { dispatch(Event.ActiveServer(describe(it))) }
     }
 
     /**
@@ -1663,6 +1666,8 @@ class VpnEngine(
             dispatch(Event.StepChanged(null))
         }
         enrollments.put(enrollment)
+        enrollment.serverName?.let { record.name = it }
+        enrollment.serverLocation?.let { record.location = it }
         record.enrolledAtUptime = platform.uptimeMs()
         heardFromServers = true
         return enrollment

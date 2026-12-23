@@ -43,7 +43,8 @@ val vpnServerUrls = settingList("VPN_SERVER_URLS", "VPN_SERVER_URL").map { it.tr
             throw GradleException("VPN_SERVER_URLS entries must look like https://host[:port], got: $it")
         }
     }
-    if (urls.size > 16) throw GradleException("VPN_SERVER_URLS: at most 16 servers, got ${urls.size}")
+    val servers = urls.distinct().size
+    if (servers > 16) throw GradleException("VPN_SERVER_URLS: at most 16 servers, got $servers")
 }
 // Each belongs to the address at the same place of the list; an empty one is not known.
 val vpnServerLocations = setting("VPN_SERVER_LOCATIONS").orEmpty().split(',').map { it.trim() }.also { places ->

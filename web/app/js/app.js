@@ -216,6 +216,12 @@
     return places[key];
   }
 
+  // The server of the state in the words of the list
+  function inUse(state) {
+    var listed = Model.describe(state.servers, placeOf).filter(function (row) { return row.server.url === state.server.url; })[0];
+    return listed || Model.describe([state.server], placeOf)[0];
+  }
+
   /* ---- Scene ------------------------------------------------------------------------- */
 
   var DIAL_MAX = 340;
@@ -305,7 +311,7 @@
     setText(el.timer, since ? Model.formatDuration(Date.now() - since) : '');
   }
 
-  var reached = 0;               // the part of the line that was cipher in this attempt
+  var reached = { url: null, share: 0 };   // the part of the line that was cipher in this attempt
 
   function renderTele(state) {
     var connected = state.status === 'connected';
@@ -315,10 +321,10 @@
     var seen = Model.seen(state);
     var busy = Strekoza.Neon.level(Math.max(rates.rx, rates.tx));
     var share = seen ? seen.share : 0;
-    if (state.status === 'connecting' && !state.step) {
-      share = Math.max(share, reached);   // between two steps nothing is lost
+    if (state.status === 'connecting' && !state.step && reached.url === state.server.url) {
+      share = Math.max(share, reached.share);   // between two steps nothing is lost
     }
-    reached = state.status === 'connecting' ? share : 0;
+    reached = { url: state.server.url, share: state.status === 'connecting' ? share : 0 };
     el.wireCell.classList.toggle('is-mute', !seen);
     if (!seen) {
       wire.show({ plain: '', share: 0, busy: 0 });
@@ -372,7 +378,6 @@
     var has = function (feature) { return state.features.indexOf(feature) !== -1; };
     var demo = state.platform === 'demo';
     var version = state.appVersion ? (/^\d/.test(state.appVersion) ? 'v' + state.appVersion : state.appVersion) : '';
-    var place = placeOf(state.server);
 
     el.demoChip.hidden = !demo;
     el.demoNote.hidden = !demo;
@@ -389,7 +394,7 @@
     setText(el.appsHint, direct ? 'Напрямую: ' + direct + '\u00a0' + plural(direct, 'приложение', 'приложения', 'приложений') + '.' : 'Для банков и Госуслуг.');
     el.tileRow.hidden = !has('tile');
 
-    setText(el.infoServer, place.line);
+    setText(el.infoServer, inUse(state).line);
     setText(el.infoHandshake, state.status === 'connected' && state.lastHandshake ? Model.formatAgo(Date.now() - state.lastHandshake) : DASH);
     setText(el.infoVersion, demo ? 'демо' : (state.appVersion || DASH));
     el.openSite.hidden = !Model.hasSite(state.server.url);
@@ -398,15 +403,14 @@
   // The row on the main screen: the server in use, or the one a connection would start with
   function renderRoute(state, newSample) {
     var connected = state.status === 'connected';
-    var row = Model.describe(state.servers, placeOf).filter(function (item) { return item.server.url === state.server.url; })[0];
-    var entry = row && row.server;
-    var place = row ? row.place : placeOf(state.server);
-    var sub = row ? row.sub : place.sub;
-    var measured = entry && entry.status !== 'down' ? entry.latencyMs : null;
+    var row = inUse(state);
+    var place = row.place;
+    // The server that a state only names, without an entry in the list, has no figure
+    var measured = row.server.status !== 'down' && typeof row.server.latencyMs === 'number' ? row.server.latencyMs : null;
     setFlag(el.routeFlag, place.cc);
     setDecoded(el.routeTitle, place.title);
-    setDecoded(el.routeSub, sub, 0.08);
-    el.routeSub.hidden = !sub;
+    setDecoded(el.routeSub, row.sub, 0.08);
+    el.routeSub.hidden = !row.sub;
     el.routeMode.hidden = chosenUrl(state) !== '';
     var live = connected && state.pingAt !== null;
     setMs(el.routeMs, live ? state.pingMs : measured);
@@ -589,7 +593,7 @@
       row.node.tabIndex = checked || (!hasChecked && index === 0) ? 0 : -1;
       if (index === 0) {
         setText(row.title, 'Авто');
-        setText(row.sub, checked && connected ? 'Сейчас: ' + placeOf(state.server).line : 'Самый быстрый сервер');
+        setText(row.sub, checked && connected ? 'Сейчас: ' + inUse(state).line : 'Самый быстрый сервер');
         row.best.hidden = true;
         return;
       }
@@ -657,7 +661,7 @@
         // first handshake of a run it is one only if the first server is down.
         var left = state.servers.filter(function (server) { return server.url === route.from; })[0];
         if (route.wasConnected || (left && left.status === 'down')) {
-          result.movedTo = placeOf(state.server).line;
+          result.movedTo = inUse(state).line;
         }
       }
       route = { from: url, wasConnected: true, asked: false };
@@ -678,13 +682,13 @@
     var moving = routeInfo || lastRouteInfo;
     lastRouteInfo = moving;
     var newSample = pings.push(state);
-    var place = placeOf(state.server);
+    var used = inUse(state);
     var words = Model.say(state, {
       editing: editingServer,
       switching: moving.switching,
       restoring: moving.restoring,
       mouse: !coarsePointer,
-      line: place.cc ? place.line : Model.label(state.server.location) || ''
+      line: used.place.cc || Model.label(used.server.location) ? used.line : ''
     });
 
     body.setAttribute('data-status', words.look);

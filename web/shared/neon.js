@@ -184,7 +184,7 @@
     'uniform vec4 uGrid;',     // level, offset x, offset y, 0 or 1: marks of the bezel
     'uniform vec4 uWave[' + WAVES + '];', // radius, strength, hue, thickness
     'uniform vec4 uCode;',     // turn of the ring of digits, settled part, keyed part, second ring
-    'uniform vec2 uDigits;',   // 0 or 1: are there digits; 0 or 1: do they change
+    'uniform vec2 uDigits;',   // 0..1: how much the digits show; 0 or 1: do they change
     'uniform sampler2D uGlyph;', // the 16 digits in a row
     'const vec3 BLUE=vec3(.10,.60,1.);',
     'const vec3 DEEP=vec3(.05,.24,1.);',
@@ -266,7 +266,7 @@
     '  vec2 c=(q-bend*11.+uGrid.yz)/vec2(11.,14.6667);vec2 id=floor(c);',
     '  float on=front*(.35+.65*hash(id+5.))+step(.93,hash(id+7.))*.16*uLight.z*exp(-r*.3);',
     // The ring of digits and the marks stay readable
-    '  on*=mix(1.,smoothstep(1.5,1.95,r),uRing.w);',
+    '  on*=uDigits.x*mix(1.,smoothstep(1.5,1.95,r),uRing.w);',
     '  if(on>.012){float fresh;float ink2=digit(id,fract(c),1.5,1.,fresh);',
     '   col+=(ink*.8+mix(BLUE,RED,1.-half1)*.35)*ink2*on*(1.+fresh);}',
     ' }',
@@ -322,7 +322,7 @@
     '  if(uDigits.x>0.&&r>1.27){',
     '   float tall=clamp(uRing.z*.125,10.5,17.);',
     '   float y=(r-1.29)*uRing.z/tall;float row=floor(y/1.4);y-=row*1.4;',
-    '   float show=row<.5?1.:row<1.5?uCode.w:0.;',
+    '   float show=uDigits.x*(row<.5?1.:row<1.5?uCode.w:0.);',
     '   if(show>.01&&y>0.&&y<1.){',
     '    float mid=1.29+(row*1.4+.5)*tall/uRing.z;',
     '    float n=3.*floor(TAU*mid*uRing.z/(tall*2.16)+.5);',
@@ -477,6 +477,7 @@
     var codeTurn = -TAU / 4;    // the ring of digits begins at the top
     var settled = 1;            // the part of it that has stopped changing
     var key = 0;                // ... that may stop while the mood is 'active'
+    var digits = 1;             // they fade away while there are too few pixels to read them
     var drawn = 0;              // the ring draws itself once
     var stopTicker = null;
     var lost = false;
@@ -518,7 +519,7 @@
       gl.uniform4f(spots.uFx, flash, tear, pingAt, still ? 1 : drawn);
       gl.uniform4f(spots.uGrid, level.grid, drift.x + tilt.x * 14, drift.y + tilt.y * 14, options.marks === false ? 0 : 1);
       gl.uniform4f(spots.uCode, codeTurn, still ? 1 : settled, level.keyed, level.second);
-      gl.uniform2f(spots.uDigits, options.cipher && density >= 0.75 ? 1 : 0, still ? 0 : 1);
+      gl.uniform2f(spots.uDigits, !options.cipher ? 0 : still ? 1 : digits, still ? 0 : 1);
       for (var i = 0; i < WAVES; i++) {
         var wave = waves[i];
         var state = wave ? waveAt(clock - wave.born) : null;
@@ -562,6 +563,7 @@
       flow.up += (flow.wantUp - flow.up) * Math.min(1, step * 2);
       codeTurn = (codeTurn + level.codeSpin * step) % (TAU * 5);
       settled = Math.min(mood === MOODS.active ? key : 1, settled + step / 0.8);
+      digits = Math.max(0, Math.min(1, digits + (density >= 0.75 ? step : -step) / 0.6));
       // 44 px are a cell of the grid; the digits in it repeat much later
       drift.x = (drift.x + step * (3 + level.pace * 9)) % 5632;
       drift.y = (drift.y + step * (2 + level.pace * 5)) % 5632;

@@ -94,6 +94,39 @@ class VpnEngineTest {
         assertEquals(listOf<String?>("Рига", "Рига"), second.shown())
     }
 
+    @Test
+    fun aServerSetUpAnewElsewhereIsShownThereAfterTheNextEnrollment() = runTest {
+        val world = world()
+        world.pinnedServer = baked.url   // chosen by hand: it is not asked before the connection
+        connectedEngine(world)
+        world.processRestarted()
+        // Its owner has set it up again in another city: it does not know this device any more
+        val server = world.server(baked.url)
+        server.location = "Рига"
+        server.alive = false
+        world.onEnrolled = { server.alive = true }
+        val engine = engine(world)
+        assertEquals("Амстердам", engine.state.value.server.location)
+        engine.autoStart()
+        settle(60_000)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals("Рига" to "Рига", engine.state.value.run { server.location to servers.single().location })
+    }
+
+    @Test
+    fun aRefreshedListAndTheServerInUseSpeakTheSameWords() = runTest {
+        val world = world()
+        connectedEngine(world).also { it.disconnect() }
+        settle()
+        world.processRestarted()
+        world.autoConnect = false
+        world.server(baked.url).location = "Рига"
+        val engine = engine(world)
+        engine.setUiVisible(true)
+        settle(5_000)
+        assertEquals("Рига" to "Рига", engine.state.value.run { server.location to servers.single().location })
+    }
+
     // ---- First launch, consent, automatic connection ------------------------------------------
 
     @Test

@@ -24,12 +24,18 @@ const ERROR_TEXT = {
 // Statuses in which the main action is "disconnect" (it also cancels pending retries).
 const BUSY = new Set(['connecting', 'connected', 'disconnecting', 'error']);
 
+/** The server in use as the menu calls it. */
+function labelInUse({ server, servers = [] }) {
+  const index = servers.findIndex(({ url }) => url === server.url);
+  return index === -1 ? serverLabel(server) : serverLabels(servers)[index];
+}
+
 /** "Стрекоза VPN: подключено — Нидерланды, Амстердам": the status, plus the server while one is in use. */
 function statusLabel(state) {
   const reason = state.status === 'error' ? ERROR_TEXT[state.error?.code] : undefined;
   const base = `${PRODUCT}: ${reason ?? STATUS_TEXT[state.status]}`;
   const inUse = state.status === 'connected' || state.status === 'connecting';
-  return inUse && state.server?.url ? `${base} — ${serverLabel(state.server)}` : base;
+  return inUse && state.server?.url ? `${base} — ${labelInUse(state)}` : base;
 }
 
 /**

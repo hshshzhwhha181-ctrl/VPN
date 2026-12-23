@@ -173,6 +173,9 @@ test('tray: the "Сервер" submenu appears with more than one server and ref
   const alike = serverMenu({ servers: [c, a, { ...c, url: 'http://10.0.0.9' }, { ...a, url: 'https://d.example.com' }], serverMode: 'auto', server: a }, () => {});
   assert.deepEqual(alike.submenu.slice(2).map((item) => item.label), ['Сервер 1', 'Нидерланды, Амстердам · 1', 'Сервер 2', 'Нидерланды, Амстердам · 2']);
 
+  const second = { ...a, url: 'https://d.example.com' };
+  assert.equal(statusLabel({ status: 'connected', server: second, servers: [a, second] }), 'Стрекоза VPN: подключено — Нидерланды, Амстердам · 2');
+
   const manual = serverMenu({ servers: [a, b, c], serverMode: 'manual', server: b }, () => {});
   assert.deepEqual(manual.submenu.filter((item) => item.type === 'radio').map((item) => item.checked), [false, false, true, false]);
 });
