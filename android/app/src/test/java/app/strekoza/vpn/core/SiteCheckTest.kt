@@ -11,7 +11,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
-import java.net.ServerSocket
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
 import java.util.Collections
 
@@ -62,8 +63,11 @@ class SiteCheckTest {
             assertFalse("a dropped connection is none", client.answers("http://127.0.0.1:${server.port}/dropped"))
             assertFalse("no TLS on the other side: somebody else is answering", client.answers("https://127.0.0.1:${server.port}/ok"))
         }
-        val closed = ServerSocket(0).use { it.localPort }
-        assertFalse(SiteClient(timeoutMs = 2_000).answers("http://127.0.0.1:$closed/"))
+        // Bound, but nobody listens. The port of a closed server could belong to somebody else by now.
+        Socket().use { dead ->
+            dead.bind(InetSocketAddress("127.0.0.1", 0))
+            assertFalse(SiteClient(timeoutMs = 2_000).answers("http://127.0.0.1:${dead.localPort}/"))
+        }
         assertFalse(SiteClient().answers("nonsense"))
     }
 

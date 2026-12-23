@@ -42,8 +42,11 @@ class PingTest {
 
     @Test
     fun aRefusalIsNoAnswer() = runBlocking {
-        val port = ServerSocket(0, 5, loopback).use { it.localPort }
-        assertEquals(Ping.Silent, TcpPing.measure(InetSocketAddress(loopback, port), 2_000))
+        // Bound, but nobody listens. The port of a closed server could belong to somebody else by now.
+        Socket().use { dead ->
+            dead.bind(InetSocketAddress(loopback, 0))
+            assertEquals(Ping.Silent, TcpPing.measure(InetSocketAddress(loopback, dead.localPort), 2_000))
+        }
     }
 
     @Test

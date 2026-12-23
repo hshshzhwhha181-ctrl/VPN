@@ -12,6 +12,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.util.concurrent.CopyOnWriteArrayList
 
 /** `GET /api/v1/info`: what the client accepts, and the real HTTP path against a local server. */
@@ -187,16 +189,20 @@ class InfoResponseTest {
 
     @Test
     fun probeOfADeadPortFailsFast() {
-        server.close()
-        val startedAt = System.nanoTime()
-        val failure = try {
-            runBlocking { client.probe("http://127.0.0.1:${server.port}") }
-            null
-        } catch (e: VpnFailure) {
-            e
+        // Bound, but nobody listens: refused for certain. The port of a closed server is free for
+        // anybody, for example for the same tests of the other build type, which run meanwhile.
+        Socket().use { dead ->
+            dead.bind(InetSocketAddress("127.0.0.1", 0))
+            val startedAt = System.nanoTime()
+            val failure = try {
+                runBlocking { client.probe("http://127.0.0.1:${dead.localPort}") }
+                null
+            } catch (e: VpnFailure) {
+                e
+            }
+            assertEquals(ErrorCode.NETWORK, failure?.code)
+            assertTrue((System.nanoTime() - startedAt) / 1_000_000 < 3_000)
         }
-        assertEquals(ErrorCode.NETWORK, failure?.code)
-        assertTrue((System.nanoTime() - startedAt) / 1_000_000 < 3_000)
     }
 
     @Test
