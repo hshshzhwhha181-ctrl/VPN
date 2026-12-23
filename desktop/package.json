@@ -1,7 +1,7 @@
 {
   "name": "strekoza-vpn",
   "productName": "Strekoza VPN",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Strekoza VPN desktop client for Windows and Linux",
   "private": true,
   "license": "UNLICENSED",

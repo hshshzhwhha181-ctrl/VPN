@@ -138,7 +138,7 @@ and variables → Actions** и заполните:
 [ключ подписи](#ключ-подписи-android).
 
 Теперь выпустите версию: **Releases → Draft a new release → Choose a tag**,
-введите `v1.3.0`, нажмите **Create new tag**, затем **Publish release**. Ход
+введите `v1.4.0`, нажмите **Create new tag**, затем **Publish release**. Ход
 сборки виден на вкладке **Actions**. Когда она закончится, файлы появятся в этом
 релизе.
 
@@ -149,7 +149,7 @@ and variables → Actions** и заполните:
 
 ```sh
 cd /opt/strekoza/server/downloads
-V=1.3.0
+V=1.4.0
 for f in strekoza-vpn-$V.apk strekoza-vpn-setup-$V.exe strekoza-vpn-$V.AppImage strekoza-vpn-$V.deb; do
   curl -fLO "https://github.com/hshshzhwhha181-ctrl/VPN/releases/download/v$V/$f"
 done
@@ -183,8 +183,8 @@ strekozactl invite
 спросит ссылку-приглашение.
 
 **Номер версии** при сборке по тегу берётся из тега, при любой другой — из
-`desktop/package.json`, сейчас это 1.3.0. Android сравнивает версии по отдельному
-числу, его считает `.github/scripts/version.sh`: 1.3.0 превращается в 1003000. При
+`desktop/package.json`, сейчас это 1.4.0. Android сравнивает версии по отдельному
+числу, его считает `.github/scripts/version.sh`: 1.4.0 превращается в 1004000. При
 сборке на своём компьютере номер и число берутся из `android/gradle.properties`, и
 число там маленькое. Поэтому такой APK не встанет поверх собранного в GitHub.
 
@@ -235,8 +235,8 @@ base64 -w0 strekoza.jks
 момент ставится движок AmneziaWG, отдельно качать его не нужно. Дальше запросов
 нет, приложение запускается вместе с Windows и живёт в трее.
 
-**Linux.** Ubuntu и Debian: `sudo apt install ./strekoza-vpn-1.3.0.deb`.
-Остальные: `chmod +x strekoza-vpn-1.3.0.AppImage`, затем запустите файл (ему нужна
+**Linux.** Ubuntu и Debian: `sudo apt install ./strekoza-vpn-1.4.0.deb`.
+Остальные: `chmod +x strekoza-vpn-1.4.0.AppImage`, затем запустите файл (ему нужна
 библиотека FUSE 2, в Ubuntu 24.04 это пакет `libfuse2t64`). Нужен systemd. При
 первом подключении система один раз спросит пароль администратора.
 

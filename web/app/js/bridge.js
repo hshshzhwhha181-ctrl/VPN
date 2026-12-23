@@ -557,7 +557,7 @@
       bypassApps: { enabled: false, count: 0 },
       bypassRoute: query.bypass === '1',
       networkType: oneOf(NETWORK_TYPES, query.network) || 'cellular',
-      appVersion: '1.3.0',
+      appVersion: '1.4.0',
       platform: 'demo'
     };
 
