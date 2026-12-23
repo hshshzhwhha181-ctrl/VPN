@@ -227,6 +227,14 @@
         points.push({ x: x, y: y, t: clock, w: lineWidth, level: level });
       },
       step: step,
+      shift: function (dx, dy) {
+        ribbons.forEach(function (points) {
+          points.forEach(function (point) {
+            point.x += dx;
+            point.y += dy;
+          });
+        });
+      },
       isEmpty: function () {
         return ribbons[0].length < 2 && ribbons[1].length < 2 && !dirty;
       },
@@ -805,12 +813,13 @@
       },
 
       setSize: function (px) {
-        if (px === size) {
+        if (px === size || !(px > 0)) {
           return;
         }
         swell = behaviour ? swell * size / px : 1;
         size = px;
         applySize();
+        writeTransform(x, y, bank);
         wake();
       },
 
@@ -818,6 +827,13 @@
       shift: function (dx, dy) {
         x += dx;
         y += dy;
+        trails.forEach(function (trail) { trail.shift(dx, dy); });
+        pen.forEach(function (point) {
+          if (point) {
+            point.x += dx;
+            point.y += dy;
+          }
+        });
         if (behaviour) {
           behaviour.dx += dx;
           behaviour.dy += dy;

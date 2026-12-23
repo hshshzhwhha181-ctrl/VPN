@@ -20,6 +20,9 @@ const SERVER = path.resolve(__dirname, '..', '..', 'server');
 const PORT = process.env.SMOKE_PORT || '18400';
 const ORIGIN = `http://127.0.0.1:${PORT}`;
 const ADMIN_TOKEN = 'smoke-test-admin-token';
+// Without a GPU the browser copies each WebGL picture through the processor and warns
+// about its own speed. No page calls readPixels, so this one line says nothing of them.
+const NO_GPU = /^\[\.WebGL-\w+\]GL Driver Message \(OpenGL, Performance, [^)]*\): GPU stall due to ReadPixels/;
 // The pages, each with proof that its scripts really work.
 const PAGES = {
   // The chip appears when /api/v1/info has answered; the frame holds the app screen.
@@ -72,7 +75,7 @@ async function check(browser, route, use) {
     });
   });
   page.on('console', (message) => {
-    if (['error', 'warning'].includes(message.type())) problems.push(`console ${message.type()}: ${message.text()}`);
+    if (['error', 'warning'].includes(message.type()) && !NO_GPU.test(message.text())) problems.push(`console ${message.type()}: ${message.text()}`);
   });
   page.on('pageerror', (err) => problems.push(`exception: ${err.message}`));
   page.on('requestfailed', (request) => problems.push(`request failed: ${request.url()} (${request.failure()?.errorText})`));

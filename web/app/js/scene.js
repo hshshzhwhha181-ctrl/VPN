@@ -10,7 +10,7 @@
  *                         and the landing pad
  * scene.show(key)         a status of the State, or 'setup' | 'permission'
  * scene.layout()          places moved: resize, another font, another text
- * scene.scroll(dy)        the page scrolled: light and drone go with it
+ * scene.scroll()          the page scrolled: light and drone go with it
  * scene.press()           the button was pressed
  * scene.ping()            one ping was measured
  * scene.flow(down, up)    bytes per second right now
@@ -50,6 +50,7 @@
     var trickTimer = 0;
     var trickCount = 0;
     var queued = false;
+    var flown = null;        // the geometry the present flight was planned with
 
     function geometry() {
       var stage = nodes.stage.getBoundingClientRect();
@@ -139,6 +140,7 @@
     /* ---- One scene per status --------------------------------------------------- */
 
     function play(key, before, g) {
+      flown = g;
       global.clearTimeout(trickTimer);
       switch (key) {
         case 'setup':
@@ -190,6 +192,10 @@
     }
 
     function place(g) {
+      if (!g.size) {
+        lastPlace = '';          // hidden: layout() starts the scene again when it is back
+        return;
+      }
       drone.setSize(g.size);
       if (neon) {
         neon.setRing(g.centre.x, g.centre.y, g.ring);
@@ -229,11 +235,10 @@
       global.requestAnimationFrame(function () {
         queued = false;
         var g = geometry();
+        place(g);
         if (!g.size) {
-          lastPlace = '';      // hidden: measure again when it is back
           return;
         }
-        place(g);
         // The same scene again only where its points really moved
         var spot = spotOf(g);
         if (spot !== lastPlace) {
@@ -291,14 +296,21 @@
     return {
       show: show,
       layout: layout,
-      // The page scrolled by dy: light and craft go with it, the flight goes on
-      scroll: function (dy) {
-        if (shown) {
-          var g = geometry();
-          place(g);
-          lastPlace = spotOf(g);
-          drone.shift(0, dy);
+      // The page scrolled: light and craft go with it, the flight goes on. Measured, for
+      // the browser also scrolls by itself when the page changes its height.
+      scroll: function () {
+        if (!flown) {
+          return;
         }
+        var g = geometry();
+        if (!g.size || Math.abs(g.size - flown.size) > 0.5 || Math.abs(g.centre.x - flown.centre.x) > 0.5) {
+          layout();
+          return;
+        }
+        place(g);
+        lastPlace = spotOf(g);
+        drone.shift(0, g.centre.y - flown.centre.y);
+        flown = g;
       },
       press: function () {
         if (neon) {

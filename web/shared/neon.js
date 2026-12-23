@@ -74,8 +74,76 @@
     return { radius: 0.8 + 5.2 * (1 - (1 - t) * (1 - t)), strength: (1 - t) * (1 - t) };
   }
 
+  // How many pixels the device can afford. add() takes the seconds since the last
+  // picture, the time from which that is late, and whether there are fewer pixels to go
+  // down to; it returns true when `quality` (1 .. less) has changed. Late for a while:
+  // down. In time for a while: up again, after a pause that doubles with every step
+  // down. All the way down and no faster: the pace is set elsewhere (a screen or a
+  // browser that gives 30 frames a second), so back to all pixels.
+  function createPace() {
+    var pace = { quality: 1, add: add };
+    var frames = 0;
+    var spent = 0;
+    var late = 0;
+    var inTime = 0;
+    var patience = 15;
+    var slow = 0;      // seconds per picture before the first step down
+    var futile = 0;    // ... at which fewer pixels did not help
+
+    function judge(mean, canFall) {
+      if (late > 18) {
+        inTime = 0;
+        if (canFall && !(futile && mean < futile * 1.25)) {
+          slow = slow || mean;
+          patience = Math.min(3600, patience * 2);
+          pace.quality *= 0.72;
+          return true;
+        }
+        if (slow && mean > slow * 0.9) {
+          futile = mean;
+          slow = 0;
+          pace.quality = 1;
+          return true;
+        }
+        return false;
+      }
+      if (late > 4) {
+        inTime = 0;
+        return false;
+      }
+      slow = 0;
+      futile = 0;
+      if (pace.quality < 1 && inTime > patience) {
+        inTime = 0;
+        pace.quality = Math.min(1, pace.quality / 0.72);
+        return true;
+      }
+      return false;
+    }
+
+    function add(seconds, limit, canFall) {
+      if (!(seconds < 1)) {
+        return false;    // the page was away
+      }
+      frames += 1;
+      spent += seconds;
+      inTime += seconds;
+      late += seconds > limit ? 1 : 0;
+      if (frames < 40) {
+        return false;
+      }
+      var changed = judge(spent / frames, canFall);
+      frames = 0;
+      spent = 0;
+      late = 0;
+      return changed;
+    }
+
+    return pace;
+  }
+
   if (typeof module === 'object' && module.exports) {
-    module.exports = { MOODS: MOODS, flowLevel: flowLevel, waveAt: waveAt, WAVE_LIFE: WAVE_LIFE };
+    module.exports = { MOODS: MOODS, flowLevel: flowLevel, waveAt: waveAt, WAVE_LIFE: WAVE_LIFE, createPace: createPace };
     return;
   }
 
@@ -293,9 +361,7 @@
     var most = options.density || (handheld ? 1.5 : 2);
     var ratio = 1;              // devicePixelRatio of the last measure()
     var density = 1;
-    var quality = 1;            // falls when frames come late, see watchPace
-    var patience = 15;          // s in time before the next try with more pixels
-    var inTime = 0;
+    var pace = createPace();
     var width = 0;
     var height = 0;
     var ring = { x: 0, y: 0, radius: 0, set: false };
@@ -323,12 +389,11 @@
     var lost = false;
     var resting = false;
     var owed = 0;
-    var late = 0;
-    var paints = 0;
+    var painted = 0;            // when, ms
 
     function measure() {
       ratio = global.devicePixelRatio || 1;
-      density = Math.max(0.6, Math.min(ratio, most) * quality);
+      density = Math.max(0.6, Math.min(ratio, most) * pace.quality);
       width = container.clientWidth;
       height = container.clientHeight;
       canvas.width = Math.max(1, Math.round(width * density));
@@ -371,34 +436,7 @@
       gl.drawArrays(gl.TRIANGLES, 0, 3);
     }
 
-    // Late frames for a while: fewer pixels, the light is soft anyway. In time for a
-    // while: more again, after a pause that doubles with every step down.
-    function watchPace(dt, busy) {
-      if (dt > (busy ? 0.03 : 0.045)) {
-        late += 1;
-      }
-      paints += 1;
-      inTime += dt;
-      if (paints < 40) {
-        return;
-      }
-      if (late > 18 && density > 0.6) {
-        quality *= 0.72;
-        patience = Math.min(3600, patience * 2);
-        inTime = 0;
-        measure();
-      } else if (late > 4) {
-        inTime = 0;
-      } else if (quality < 1 && inTime > patience) {
-        quality = Math.min(1, quality / 0.72);
-        inTime = 0;
-        measure();
-      }
-      paints = 0;
-      late = 0;
-    }
-
-    function tick(dt) {
+    function tick(dt, now) {
       owed += dt;
       var busy = !handheld || mood === MOODS.active || waves.length || flash > 0.02 || tear > 0 || drawn < 1;
       if (owed < (busy ? 0.0105 : 0.031)) {
@@ -407,8 +445,10 @@
       var step = owed;
       owed = 0;
       clock += step;
-      watchPace(step, busy);
-      if ((global.devicePixelRatio || 1) !== ratio) {
+      // By the clock: the steps of the Ticker end at 50 ms
+      var changed = pace.add((now - painted) / 1000, busy ? 0.03 : 0.045, density > 0.6);
+      painted = now;
+      if (changed || (global.devicePixelRatio || 1) !== ratio) {
         measure();
       }
       LEVELS.forEach(function (key) {

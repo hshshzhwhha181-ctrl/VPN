@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { MOODS, flowLevel, waveAt, WAVE_LIFE } = require('../../../web/shared/neon.js');
+const { MOODS, flowLevel, waveAt, WAVE_LIFE, createPace } = require('../../../web/shared/neon.js');
 
 const WEB = path.join(__dirname, '../../../web');
 
@@ -45,6 +45,45 @@ test('moods: all four set the same levels, and an error has no blue light', () =
     assert.ok(Object.values(mood).every(Number.isFinite), name);
   }
   assert.equal(MOODS.alert.blue, 0);
+});
+
+// A device that needs `cost(quality)` seconds for a picture; returns the quality over time
+const run = (seconds, cost) => {
+  const pace = createPace();
+  const seen = [];
+  for (let time = 0; time < seconds;) {
+    const dt = cost(pace.quality, time);
+    pace.add(dt, 0.03, pace.quality > 0.45);
+    time += dt;
+    seen.push(pace.quality);
+  }
+  return seen;
+};
+
+test('pace: a fast device keeps all pixels, a slow one gets fewer and stays there', () => {
+  assert.ok(run(60, () => 1 / 60).every((quality) => quality === 1));
+  const slow = run(60, (quality) => 0.1 * quality * quality);
+  assert.ok(slow[slow.length - 1] < 0.6);
+  assert.ok(slow.slice(400).every((quality) => quality < 0.8));
+});
+
+test('pace: after one bad spell the pixels come back', () => {
+  const seen = run(400, (quality, time) => (time < 6 ? 0.06 * quality + 0.02 : 1 / 60));
+  assert.ok(Math.min(...seen) < 1);
+  assert.equal(seen[seen.length - 1], 1);
+});
+
+test('pace: 30 frames a second given by the browser cost no pixels for long', () => {
+  const seen = run(120, () => 1 / 30);
+  assert.ok(seen.slice(200).every((quality) => quality === 1));
+});
+
+test('pace: a page that was away is no late frame', () => {
+  const pace = createPace();
+  for (let i = 0; i < 200; i++) {
+    assert.equal(pace.add(30, 0.03, true), false);
+  }
+  assert.equal(pace.quality, 1);
 });
 
 test('pages: every linked file and every picture of the scripts exists', () => {

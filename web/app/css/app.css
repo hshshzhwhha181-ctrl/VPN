@@ -172,9 +172,9 @@ body {
   grid-template-areas: "head" "stage" "deck";
   gap: 10px;
   min-height: 0;
-  /* Side slack so focus rings are not cut by the scroll clip */
-  margin: 0 -8px;
-  padding: 0 8px 12px;
+  /* To the edges of the screen: what scrolls also clips, and the glow reaches far */
+  margin: 0 calc(-1 * var(--pad));
+  padding: 0 var(--pad) 12px;
   overflow-x: hidden;
   overflow-y: auto;
   scrollbar-width: none;
@@ -474,12 +474,14 @@ body {
 @supports (background: conic-gradient(from 0deg, #000, #fff)) {
   .power__scan {
     background: conic-gradient(from 0deg, rgba(var(--rgb-blue), 0) 0deg, rgba(var(--rgb-blue), .62) 88deg, rgba(var(--rgb-blue), 0) 90deg, rgba(var(--rgb-red), 0) 180deg, rgba(var(--rgb-red), .56) 268deg, rgba(var(--rgb-red), 0) 270deg);
+    /* Paused, not absent, or the beams jump back to 0deg while they fade */
+    animation: dial-cw 1.1s linear infinite paused;
   }
 
   .app[data-status="connecting"] .power__scan,
   .app[data-status="disconnecting"] .power__scan {
     opacity: 1;
-    animation: dial-cw 1.1s linear infinite;
+    animation-play-state: running;
   }
 }
 
