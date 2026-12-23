@@ -18,8 +18,8 @@ import org.junit.Test
 class VpnEnginePauseTest {
     private val worlds = ArrayList<FakeWorld>()
 
-    private fun TestScope.engine(world: FakeWorld) =
-        VpnEngine(backgroundScope, world, world, world, listOf(ServerRef(Fixtures.SERVER_URL, "key")), emptySet(), world).also { runCurrent() }
+    private fun TestScope.engine(world: FakeWorld, vararg urls: String = arrayOf(Fixtures.SERVER_URL)) =
+        VpnEngine(backgroundScope, world, world, world, urls.map { ServerRef(it, "key") }, emptySet(), world).also { runCurrent() }
 
     private fun TestScope.settle(ms: Long = 1_000) {
         advanceTimeBy(ms)
@@ -65,6 +65,47 @@ class VpnEnginePauseTest {
         assertEquals(listOf(null, WaitReason.PAUSE, null), waits)
     }
 
+    /** Whether or not a break of the connection is meant to be covered: a pause is none. */
+    @Test
+    fun theEndGoesStraightToTheLastServer() = runTest {
+        val a = "https://a.example.com"
+        val b = "https://b.example.com"
+        for (hold in listOf(false, true)) {
+            val world = FakeWorld(testScheduler).also { worlds += it }
+            world.holdOnBreak = hold
+            world.systemAlwaysOn = hold
+            val engine = engine(world, a, b)
+            engine.connect()
+            settle(60_000)
+            assertEquals(a, engine.state.value.server.url)
+
+            fun pause(): Long {
+                world.clearHistory()
+                engine.pause(5 * 60_000)
+                settle(5 * 60_000 - 1)
+                assertFalse(world.tunnelIsUp)
+                return testScheduler.currentTime + 1
+            }
+
+            var end = pause()
+            settle(500)
+            assertEquals(Status.CONNECTED, engine.state.value.status)
+            assertEquals(listOf("down", "up a"), world.log)
+            assertEquals(end, world.timeline.last().first)
+
+            // Should the server be gone by then, the other one takes over just as at any other start.
+            world.server(b).latencyMs = 25
+            end = pause()
+            world.server(a).apply { alive = false; apiUp = false }
+            settle(2_500)
+            assertEquals(Status.CONNECTED, engine.state.value.status)
+            assertEquals(b, engine.state.value.server.url)
+            assertEquals(listOf("down", "up a", "down", "enroll b", "up b"), world.log)
+            engine.disconnect()
+            settle()
+        }
+    }
+
     @Test
     fun theUserCanEndItEitherWay() = runTest {
         val (world, engine) = connected()
@@ -100,6 +141,29 @@ class VpnEnginePauseTest {
         settle(60_000)
         assertFalse(world.tunnelIsUp)
         assertTrue(engine.state.value.pausedUntil != null)
+    }
+
+    /** Some switch the VPN off in order to use another one. */
+    @Test
+    fun anotherVpnAppIsNotThrownOutAtTheEnd() = runTest {
+        val (world, engine) = connected()
+        val waits = ArrayList<WaitReason?>()
+        backgroundScope.launch { engine.waiting.collect { waits += it } }
+        engine.pause(15 * 60_000)
+        settle(60_000)
+        val claims = world.consentChecks
+        world.ownsSlot = false
+        settle(20 * 60_000)
+        assertFalse(world.tunnelIsUp)
+        assertEquals("the slot is left to the other app", claims, world.consentChecks)
+        assertEquals(Status.DISCONNECTED, engine.state.value.status)
+        assertNull(engine.state.value.pausedUntil)
+        assertNull("nothing is waited for any more", waits.last())
+        assertFalse("as after any other revocation", engine.wantsAutoConnect())
+
+        engine.connect()
+        settle()
+        assertEquals("the user can come back", Status.CONNECTED, engine.state.value.status)
     }
 
     @Test

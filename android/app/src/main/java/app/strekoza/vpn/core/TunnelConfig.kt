@@ -13,14 +13,6 @@ object TunnelConfig {
     const val TUNNEL_NAME = "strekoza"
 
     /**
-     * After how many seconds the engine repeats a handshake that got no answer: at random within
-     * these limits, where the default is a flat 5. A lost first packet is common on mobile networks
-     * and costs the user exactly this long. A flat 2 would never connect through a network whose
-     * round trip takes longer than that. The server does not need to know.
-     */
-    private const val HANDSHAKE_RETRY = "2-5"
-
-    /**
      * The device's traffic follows the server's allowedIPs, except for the applications the user
      * excluded in [options]: those behave as if there were no VPN. The enrollment has already been
      * validated, so a failure here means a bug or tampering.
@@ -39,7 +31,6 @@ object TunnelConfig {
             .excludeApplications(options.excludedApps)
             .setMtu(enrollment.mtu)
             .applyAwg(enrollment.awg)
-            .setRekeyTimeout(HANDSHAKE_RETRY)
             .build()
         val peer = Peer.Builder()
             .setPublicKey(Key.fromBase64(enrollment.serverPublicKey))

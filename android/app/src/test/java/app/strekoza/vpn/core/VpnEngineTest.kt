@@ -87,8 +87,10 @@ class VpnEngineTest {
         world.processRestarted()
         val second = start().also { runCurrent() }
         assertEquals(listOf<String?>("Stockholm", "Stockholm"), second.shown())
-        // Its owner has filled the place in since: an old enrollment does not hide it
+        // Its owner has filled the place in since: an old enrollment does not hide it for longer
+        // than a day, after which the server is asked again
         world.server(baked.url).location = "Рига"
+        world.sleptMs += 24 * 60 * 60_000L
         second.autoStart()
         settle()
         assertEquals(listOf<String?>("Рига", "Рига"), second.shown())
@@ -400,10 +402,11 @@ class VpnEngineTest {
 
         val engine = engine(world)
         engine.autoStart()
-        settle(11_000)
+        // Long enough for a second message, should the first have been lost.
+        settle(5_400)
         assertEquals(Status.CONNECTING, engine.status)
         assertEquals(listOf("up"), world.ops)
-        settle(2_000)
+        settle(1_000)
         // FakeWorld notes a violation if the tunnel was up when the request went out.
         assertEquals(listOf("up", "down", "enroll", "up"), world.ops)
         assertEquals(Status.CONNECTED, engine.status)

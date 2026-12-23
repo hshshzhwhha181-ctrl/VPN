@@ -705,6 +705,38 @@ class VpnEngineFeaturesTest {
         assertTrue("${world.log}", world.log.count { it == "up a" } >= 2)
     }
 
+    /** A server far away answers now before and now after the fast ones have used up their patience. That is no news. */
+    @Test
+    fun aServerThatIsLateNowAndThenIsNoReasonToTryAgain() = runTest {
+        val world = world()
+        world.server(b).latencyMs = 380
+        for (url in listOf(a, b)) world.server(url).alive = false
+        val engine = engine(world, a, b)
+        engine.connect()
+        settle(30 * 60_000)
+        val from = testScheduler.currentTime
+        repeat(60) {
+            world.server(b).latencyMs = if (it % 2 == 0) 460 else 380
+            settle(60_000)
+        }
+        assertTrue("${world.covered(from)} ms", world.covered(from) in 1..6 * 48_000L)
+    }
+
+    /** What is still being asked past the tunnel by then has no meaning any more. */
+    @Test
+    fun aRevocationIsNotHeldUpByServersThatDoNotAnswer() = runTest {
+        val world = world()
+        val engine = enrolled(world, a, b)
+        world.server(b).apply { alive = false; apiUp = false }
+        engine.connect()
+        settle(400)
+        assertEquals(Status.CONNECTED, engine.status)
+        world.tunnelIsUp = false
+        engine.onTunnelRevoked()
+        settle(100)
+        assertEquals(Status.DISCONNECTED, engine.status)
+    }
+
     @Test
     fun waitingEndsWithTheSession() = runTest {
         val world = world().apply { online = false; networkType = null }
@@ -909,7 +941,7 @@ class VpnEngineFeaturesTest {
             val seen = states(engine)
             val from = testScheduler.currentTime
             engine.connect()
-            settle(7_900)
+            settle(6_900)
             assertEquals(Status.CONNECTING, engine.status)
             settle(200)
             assertEquals(Status.ERROR, engine.status)
@@ -918,13 +950,13 @@ class VpnEngineFeaturesTest {
 
             // The system's VPN key goes with the attempt, and the rounds that follow only look.
             settle(4_800)
-            assertEquals(listOf(4_000L to "up a", 8_000L to "down"), world.tunnelSince(from))
+            assertEquals(listOf(0L to "up a", 7_000L to "down"), world.tunnelSince(from))
             assertEquals("the reason stays", listOf("disconnected", "connecting", "whitelist"), shown(seen))
             settle(200)
             assertEquals(Status.CONNECTING, engine.status)
             assertEquals(Step.SERVERS, engine.state.value.step)
-            assertEquals(2, world.probes.count { it == a })
-            assertEquals("asked once, all at the same time", listOf(4_000L), world.siteRequests.map { it.first - from }.distinct())
+            assertEquals(1, world.probes.count { it == a })
+            assertEquals("asked once, all at the same time", listOf(3_000L), world.siteRequests.map { it.first - from }.distinct())
 
             for (url in urls) world.server(url).apply { alive = true; apiUp = true }
             settle(60_000)
@@ -946,12 +978,12 @@ class VpnEngineFeaturesTest {
         val from = testScheduler.currentTime
         engine.connect()
         // The sites may just have been too slow, as on a 2G network.
-        settle(15_900)
+        settle(11_900)
         assertEquals(Status.CONNECTING, engine.status)
         settle(200)
         assertEquals("offline", engine.error?.code)
         assertEquals(true, engine.error?.retrying)
-        assertEquals(listOf(4_000L to "up a", 16_000L to "down"), world.tunnelSince(from))
+        assertEquals(listOf(0L to "up a", 12_000L to "down"), world.tunnelSince(from))
 
         // Without any network there is nobody to ask and nothing to try.
         val nowhere = world()
@@ -962,6 +994,32 @@ class VpnEngineFeaturesTest {
         assertEquals("offline", stranded.error?.code)
         assertEquals(emptyList<Any>(), nowhere.siteRequests)
         assertEquals(emptyList<String>(), nowhere.ops)
+    }
+
+    /** On some networks a filter takes every connection, and only a question shows that nobody is behind it. */
+    @Test
+    fun aFilterThatAnswersForTheServersDoesNotHideTheWhiteList() = runTest {
+        for (urls in listOf(arrayOf(a), arrayOf(a, b, c))) {
+            val world = world()
+            val engine = enrolled(world, *urls)
+            world.whitelist()
+            world.pingsAnsweredByOthers = true
+            val from = testScheduler.currentTime
+            engine.connect()
+            settle(14_000)
+            assertEquals("whitelist", engine.error?.code)
+            assertEquals("one tunnel is enough to find out", listOf(0L to "up a", 5_750L to "down"), world.tunnelSince(from))
+
+            // No server is blamed for it.
+            for (url in urls) world.server(url).apply { alive = true; apiUp = true }
+            world.pingsAnsweredByOthers = false
+            engine.onNetworkChanged()
+            settle(2_000)
+            assertEquals(Status.CONNECTED, engine.status)
+            assertEquals(a, engine.state.value.server.url)
+            engine.disconnect()
+            settle()
+        }
     }
 
     /** Some networks block the servers' web ports only. They must not notice that anybody is looking for reasons. */
@@ -977,14 +1035,74 @@ class VpnEngineFeaturesTest {
                 val seen = states(engine)
                 val from = testScheduler.currentTime
                 engine.connect()
-                settle(4_000 + handshakeMs + 500)
+                settle(handshakeMs + 500)
                 assertEquals("$sites", Status.CONNECTED, engine.status)
                 settle(60_000)
-                assertEquals("no other tunnel, no restart", listOf(4_000L to "up a"), world.tunnelSince(from))
+                assertEquals("no other tunnel, no restart", listOf(0L to "up a"), world.tunnelSince(from))
                 assertEquals("$sites", listOf("disconnected", "connecting", "connected"), shown(seen))
                 engine.disconnect()
                 settle()
             }
+        }
+    }
+
+    /** The first message of a tunnel is easily lost, and the engine in the tunnel repeats it after five seconds only. */
+    @Test
+    fun aLostFirstMessageIsNotTheEndOfTheAttempt() = runTest {
+        // Straight to the last server, and after asking everybody.
+        for (direct in listOf(true, false)) {
+            val world = world()
+            val engine = enrolled(world, a, b, c)
+            for (url in listOf(a, b, c)) world.server(url).apiUp = false
+            world.sitesUp = SiteCheck.RUSSIAN.toSet()
+            world.handshakeDelayMs = 5_700
+            if (!direct) world.askServersAt = null
+            val seen = states(engine)
+            engine.connect()
+            settle(if (direct) 6_500 else 10_500)
+            assertEquals("$direct", listOf("disconnected", "connecting", "connected"), shown(seen))
+            engine.disconnect()
+            settle()
+        }
+    }
+
+    /** Nobody is in a hurry to read the same explanation again, so a very slow tunnel gets through at the next attempt. */
+    @Test
+    fun oneThatIsExplainedAlreadyIsWaitedForInFull() = runTest {
+        val world = world()
+        val engine = enrolled(world, a, b, c)
+        for (url in listOf(a, b, c)) world.server(url).apiUp = false
+        world.sitesUp = SiteCheck.RUSSIAN.toSet()
+        world.handshakeDelayMs = 10_700
+        engine.connect()
+        settle(8_000)
+        assertEquals("whitelist", engine.error?.code)
+        settle(11 * 60_000)
+        assertEquals(Status.CONNECTED, engine.status)
+    }
+
+    /** With an attempt a round, the one server the network lets a tunnel through to must not wait behind the others for ever. */
+    @Test
+    fun everyServerGetsItsTurnBehindAnExplanation() = runTest {
+        for (tapping in listOf(true, false)) {
+            val world = world()
+            val engine = enrolled(world, a, b, c)
+            world.whitelist()
+            world.server(b).alive = true
+            engine.connect()
+            settleUntil(engine, Status.ERROR)
+            assertEquals("whitelist", engine.error?.code)
+            if (tapping) {
+                engine.connect()
+                settle(5_000)
+            } else {
+                settle(11 * 60_000)
+            }
+            assertEquals("$tapping: ${world.log}", Status.CONNECTED, engine.status)
+            assertEquals(b, engine.state.value.server.url)
+            assertEquals(listOf("up a", "up b"), world.log.filter { it.startsWith("up ") })
+            engine.disconnect()
+            settle()
         }
     }
 
@@ -1022,7 +1140,7 @@ class VpnEngineFeaturesTest {
         for (url in listOf(a, b)) world.server(url).apply { alive = false; apiUp = false }
         val seen = states(engine)
         engine.connect()
-        settle(27_500)
+        settle(23_500)
         assertEquals(listOf("disconnected", "connecting"), shown(seen))
         settle(1_000)
         assertEquals("all_servers_down", engine.error?.code)
@@ -1036,10 +1154,10 @@ class VpnEngineFeaturesTest {
         world.whitelist()
         val seen = states(engine)
         engine.connect()
-        settle(6_000)
+        settle(5_000)
         world.networkType = NetworkType.WIFI
         engine.onNetworkChanged()
-        settle(9_000)
+        settle(6_500)
         assertEquals(listOf("disconnected", "connecting"), shown(seen))
         assertEquals(Status.CONNECTING, engine.status)
         // Here the servers can be reached; the next tunnel is through.
@@ -1055,7 +1173,7 @@ class VpnEngineFeaturesTest {
         client.connect()
         settle(10_000)
         assertEquals("whitelist", client.error?.code)
-        assertEquals(listOf(4_000L to "up a", 8_000L to "down"), other.tunnelSince(from))
+        assertEquals(listOf(0L to "up a", 7_000L to "down"), other.tunnelSince(from))
         other.server(a).alive = true
         client.onNetworkChanged()
         settle(100)
@@ -1098,7 +1216,8 @@ class VpnEngineFeaturesTest {
         engine.disconnect()
         settle(500)
         engine.connect()
-        settle(8_100)
+        // Nobody is known to answer now, so all are asked first, for 4 s.
+        settle(4_000 + 7_100)
         assertEquals("whitelist", engine.error?.code)
         assertEquals(3, world.siteRequests.size)
     }
@@ -1129,7 +1248,7 @@ class VpnEngineFeaturesTest {
         assertEquals(Step.SERVERS, engine.state.value.step)
         settle(5_000)
         assertEquals("whoever asks gets a real attempt", listOf("up"), world.ops)
-        settle(4_000)
+        settle(6_100)
         assertEquals("whitelist", engine.error?.code)
         assertEquals(listOf("up", "down"), world.ops)
         assertEquals("the sites are not asked again within a minute", emptyList<Any>(), world.siteRequests)

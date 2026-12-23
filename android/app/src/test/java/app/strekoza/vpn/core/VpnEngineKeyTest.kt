@@ -84,6 +84,8 @@ class VpnEngineKeyTest {
             "servers gone" to { whitelist(); sitesUp = (SiteCheck.RUSSIAN + SiteCheck.FOREIGN).toSet() },
             "tunnel port blocked" to { for (url in listOf(a, b)) server(url).alive = false },
             "mute after the handshake" to { muteAfterHandshake = true },
+            "white list behind a filter" to { whitelist(); pingsAnsweredByOthers = true },
+            "devices forgotten" to { for (url in listOf(a, b)) server(url).run { alive = false; onEnrolled = { alive = true } } },
         )
         // Before the first connection and after one, and whether or not a hold is wanted before the first.
         for ((name, trouble) in troubles) for (used in listOf(true, false)) {
@@ -93,6 +95,22 @@ class VpnEngineKeyTest {
             val engine = if (used) connected(world) else engine(world).also { it.setUiVisible(true) }
             if (used) world.trouble()
             if (!used && name == "mute after the handshake") continue
+            val idle = watch(engine, world, 10 * 60_000)
+            assertTrue("$name: $idle ms", idle <= 180_000)
+            engine.disconnect()
+            settle()
+        }
+        // And at a start that goes straight to the last server.
+        for ((name, trouble) in troubles) {
+            val world = world()
+            connected(world).disconnect()
+            settle(60_000)
+            world.processRestarted()
+            world.userDisconnected = false
+            world.trouble()
+            val engine = engine(world).also { it.setUiVisible(true) }
+            runCurrent()
+            assertEquals("$name: ${world.log}", listOf("up a"), world.log)
             val idle = watch(engine, world, 10 * 60_000)
             assertTrue("$name: $idle ms", idle <= 180_000)
             engine.disconnect()
@@ -132,6 +150,22 @@ class VpnEngineKeyTest {
         engine.setHoldOnBreak(false)
         settle(100)
         assertFalse(world.tunnelIsUp)
+        watch(engine, world, 60_000)
+    }
+
+    /** While the device is held an attempt goes on behind the error, and that is over with the hold. */
+    @Test
+    fun liftingTheHoldEndsAnAttemptBehindAnError() = runTest {
+        val world = world()
+        world.holdOnBreak = true
+        val engine = connected(world)
+        world.whitelist()
+        fun trying() = engine.state.value.servers.any { it.status == ServerStatus.ACTIVE }
+        while (engine.status != Status.ERROR || !world.tunnelIsUp || !trying()) settle(100)
+        engine.setHoldOnBreak(false)
+        settle(100)
+        assertFalse(world.tunnelIsUp)
+        assertEquals("whitelist", engine.state.value.error?.code)
         watch(engine, world, 60_000)
     }
 
@@ -193,6 +227,46 @@ class VpnEngineKeyTest {
             world.whitelist()
             settle(5 * 60_000)
             assertEquals("whitelist", engine.state.value.error?.code ?: "whitelist")
+        }
+    }
+
+    /** Repairs that never last are paused for minutes. That is about the path, and on the next network there is another one. */
+    @Test
+    fun aNewNetworkEndsThePauseBetweenRepairs() = runTest {
+        for (visible in listOf(true, false)) {
+            val world = world()
+            val engine = connected(world)
+            engine.setUiVisible(visible)
+            world.muteAfterHandshake = true
+            settle(20 * 60_000)
+            while (world.tunnelIsUp || engine.status != Status.ERROR) settle(100)
+            settle(5_000)
+            world.muteAfterHandshake = false
+            engine.onNetworkChanged()
+            settle(2_000)
+            assertEquals("$visible", Status.CONNECTED, engine.status)
+            engine.disconnect()
+            settle()
+        }
+    }
+
+    /** With the servers answering all along only an attempt shows that their tunnel port is open again. */
+    @Test
+    fun aConnectionIsBackMinutesAfterItsPortWasBlockedForAnHour() = runTest {
+        for (moment in listOf(0L, 100_000L, 200_000L)) {
+            val world = world()
+            val engine = connected(world)
+            engine.setUiVisible(false)
+            for (url in listOf(a, b)) world.server(url).alive = false
+            settle(60 * 60_000 + moment)
+            world.clearHistory()
+            // What that costs the other apps: they are cut off for as long as an attempt takes.
+            assertTrue(watch(engine, world, 60 * 60_000) <= 8 * 60_000)
+            world.fine()
+            settle(5 * 60_000)
+            assertEquals("$moment", Status.CONNECTED, engine.status)
+            engine.disconnect()
+            settle()
         }
     }
 

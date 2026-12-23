@@ -16,6 +16,9 @@ data class ServerDescription(
     val servers: List<String>,
 )
 
+/** The words a server is shown by, as it last chose them itself. */
+data class ServerLabel(val name: String?, val location: String?)
+
 /** Asks a server to describe itself; in production this is [InfoClient.probe]. */
 fun interface ServerProber {
     /** @throws VpnFailure when the server does not answer or cannot be used by this build */

@@ -19,6 +19,7 @@ import app.strekoza.vpn.core.EventLog
 import app.strekoza.vpn.core.InfoClient
 import app.strekoza.vpn.core.NetworkType
 import app.strekoza.vpn.core.Ping
+import app.strekoza.vpn.core.ServerLabel
 import app.strekoza.vpn.core.ServerRef
 import app.strekoza.vpn.core.SiteClient
 import app.strekoza.vpn.core.TcpPing
@@ -118,6 +119,8 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
     override var consentPrompted: Boolean by prefs::consentPrompted
     override var customServer: ServerRef? by prefs::customServer
     override var learnedServers: List<String> by prefs::learnedServers
+    override var serverLabels: Map<String, ServerLabel> by prefs::serverLabels
+    override var askServersAt: Long? by prefs::askServersAt
     override var pinnedServer: String? by prefs::pinnedServer
     override var lastServer: String? by prefs::lastServer
     override var adblock: Boolean by prefs::adblock

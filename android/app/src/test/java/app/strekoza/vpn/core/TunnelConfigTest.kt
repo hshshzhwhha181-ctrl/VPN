@@ -118,8 +118,6 @@ class TunnelConfigTest {
                 "h2=1678580771-1828181429",
                 "h3=1459572522-1563351361",
                 "h4=119074661-286572083",
-                // Not the server's: how soon this device repeats a handshake without an answer.
-                "rekey_timeout=2-5",
             ),
             config.`interface`.toAwgUserspaceString().trimEnd('\n').split('\n'),
         )
@@ -145,7 +143,7 @@ class TunnelConfigTest {
         // A padding of zero is the engine's default and is simply left out.
         assertEquals(
             listOf("jc=4", "jmin=24", "jmax=87", "s2=22", "h1=5", "h2=6", "h3=7", "h4=8", "i1=<b 0xc0ffee><t><r 16>", "i5=<rc 8><rd 4>"),
-            lines.drop(1).dropLast(1),
+            lines.drop(1),
         )
     }
 
@@ -155,7 +153,7 @@ class TunnelConfigTest {
         // up here as a line of its own.
         val known = setOf(
             "private_key", "jc", "jmin", "jmax", "s1", "s2", "s3", "s4", "h1", "h2", "h3", "h4", "i1", "i2", "i3", "i4", "i5",
-            "replace_peers", "public_key", "allowed_ip", "endpoint", "persistent_keepalive_interval", "preshared_key", "rekey_timeout",
+            "replace_peers", "public_key", "allowed_ip", "endpoint", "persistent_keepalive_interval", "preshared_key",
         )
         val body = Fixtures.response(awg = { for (i in 1..5) put("i$i", "<b 0x0$i><t>") }, server = { put("endpoint", "203.0.113.10:51820") })
         val text = TunnelConfig.build(identity, Fixtures.enrollment(body)).toAwgUserspaceString()

@@ -2,9 +2,11 @@ package app.strekoza.vpn.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.withContext
 import org.amnezia.awg.crypto.Key
 import org.amnezia.awg.crypto.KeyPair
 import org.junit.Assert.assertEquals
@@ -39,6 +41,9 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         /** How long a request takes and, for simplicity, what a ping reports. */
         var latencyMs = 20L
 
+        /** Real costs instead of [latencyMs]: a ping or a handshake is one round trip, a request over a new connection two. */
+        var rttMs: Long? = null
+
         /** The results of the next pings, where they are not all [latencyMs]. */
         val nextPings = ArrayDeque<Ping>()
         var probeFailure: VpnFailure? = null
@@ -54,6 +59,8 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
     override var consentPrompted = false
     override var customServer: ServerRef? = null
     override var learnedServers: List<String> = emptyList()
+    override var serverLabels: Map<String, ServerLabel> = emptyMap()
+    override var askServersAt: Long? = null
     override var pinnedServer: String? = null
     override var lastServer: String? = null
     override var adblock = false
@@ -158,6 +165,13 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
     /** While true the servers complete handshakes, the first one [handshakeDelayMs] after the tunnel comes up. */
     var serverAlive = true
     var handshakeDelayMs = 300L
+
+    /** The first message of every tunnel is lost, and the engine in it says it again after this long. */
+    var firstLostRetryMs: Long? = null
+
+    /** What starting and stopping the VPN service costs on a phone. */
+    var upCostMs = 0L
+    var downCostMs = 0L
     var enrollDelayMs = 50L
     var enrollFailure: VpnFailure? = null
     var onEnrolled: () -> Unit = {}
@@ -200,6 +214,7 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
 
     override suspend fun tunnelUp(identity: KeyPair, enrollment: Enrollment, options: TunnelOptions) {
         ops += "up"
+        if (upCostMs > 0) delay(upCostMs)
         note("up ${server(enrollment.serverUrl).label}")
         if (tunnelIsUp) violations += "tunnel for ${enrollment.serverUrl} brought up over a tunnel that was still up"
         upFailure?.let { throw it }
@@ -223,14 +238,18 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
             ops += "down"
             note("down")
         }
+        val cost = if (tunnelIsUp) downCostMs else 0
         tunnelIsUp = false
         upServer = null
+        // As on the phone, whoever is cancelled meanwhile still sees it through.
+        if (cost > 0) withContext(NonCancellable) { delay(cost) }
     }
 
     override suspend fun tunnelStats(serverKey: Key): TunnelStats? {
         if (!tunnelIsUp) return null
         val now = uptimeMs()
-        var handshakeDue = lastHandshake == null && now - upAt >= handshakeDelayMs
+        val firstDelayMs = server(upServer!!).rttMs?.plus(firstLostRetryMs ?: 0) ?: handshakeDelayMs
+        var handshakeDue = lastHandshake == null && now - upAt >= firstDelayMs
         val bytes = if (online) appTraffic * (now - countedUntil) / 1_000 else 0
         countedUntil = now
         if (bytes > 0) {
@@ -265,7 +284,7 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
     }
 
     /** Whether the active server and the path to it work right now. */
-    private val reachable: Boolean get() = online && serverAlive && server(upServer!!).alive && !(muteAfterHandshake && lastHandshake != null)
+    private val reachable: Boolean get() = online && serverAlive && upServer.let { it != null && server(it).alive } && !(muteAfterHandshake && lastHandshake != null)
 
     override fun poke(address: String) {
         pokes += uptimeMs() to address
@@ -290,6 +309,10 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         if (!server.apiUp) {
             delay(timeoutMs.toLong())
             return Ping.Silent
+        }
+        server.rttMs?.let {
+            delay(it)
+            return Ping.Answered(it)
         }
         delay(server.latencyMs / 4)
         return server.nextPings.removeFirstOrNull() ?: Ping.Answered(server.latencyMs)
@@ -346,7 +369,7 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
                 delay(ENROLL_GIVE_UP_MS)
                 throw VpnFailure(ErrorCode.NETWORK, retryable = true)
             }
-            delay(enrollDelayMs)
+            delay(server.rttMs?.times(2) ?: enrollDelayMs)
         } catch (e: CancellationException) {
             // A blocking HTTP call aborted by cancellation reports its own I/O error.
             if (failOnCancel) throw VpnFailure(ErrorCode.NETWORK, retryable = true) else throw e
@@ -381,7 +404,7 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         if (tunnelIsUp) violations += "probed $serverUrl through a tunnel"
         if (!online) throw VpnFailure(ErrorCode.NETWORK, retryable = true)
         if (!server.apiUp) awaitCancellation()
-        delay(server.latencyMs)
+        delay(server.rttMs?.times(2) ?: server.latencyMs)
         server.probeFailure?.let { throw it }
         return ServerDescription(server.name, server.location, server.advertised)
     }

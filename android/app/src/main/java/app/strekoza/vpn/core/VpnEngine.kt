@@ -2,6 +2,7 @@ package app.strekoza.vpn.core
 
 import app.strekoza.vpn.core.HandshakeMonitor.Health
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
@@ -24,6 +25,7 @@ import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -52,10 +54,19 @@ interface VpnPlatform {
     /** Servers learned from the fleet lists that known servers advertise. */
     var learnedServers: List<String>
 
+    /** What the servers were last called, by URL. A direct start does not ask them (see [VpnEngine]). */
+    var serverLabels: Map<String, ServerLabel>
+
+    /**
+     * When a connection should start by asking all servers again, epoch milliseconds: only they
+     * can tell of new servers, new names and a newer generation of the parameters.
+     */
+    var askServersAt: Long?
+
     /** The server the user pinned (manual selection), or null for automatic selection. */
     var pinnedServer: String?
 
-    /** The server of the last successful connection. */
+    /** The server of the last successful connection, or one that turned out to be much nearer since. */
     var lastServer: String?
 
     /** Whether the tunnel uses [AdBlockDns]. */
@@ -161,6 +172,11 @@ fun interface Enroller {
  * a probe of all of them; the fastest one that completes a handshake is used, and when it stops
  * working the client moves to the next. In manual mode only the pinned server is ever used.
  *
+ * Most connections go to the server of the last one, and asking everybody first would take longer
+ * than the connection itself. So a new session goes straight there (see [directServer]), looks for
+ * the others past the tunnel meanwhile, and asks only when that fails - or once a day, because
+ * nothing else tells of new servers.
+ *
  * One rule runs through all of it: nothing is asked of the network while a tunnel that may be
  * dead is up. Probes and enroll requests would be routed into it, so the tunnel goes down first.
  * Pings and the [SiteCheck] are the exceptions, because they are sent past the tunnel.
@@ -225,7 +241,17 @@ class VpnEngine(
     private var vainRounds = 0
     private var tunnelTried = false
 
+    /**
+     * Servers whose attempt ended with an explanation of what is wrong with this network, the last
+     * one at the end. Nobody blames them, but the next attempt is another one's: the network may let
+     * a tunnel to that one through, and with an attempt a round it would never be found out.
+     */
+    private val explainedAway = LinkedHashSet<String>()
+
     private var probedOnce = false
+
+    /** Servers the last hurried [probe] did not wait for. */
+    private var late: Set<String> = emptySet()
 
     /** Whether the last round of probes proved that this device can reach the internet at all. */
     private var heardFromServers = true
@@ -350,9 +376,19 @@ class VpnEngine(
     private fun watchPause() {
         pausing?.cancel()
         pausing = scope.launch {
+            val ownedSlot = platform.ownsVpnSlot()
             // The clock of delay() stands still while the device sleeps.
             while (true) delay(minOf(pauseLeftMs().takeIf { it > 0 } ?: break, PAUSE_CHECK_MS))
-            command { if (platform.pausedUntil != null) startSession(userInitiated = false) }
+            command {
+                if (platform.pausedUntil == null) return@command
+                if (ownedSlot && !platform.ownsVpnSlot()) {
+                    // The user went on with another VPN app, and coming back would throw that one out.
+                    platform.userDisconnected = true
+                    endPause()
+                } else {
+                    startSession(userInitiated = false)
+                }
+            }
         }
     }
 
@@ -577,7 +613,10 @@ class VpnEngine(
     /** A real network appeared or disappeared. */
     fun onNetworkChanged() {
         networkChanges.incrementAndGet()
-        scope.launch { vainRounds = 0 }
+        scope.launch {
+            vainRounds = 0
+            explainedAway.clear()
+        }
         signals.trySend(Signal.NETWORK)
         onNetworkDescribed()
     }
@@ -609,8 +648,8 @@ class VpnEngine(
 
     // ---- Known servers ------------------------------------------------------------------------
 
-    /** What this process has learned about one server. Nothing here outlives the process. */
-    private class ServerRecord {
+    /** What this process has learned about one server. Only the [label] outlives the process. */
+    private class ServerRecord(label: ServerLabel?) {
         val cooldown = Cooldown()
 
         /** Outcome of the last probe; null before the first one. */
@@ -638,8 +677,8 @@ class VpnEngine(
          * list: unlike [reachable] this includes the tests the user runs while connected.
          */
         var heard: Boolean? = null
-        var name: String? = null
-        var location: String? = null
+        var name: String? = label?.name
+        var location: String? = label?.location
         var endpoint: String? = null
 
         /** When the server last issued or confirmed this device's parameters. */
@@ -650,6 +689,12 @@ class VpnEngine(
 
         /** Why the server was last given up on; null after a successful connection. */
         var lastFailure: VpnFailure? = null
+
+        /**
+         * The last tunnel to it stayed silent although the internet was there. The server may have
+         * forgotten this device, whatever its API and its port say.
+         */
+        var mute = false
 
         /** When the server was last probed; [reachable] is only as good as this is recent. */
         var probedAtUptime: Long? = null
@@ -672,6 +717,9 @@ class VpnEngine(
 
         fun probedWithin(ms: Long, nowUptime: Long): Boolean = probedAtUptime.let { it != null && nowUptime - it <= ms }
 
+        /** Whether the server has just confirmed the parameters: asking for them again would change nothing. */
+        fun justEnrolled(nowUptime: Long): Boolean = enrolledAtUptime.let { it != null && nowUptime - it < FRESH_ENROLLMENT_MS }
+
         /** Fills in what no answer of this process has told: a stored enrollment may be old. */
         fun describe(enrollment: Enrollment) {
             name = name ?: enrollment.serverName
@@ -680,7 +728,13 @@ class VpnEngine(
         }
     }
 
-    private fun record(url: String): ServerRecord = records.getOrPut(url) { ServerRecord() }
+    private fun record(url: String): ServerRecord = records.getOrPut(url) { ServerRecord(platform.serverLabels[url]) }
+
+    /** Keeps what a server has just said about itself for the starts that do not ask. */
+    private fun keepLabels() {
+        val labels = knownServers().associate { server -> server.url to record(server.url).run { ServerLabel(name, location) } }
+        if (labels != platform.serverLabels) platform.serverLabels = labels
+    }
 
     /** The servers everything else is derived from: the user's own choice, else the baked-in list. */
     private fun rootServers(): List<ServerRef> = platform.customServer?.let(::listOf) ?: bakedServers
@@ -797,30 +851,62 @@ class VpnEngine(
      * further round), so that the very first connection can already choose among all of them.
      *
      * @param spare a server whose silence is not to be punished here because the caller judges it
+     * @param hurried somebody waits for a connection: once a server has answered, the others get as
+     *   long again, but not until they time out. Who is late is in [late] and not blamed. The round
+     *   that is made to learn about the servers has more patience with one that has no name yet.
      */
     private suspend fun probe(
         servers: List<ServerRef>,
         timeoutMs: Long = PROBE_TIMEOUT_MS,
         maxRounds: Int = MAX_PROBE_ROUNDS,
         spare: ServerRef? = null,
+        hurried: Boolean = false,
     ) {
         var pending = servers
         var rounds = 0
         var heard = false
+        var told = false
+        val everybody = servers.size == knownServers().size
+        val leastMs = if (platform.askServersAt != null && questionsDue() && servers.any { record(it.url).name == null }) LATE_STRANGER_MS else LATE_MS
+        late = emptySet()
         while (pending.isNotEmpty() && rounds++ < maxRounds) {
             val knownBefore = knownServers().mapTo(HashSet()) { it.url }
             dispatch(Event.StepChanged(Step.SERVERS))
+            val asked = pending
             val results = coroutineScope {
-                pending.map { server ->
+                val answered = CompletableDeferred<Long>()
+                val questions = asked.map { server ->
                     async {
                         val result = probeOne(server, timeoutMs)
-                        if (result is Probe.Answered) showAnswer(server, result)
+                        if (result is Probe.Answered) {
+                            showAnswer(server, result)
+                            answered.complete(result.answerMs)
+                        }
                         server to result
                     }
-                }.awaitAll()
+                }
+                if (hurried && asked.size > 1) {
+                    val impatient = launch {
+                        delay(maxOf(leastMs, answered.await()))
+                        questions.forEach { it.cancel() }
+                    }
+                    questions.joinAll()
+                    impatient.cancel()
+                    questions.filterNot { it.isCancelled }.awaitAll()
+                } else {
+                    questions.awaitAll()
+                }
+            }
+            val slow = asked.map { it.url } - results.mapTo(HashSet()) { it.first.url }
+            late = late + slow
+            for (url in slow) record(url).run {
+                reachable = false
+                answerMs = null
+                probedAtUptime = platform.uptimeMs()
             }
             dispatch(Event.StepChanged(null))
             val someoneAnswered = results.any { it.second is Probe.Answered }
+            told = told || someoneAnswered
             heard = heard || results.any { (_, result) -> result.provesInternet }
             val now = platform.uptimeMs()
             for ((server, result) in results) {
@@ -851,16 +937,27 @@ class VpnEngine(
         }
         probedOnce = true
         heardFromServers = heard
+        if (everybody) when {
+            told -> platform.askServersAt = platform.wallMs() + ASK_EVERY_MS
+            // Where the servers' web ports are blocked, only the tunnel gets through. Asking in vain
+            // takes seconds, so not every start should pay for that.
+            platform.online && questionsDue() -> platform.askServersAt = platform.wallMs() + ASK_AGAIN_MS
+        }
         publishServers()
     }
+
+    /** Also when somebody has turned back the clock: no time is set further ahead than [ASK_EVERY_MS]. */
+    private fun questionsDue(): Boolean = platform.askServersAt.let { it == null || it - platform.wallMs() !in 1..ASK_EVERY_MS }
 
     private fun showAnswer(server: ServerRef, answer: Probe.Answered) {
         val record = record(server.url)
         record.heard = true
+        explainedAway -= server.url
         // Without a figure there is no time of one: the server did answer.
         record.measured(answer.roundTripMs, answer.roundTripMs?.let { platform.wallMs() })
         answer.description.name?.let { record.name = it }
         answer.description.location?.let { record.location = it }
+        keepLabels()
         publishServers()
     }
 
@@ -872,7 +969,7 @@ class VpnEngine(
         var roundTripMs: Long? = null
         val ping = launch { bestPing(server) { roundTripMs = it } }
         val result = askServer(server, timeoutMs)
-        if (result is Probe.Answered) withTimeoutOrNull(PING_GRACE_MS) { ping.join() }
+        if (result is Probe.Answered && roundTripMs == null) withTimeoutOrNull(PING_GRACE_MS) { ping.join() }
         ping.cancel()
         if (result is Probe.Answered) Probe.Answered(result.description, result.answerMs, roundTripMs) else result
     }
@@ -970,7 +1067,7 @@ class VpnEngine(
     /**
      * Automatic selection: probes the servers worth probing and returns them in the order in
      * which they should be tried (see [ServerRanking.order]). Servers in a cooldown are neither
-     * probed nor tried, unless all of them are.
+     * probed nor tried, unless there is nobody else to try or the others are silent.
      *
      * [lastGood], the server that last carried this session, comes first unless it is being
      * avoided: the session may only have lost its network, and that is no reason to move. While
@@ -985,16 +1082,23 @@ class VpnEngine(
         val before = knownServers()
         val cooling = before.filter { record(it.url).cooldown.isActive(now) }.mapTo(HashSet()) { it.url }
         val candidates = if (cooling.size == before.size) before else before.filter { it.url !in cooling }
+        // A cooldown is there to prefer the others. If they are gone, waiting for its end helps nobody.
+        val asked = if (candidates.any { record(it.url).reachable != false }) candidates else before
         val answering = before.filter { record(it.url).reachable == true }.mapTo(HashSet()) { it.url }
-        if (!reuseProbes || !candidates.all { record(it.url).probedWithin(PROBE_REUSE_MS, now) }) probe(candidates)
+        // Nobody waits for a round that only looks. In a hurry a slow server would be there in one of
+        // them and gone in the next, and every return would pass for new hope.
+        val sparing = sparing()
+        if (!reuseProbes || !asked.all { record(it.url).probedWithin(PROBE_REUSE_MS, now) }) probe(asked, hurried = !sparing)
+        if (asked != candidates && candidates.none { record(it.url).reachable == true }) cooling.removeAll { record(it).reachable == true }
         val known = knownServers()
-        if (sparing() && known.none { record(it.url).reachable == true && it.url !in answering }) return emptyList()
+        if (sparing && known.none { record(it.url).reachable == true && it.url !in answering }) return emptyList()
         // Only the rounds that try something take turns.
         silentRounds = if (heardFromServers) 0 else silentRounds + 1
         val current = lastGood?.let { good -> known.firstOrNull { it.url == good.url } }
-        if (current != null && platform.online && waitingForInternet()) return listOf(current)
+        val hadTheirTurn = if (heardFromServers) emptyList() else explainedAway.toList()
+        if (current != null && current.url !in hadTheirTurn && platform.online && waitingForInternet()) return listOf(current)
         val ownKey = loadIdentity().publicKey.toBase64()
-        val order = ServerRanking.order(
+        fun order(cooling: Set<String>) = ServerRanking.order(
             known.map { server ->
                 val record = record(server.url)
                 ServerRanking.Candidate(
@@ -1008,8 +1112,14 @@ class VpnEngine(
             },
             platform.online,
         )
-        val ranked = order.mapNotNull { url -> known.firstOrNull { it.url == url } }
-        val stay = current != null && current in ranked && current.url !in cooling &&
+        var order = order(cooling)
+        if (order.isEmpty() && asked.size < before.size) {
+            // Nobody else is left to try, not even blindly.
+            probe(before - asked.toSet(), hurried = true)
+            order = order(cooling = emptySet())
+        }
+        val ranked = order.mapNotNull { url -> known.firstOrNull { it.url == url } }.sortedBy { hadTheirTurn.indexOf(it.url) }
+        val stay = current != null && current in ranked && current.url !in cooling && current.url !in hadTheirTurn &&
             (record(current.url).reachable == true || !heardFromServers)
         return if (stay) listOfNotNull(current) + (ranked - current) else ranked
     }
@@ -1028,6 +1138,9 @@ class VpnEngine(
      * the system shows its VPN key for a connection there is not. But [waiting] goes on for hours,
      * and the sites that do work, if only those of a white list, have to keep working. So the
      * attempts without any new hope get rarer; a new network starts them over, and so does the user.
+     *
+     * Where the servers answer everything but the tunnel, only an attempt can tell that this is over.
+     * Whoever was connected before takes the VPN for on, and should not have to do without for long.
      */
     private fun sparing(): Boolean {
         val reason = stranded.value
@@ -1036,6 +1149,7 @@ class VpnEngine(
         val pause = when {
             reason == WaitReason.WHITELIST -> UNSEEN_PAUSE_MAX_MS
             uiVisible -> minOf(unseenPause.delayMs(vainRounds - 1), SEEN_PAUSE_MAX_MS)
+            lastGood != null && heardFromServers -> minOf(unseenPause.delayMs(vainRounds - 1), BREAK_MAX_MS)
             else -> unseenPause.delayMs(vainRounds - 1)
         }
         return platform.uptimeMs() - tunnelUpAtUptime < pause
@@ -1090,6 +1204,8 @@ class VpnEngine(
             platform.learnedServers = emptyList()
             platform.pinnedServer = null
             platform.lastServer = null
+            platform.serverLabels = emptyMap()
+            platform.askServersAt = null
             enrollments.clear()
             records.clear()
             probedOnce = false
@@ -1118,12 +1234,13 @@ class VpnEngine(
         }
         // Whoever asks gets a real attempt.
         if (userInitiated) vainRounds = 0
-        // The session measures the servers itself, with nothing else in the way.
-        refresh?.cancelAndJoin()
-        while (signals.tryReceive().isSuccess) Unit
+        // The tap is answered first; ending a probe that hangs in a dead network may take a while.
         traffic.reset()
         fleeting = 0
         dispatch(Event.SessionStarted)
+        // The session measures the servers itself, with nothing else in the way.
+        refresh?.cancelAndJoin()
+        while (signals.tryReceive().isSuccess) Unit
         sessionActive.value = true
         session = scope.launch {
             try {
@@ -1193,6 +1310,7 @@ class VpnEngine(
                     lastGood = server
                     stranded.value = null
                     vainRounds = 0
+                    explainedAway.clear()
                     misleadingNetwork = null
                 })
                 // runServers returns only when the system revoked the VPN. Treat it like a manual
@@ -1224,8 +1342,10 @@ class VpnEngine(
                 stranded.value = if (held == null) WaitReason.of(code) else null
                 val wait = maxOf(backoff.delayMs(failures++), e.retryAfterMs)
                 // A server-imposed delay is honoured in full; everything else is retried as soon
-                // as a network shows up.
-                when (awaitRetry(wait, wakeOnNetwork = e.retryAfterMs == 0L, held = held)) {
+                // as a network shows up. That includes the pause after repairs that did not last:
+                // it is due to a path, and that is another one now.
+                val imposed = e.retryAfterMs > 0 && e.code != ErrorCode.NO_HANDSHAKE
+                when (awaitRetry(wait, wakeOnNetwork = !imposed, held = held)) {
                     Retry.REVOKED -> {
                         endRevoked()
                         return
@@ -1267,17 +1387,18 @@ class VpnEngine(
      * servers' web ports and still let a tunnel through; where it does that takes seconds, and
      * nothing is shown. Otherwise the attempt ends here, because an error on the screen and the
      * system's VPN key above it contradict each other. While [holding] the key is meant to stay, and
-     * the attempts go on behind the error.
+     * the attempts go on behind the error, unless the user lifts the hold in the middle of one.
      */
-    private suspend fun explainMeanwhile(server: ServerRef) {
+    private suspend fun explainMeanwhile(server: ServerRef, scout: Scout?) {
         val startedAt = platform.uptimeMs()
         val network = networkChanges.get()
         val record = record(server.url)
         val enrolledAt = record.enrolledAtUptime
-        // Automatic selection has just asked the servers. The pinned one was not asked (see
-        // [pinnedRound]), so that is made up for now, past the tunnel. Where that cannot be done
-        // its silence has to show first.
+        // Automatic selection has just asked the servers, or is looking for them right now. The
+        // pinned one was not asked (see [pinnedRound]), so that is made up for now, past the
+        // tunnel. Where that cannot be done its silence has to show first.
         if (pinnedServer() == null) {
+            scout?.done?.await()
             if (heardFromServers) return
         } else when (platform.pingServer(server.url, PING_TIMEOUT_MS)) {
             is Ping.Answered -> return
@@ -1285,15 +1406,31 @@ class VpnEngine(
             Ping.Unmeasured -> delay(PATIENCE_MS)
         }
         val reason = reasonForSilence() ?: return
-        // On a very slow network the sites do not answer in time either: there the tunnel gets all of it.
-        val patience = if (reason == ErrorCode.OFFLINE && platform.online && !holding) HANDSHAKE_WAIT_MS else PATIENCE_MS
+        val patience = when {
+            holding -> PATIENCE_MS
+            // On a very slow network the sites do not answer in time either, and once the reason has
+            // been read nobody is in a hurry to read it again: there the tunnel gets all of its time.
+            (reason == ErrorCode.OFFLINE && platform.online) || vainRounds > 0 -> HANDSHAKE_WAIT_MS
+            else -> ONE_LOSS_MS
+        }
         delay(patience - (platform.uptimeMs() - startedAt))
         // Neither the old network nor a server that has answered meanwhile is worth an explanation.
         if (network != networkChanges.get() || record.enrolledAtUptime != enrolledAt) return
         // For [explain], which should come to the same conclusion once the attempt is over.
         heardFromServers = false
-        if (!holding) throw VpnFailure(reason, retryable = true)
-        dispatch(Event.Failed(platform.errorText(reason).copy(retrying = true)))
+        if (holding) {
+            dispatch(Event.Failed(platform.errorText(reason).copy(retrying = true)))
+            if (alwaysOn) return
+            state.first { !it.holdOnBreak }
+            if (network != networkChanges.get()) return
+        }
+        throw explained(server, reason)
+    }
+
+    private fun explained(server: ServerRef, reason: ErrorCode): VpnFailure {
+        explainedAway -= server.url
+        explainedAway += server.url
+        return VpnFailure(reason, retryable = true)
     }
 
     /**
@@ -1371,24 +1508,37 @@ class VpnEngine(
     private suspend fun runServers(lastGood: ServerRef?, standing: ServerRef?, onConnected: (ServerRef) -> Unit) {
         var resumed = standing
         var switching = false
+        var direct = if (standing == null && lastGood == null) directServer() else null
+        var next: List<ServerRef>? = null
         while (true) {
-            val candidates = resumed?.let(::listOf)
+            val scout = direct?.let { Scout(alone = knownServers().size == 1) }
+            val candidates = (resumed ?: direct)?.let(::listOf)
+                ?: next
                 ?: pinnedServer()?.let { pinnedRound(it) }
                 ?: rankedServers(lastGood, reuseProbes = switching)
+            direct = null
+            next = null
             switching = false
             for (server in candidates) {
                 var wasConnected = false
                 try {
                     coroutineScope {
-                        val explaining = launch { if (resumed == null) explainMeanwhile(server) }
+                        val looking = launch {
+                            if (scout != null) lookAround(server, scout)
+                            else if (late.isNotEmpty()) pingServers(knownServers().filter { it.url in late })
+                        }
+                        val explaining = launch { if (resumed == null) explainMeanwhile(server, scout) }
                         try {
-                            runTunnel(server, adopt = resumed != null) {
+                            runTunnel(server, adopt = resumed != null, scout) {
                                 explaining.cancel()
                                 wasConnected = true
                                 onConnected(server)
+                                if (scout != null) preferNearer(scout)
                             }
                         } finally {
                             explaining.cancel()
+                            // A revocation must not wait for servers that do not answer.
+                            looking.cancel()
                         }
                     }
                     return
@@ -1400,6 +1550,10 @@ class VpnEngine(
                     platform.log("Server ${server.displayHost} failed: ${e.code.code}", e.cause)
                     // The old tunnel is gone before anything else is asked of the network.
                     tunnelDown()
+                    if (scout != null && !wasConnected) {
+                        next = afterDirect(server, scout, e)
+                        break
+                    }
                     noteFailure(server, e)
                     releaseActiveServer()
                     if (wasConnected && pinnedServer() == null) {
@@ -1418,8 +1572,174 @@ class VpnEngine(
                 }
             }
             resumed = null
-            if (!switching) throw exhausted(lastGood)
+            if (!switching && next == null && candidates.isNotEmpty()) next = latecomers().ifEmpty { null }
+            if (!switching && next == null) throw exhausted(lastGood)
         }
+    }
+
+    /**
+     * The servers that the last [probe] was in too much of a hurry to wait for and that could not be
+     * tried without their answer. Once the faster ones have failed, there is time to wait for it.
+     */
+    private suspend fun latecomers(): List<ServerRef> {
+        val ownKey = loadIdentity().publicKey.toBase64()
+        // Those that kept silent on a ping during the attempts are not late but gone.
+        val open = knownServers().filter { it.url in late && record(it.url).heard != false && enrollments.get(it.url, ownKey) == null }
+        late = emptySet()
+        if (pinnedServer() != null || !platform.online || open.isEmpty()) return emptyList()
+        val heard = heardFromServers
+        probe(open)
+        heardFromServers = heardFromServers || heard
+        return open.filter { record(it.url).reachable == true }.sortedBy { record(it.url).run { latencyMs ?: answerMs } }
+    }
+
+    /**
+     * The server a new session goes to without asking anybody first: this device holds parameters
+     * for it, and it either answered fastest a moment ago or carried the last connection. One round
+     * trip proves it. Null when there is a reason to ask before: manual mode (which does not ask
+     * anyway), no network, attempts that were in vain on this one, a server that is much faster but
+     * would have to be asked for parameters, or questions that have waited for a day.
+     */
+    private fun directServer(): ServerRef? {
+        if (pinnedServer() != null || !platform.online || vainRounds > 0 || questionsDue()) return null
+        val now = platform.uptimeMs()
+        val ownKey = loadIdentity().publicKey.toBase64()
+        val known = knownServers().filter { !record(it.url).unusable && !record(it.url).cooldown.isActive(now) }
+        val usable = known.filter { !record(it.url).mute && it.url !in explainedAway && enrollments.get(it.url, ownKey) != null }
+        val measured = known.filter { record(it.url).run { reachable == true && latencyMs != null && probedWithin(PROBE_VALID_MS, now) } }
+        val fastest = measured.minByOrNull { record(it.url).latencyMs!! }
+        if (fastest != null) {
+            val best = measured.filter { it in usable }.minByOrNull { record(it.url).latencyMs!! } ?: return null
+            return best.takeIf { record(it.url).latencyMs!! - record(fastest.url).latencyMs!! <= WORTH_A_MOVE_MS }
+        }
+        return usable.firstOrNull { it.url == platform.lastServer }
+            ?.takeUnless { record(it.url).run { reachable == false && probedWithin(PROBE_VALID_MS, now) } }
+    }
+
+    /**
+     * What the look past the tunnel has brought so far, during the attempt with a [directServer].
+     *
+     * @param alone there is no other server to go to
+     */
+    private class Scout(private val alone: Boolean) {
+        /** Round trips in milliseconds: to the server being tried, and to the nearest of those that could replace it. */
+        var own: Long? = null
+        var other: Long? = null
+
+        /** Nothing can be measured past the tunnel on this device. */
+        var blind = false
+        val done = CompletableDeferred<Unit>()
+
+        /** Whether [waitedMs] without a handshake is enough to try somebody else. */
+        fun outwaited(waitedMs: Long): Boolean {
+            val own = own
+            val other = other
+            return when {
+                // It is there, so a packet may have got lost: the engine sends the next one by itself.
+                own != null -> other != null && waitedMs >= SECOND_TRY_MS + 2 * own
+                // The way out works, and it is only this server that keeps silent.
+                other != null -> waitedMs >= maxOf(HURRY_MS, 3 * other)
+                blind -> !alone && waitedMs >= BLIND_MS
+                else -> false
+            }
+        }
+    }
+
+    /** One round trip to every known server, past the tunnel that is coming up. */
+    private suspend fun lookAround(tried: ServerRef, scout: Scout) = coroutineScope {
+        val since = platform.uptimeMs()
+        knownServers().map { server ->
+            launch {
+                val result = platform.pingServer(server.url, PING_TIMEOUT_MS)
+                val record = record(server.url)
+                val works = server.url == activeUrl && _state.value.status == Status.CONNECTED
+                when (result) {
+                    is Ping.Answered -> {
+                        record.measured(result.ms, platform.wallMs())
+                        record.heard = true
+                        record.reachable = true
+                        record.probedAtUptime = platform.uptimeMs()
+                        heardFromServers = true
+                        if (server.url == tried.url) scout.own = result.ms
+                        else if (!isAvoided(record)) scout.other = minOf(result.ms, scout.other ?: Long.MAX_VALUE)
+                    }
+                    Ping.Silent -> if (!works) {
+                        record.measured(null, platform.wallMs())
+                        record.heard = false
+                        record.reachable = false
+                        record.probedAtUptime = platform.uptimeMs()
+                    }
+                    Ping.Unmeasured -> scout.blind = true
+                }
+                publishServers()
+            }
+        }.joinAll()
+        val silence = knownServers().none { record(it.url).reachable == true }
+        if (!scout.blind && silence && _state.value.status != Status.CONNECTED) heardFromServers = false
+        scout.done.complete(Unit)
+        preferNearer(scout)
+        platform.log("Looked around in ${platform.uptimeMs() - since} ms")
+    }
+
+    /**
+     * The next start goes straight to the server of this connection. If the look around has found
+     * another one much nearer, better to that. Whichever of the two takes longer, connecting or
+     * looking, has the last word.
+     */
+    private fun preferNearer(scout: Scout) {
+        if (!scout.done.isCompleted || _state.value.status != Status.CONNECTED) return
+        val own = scout.own ?: return
+        val nearest = knownServers().filter { record(it.url).run { reachable == true && latencyMs != null && !isAvoided(this) } }
+            .minByOrNull { record(it.url).latencyMs!! } ?: return
+        if (own - record(nearest.url).latencyMs!! > WORTH_A_MOVE_MS) platform.lastServer = nearest.url
+    }
+
+    /** Whether there is a reason not to leave another server for the one of [record]. */
+    private fun isAvoided(record: ServerRecord): Boolean =
+        record.unusable || record.mute || record.cooldown.isActive(platform.uptimeMs())
+
+    /** Who has not answered by the time [tried] is given up on counts as silent for the next choice, and so does that one. */
+    private fun settleScout(tried: ServerRef) {
+        val now = platform.uptimeMs()
+        for (server in knownServers()) record(server.url).let {
+            if (server.url == tried.url || !it.probedWithin(PROBE_REUSE_MS, now)) {
+                it.reachable = false
+                it.probedAtUptime = now
+            }
+        }
+    }
+
+    /**
+     * Whom to try once the attempt with the [directServer] has come to nothing.
+     *
+     * One whose port is silent as well is down, and the look past the tunnel has already told who
+     * is not. A port that answers says less: the server may have forgotten this device or speak a
+     * newer generation of the parameters, or it is not the server that answers but a filter that
+     * takes every connection. Then all of them are asked. The others come first, because the server
+     * itself had its chance; it gets another one with new parameters.
+     */
+    private suspend fun afterDirect(server: ServerRef, scout: Scout, failure: VpnFailure): List<ServerRef> {
+        releaseActiveServer()
+        val record = record(server.url)
+        record.lastFailure = failure
+        if (failure.code == ErrorCode.NO_HANDSHAKE && scout.own == null && !scout.blind) {
+            settleScout(server)
+        } else {
+            val now = platform.uptimeMs()
+            probe(knownServers().filterNot { record(it.url).cooldown.isActive(now) }, hurried = true, spare = server)
+            // One tunnel has had its time already, and the next would fare no better.
+            if (!heardFromServers) reasonForSilence()?.let { throw explained(server, it) }
+        }
+        val again = record.reachable == true && !record.justEnrolled(platform.uptimeMs())
+        val othersAnswer = knownServers().any { it != server && record(it.url).reachable == true }
+        if (again && !othersAnswer) {
+            record.mute = true
+        } else {
+            // An answer that rules the server out for good is the better reason.
+            noteFailure(server, record.lastFailure?.takeIf { !it.retryable } ?: failure)
+        }
+        val (answering, silent) = rankedServers(lastGood = null, reuseProbes = true).filter { it != server }.partition { record(it.url).reachable == true }
+        return answering + listOfNotNull(server.takeIf { again }) + silent
     }
 
     private fun noteFailure(server: ServerRef, failure: VpnFailure) {
@@ -1427,6 +1747,7 @@ class VpnEngine(
         record.lastFailure = failure
         // Without internet the failure says nothing about the server.
         if (!platform.online || !heardFromServers) return
+        if (failure.code == ErrorCode.NO_HANDSHAKE) record.mute = true
         val now = platform.uptimeMs()
         if (failure.code == ErrorCode.RATE_LIMITED) record.cooldown.holdOff(now, failure.retryAfterMs)
         else record.cooldown.fail(now)
@@ -1477,7 +1798,8 @@ class VpnEngine(
      * port is filtered. Every (re)start of the tunnel therefore gets some seconds to produce one,
      * and what happens when it does not depends on how the tunnel got there:
      *  - first start with stored parameters: the server may have forgotten this device, so the
-     *    parameters are requested again, once;
+     *    parameters are requested again, once, and rather soon if its API is known to answer. If the
+     *    last tunnel to it stayed silent as well, that comes first;
      *  - first start with parameters the server issued moments ago: the server is given up on;
      *  - a connected tunnel that went silent ([PathMonitor], with the age of the handshake as a
      *    safety net): the servers are asked outside of it who is there at all. If only the others
@@ -1485,15 +1807,19 @@ class VpnEngine(
      *    API answers - set up with parameters requested anew, and then the server is given up on.
      *
      * @param adopt the tunnel to this server is up already: watch it instead of starting one
+     * @param scout this is an attempt with a [directServer]: tells whether the first handshake is
+     *   worth waiting for any longer, and if not, [afterDirect] decides what follows
      */
-    private suspend fun runTunnel(server: ServerRef, adopt: Boolean, onConnected: () -> Unit) {
+    private suspend fun runTunnel(server: ServerRef, adopt: Boolean, scout: Scout?, onConnected: () -> Unit) {
         val keys = loadIdentity()
         val record = record(server.url)
         activeUrl = server.url
         dispatch(Event.ActiveServer(describe(server.url)))
         publishServers()
 
-        var enrollment = enrollments.get(server.url, keys.publicKey.toBase64()) ?: enroll(server, keys)
+        val stored = enrollments.get(server.url, keys.publicKey.toBase64())
+        val renewing = stored != null && !adopt && record.mute && record.reachable == true && !record.justEnrolled(platform.uptimeMs())
+        var enrollment = if (stored == null) enroll(server, keys) else if (renewing) renew(server, keys, stored) else stored
         showEnrolled(enrollment)
         if (adopt && tunnelIsUp) signals.trySend(Signal.POKE) else tunnelUp(keys, enrollment)
 
@@ -1588,6 +1914,7 @@ class VpnEngine(
                     observePath(now)
                     record.cooldown.clear()
                     record.lastFailure = null
+                    record.mute = false
                     record.reachable = true
                     record.heard = true
                     heardFromServers = true
@@ -1598,11 +1925,15 @@ class VpnEngine(
                     onConnected()
                     continue
                 }
-                if (now < deadline) continue
-                val enrolledAt = record.enrolledAtUptime
-                val justEnrolled = enrolledAt != null && now - enrolledAt < FRESH_ENROLLMENT_MS
-                val apiSilent = record.reachable == false && record.probedWithin(PROBE_VALID_MS, now)
+                val justEnrolled = renewing || record.justEnrolled(now)
+                val recently = record.probedWithin(PROBE_VALID_MS, now)
+                val apiSilent = record.reachable == false && recently
+                val waitedMs = HANDSHAKE_WAIT_MS - (deadline - now)
+                val outwaited = phase == Phase.FIRST_HANDSHAKE && (scout?.outwaited(waitedMs) == true ||
+                    (record.reachable == true && recently && !justEnrolled && waitedMs >= SECOND_TRY_MS + 2 * (record.latencyMs ?: 0)))
+                if (now < deadline && !outwaited) continue
                 when {
+                    phase == Phase.FIRST_HANDSHAKE && scout != null -> throw VpnFailure(ErrorCode.NO_HANDSHAKE, retryable = true)
                     // The network went away in the middle of a repair: nothing can be concluded
                     // about the server. The tunnel stays up and the wait goes on.
                     everConnected && !platform.online -> {
@@ -1762,6 +2093,7 @@ class VpnEngine(
      * path is in question and there is a network to judge it by.
      */
     private fun pollIntervalMs(path: PathMonitor): Long = when {
+        _state.value.status != Status.CONNECTED && platform.uptimeMs() - tunnelUpAtUptime < FIRST_POLL_WINDOW_MS -> FIRST_POLL_MS
         _state.value.status != Status.CONNECTED && platform.uptimeMs() - tunnelUpAtUptime < FAST_POLL_WINDOW_MS -> FAST_POLL_MS
         uiVisible || path.busy || path.suspicious -> VISIBLE_POLL_MS
         _state.value.status != Status.CONNECTED && platform.online -> VISIBLE_POLL_MS
@@ -1810,6 +2142,7 @@ class VpnEngine(
         enrollments.put(enrollment)
         enrollment.serverName?.let { record.name = it }
         enrollment.serverLocation?.let { record.location = it }
+        keepLabels()
         record.enrolledAtUptime = platform.uptimeMs()
         heardFromServers = true
         return enrollment
@@ -1837,6 +2170,18 @@ class VpnEngine(
         }
         tunnelUp(keys, updated)
         return updated
+    }
+
+    /**
+     * Parameters for a tunnel that is not up yet, in place of [stored] ones that got no answer the
+     * last time. Whatever else keeps the server from giving any, the stored ones deserve a try.
+     */
+    private suspend fun renew(server: ServerRef, keys: KeyPair, stored: Enrollment): Enrollment = try {
+        withTimeoutOrNull(REENROLL_TIMEOUT_MS) { enroll(server, keys) } ?: stored
+    } catch (e: VpnFailure) {
+        currentCoroutineContext().ensureActive()
+        if (e.code == ErrorCode.UPDATE_REQUIRED || e.code == ErrorCode.SERVER_KEY_MISMATCH) throw e
+        stored
     }
 
     private suspend fun restartTunnel(keys: KeyPair, enrollment: Enrollment) {
@@ -1910,10 +2255,25 @@ class VpnEngine(
 
         private const val HTTPS = "https://"
 
-        private const val FAST_POLL_MS = 500L
+        /** Right after the tunnel came up: the user is waiting for exactly this. */
+        private const val FIRST_POLL_MS = 50L
+        private const val FIRST_POLL_WINDOW_MS = 5_000L
+        private const val FAST_POLL_MS = 250L
         private const val FAST_POLL_WINDOW_MS = 20_000L
         private const val VISIBLE_POLL_MS = 2_000L
         private const val BACKGROUND_POLL_MS = 10_000L
+
+        /** See [Scout.outwaited]. The engine in the tunnel repeats a lost first message after five seconds. */
+        private const val HURRY_MS = 1_500L
+        private const val SECOND_TRY_MS = 5_500L
+        private const val BLIND_MS = 4_000L
+
+        /** A server that is nearer by less than this is not worth asking for new parameters. */
+        private const val WORTH_A_MOVE_MS = 60L
+
+        /** How long the servers are not asked again before a start; see [VpnPlatform.askServersAt]. */
+        private const val ASK_EVERY_MS = 24 * 60 * 60_000L
+        private const val ASK_AGAIN_MS = 60 * 60_000L
 
         private const val PROBE_TIMEOUT_MS = 4_000L
         private const val MAX_PROBE_ROUNDS = 3
@@ -1925,6 +2285,10 @@ class VpnEngine(
         /** Enough for one lost packet, which the system sends again after a second. */
         private const val PING_TIMEOUT_MS = 3_000
 
+        /** The least a server gets after the first one has answered. */
+        private const val LATE_MS = 400L
+        private const val LATE_STRANGER_MS = 1_500L
+
         /** How much longer a probe may take because the round trip is not measured yet. */
         private const val PING_GRACE_MS = 300L
         private const val LIVE_PING_EVERY_MS = 2_000L
@@ -1935,6 +2299,9 @@ class VpnEngine(
 
         /** How long a tunnel gets for its first handshake before the user reads why there is none. */
         private const val PATIENCE_MS = 4_000L
+
+        /** The same where the attempt ends with that: the engine in the tunnel repeats a lost first message after five seconds. */
+        private const val ONE_LOSS_MS = 7_000L
 
         /** How long the user has to leave the list of applications alone before it is applied. */
         private const val CHOOSING_MS = 1_500L
@@ -1984,11 +2351,15 @@ class VpnEngine(
         /** The longest time between two attempts that interrupt the other apps while the client waits in the background. */
         private const val UNSEEN_PAUSE_MAX_MS = 10 * 60_000L
 
+        /** The same while the user is looking and the servers answer everything but the tunnel. */
+        private const val SEEN_PAUSE_MAX_MS = 2 * 60_000L
+
+        /** The same in the background, where a connection has worked before. */
+        private const val BREAK_MAX_MS = 4 * 60_000L
+
         /** The longest [pause], and how often its end is looked for. */
         private const val MAX_PAUSE_MS = 60 * 60_000L
         private const val PAUSE_CHECK_MS = 15_000L
-        /** The same while the user is looking and the servers answer everything but the tunnel. */
-        private const val SEEN_PAUSE_MAX_MS = 2 * 60_000L
 
         /** How often a wait without a tunnel looks whether a silent server can be reached again. */
         private const val LOOK_VISIBLE_MS = 5_000L

@@ -3,6 +3,7 @@ package app.strekoza.vpn
 import android.content.Context
 import androidx.core.content.edit
 import app.strekoza.vpn.core.BypassApps
+import app.strekoza.vpn.core.ServerLabel
 import app.strekoza.vpn.core.ServerRef
 
 /** Non-secret settings. Secrets (identity key, enrollments) live in [SecretStore]. */
@@ -36,12 +37,24 @@ class Prefs(context: Context) {
         get() = prefs.getString(KEY_LEARNED_SERVERS, null).orEmpty().lines().filter { it.isNotBlank() }
         set(value) = prefs.edit { putString(KEY_LEARNED_SERVERS, value.joinToString("\n")) }
 
+    /** What the servers call themselves, one per line; no label contains a control character. */
+    var serverLabels: Map<String, ServerLabel>
+        get() = prefs.getString(KEY_SERVER_LABELS, null).orEmpty().lines().map { it.split('\t') }.filter { it.size == 3 }
+            .associate { (url, name, location) -> url to ServerLabel(name.ifEmpty { null }, location.ifEmpty { null }) }
+        set(value) = prefs.edit {
+            putString(KEY_SERVER_LABELS, value.entries.joinToString("\n") { (url, label) -> "$url\t${label.name.orEmpty()}\t${label.location.orEmpty()}" })
+        }
+
+    var askServersAt: Long?
+        get() = prefs.getLong(KEY_ASK_SERVERS_AT, 0).takeIf { it > 0 }
+        set(value) = prefs.edit { if (value == null) remove(KEY_ASK_SERVERS_AT) else putLong(KEY_ASK_SERVERS_AT, value) }
+
     /** The server the user pinned in the server list; null means automatic selection. */
     var pinnedServer: String?
         get() = prefs.getString(KEY_PINNED_SERVER, null)
         set(value) = prefs.edit { putString(KEY_PINNED_SERVER, value) }
 
-    /** The server of the last successful connection, shown while disconnected. */
+    /** Where the next automatic connection goes first, shown while disconnected. */
     var lastServer: String?
         get() = prefs.getString(KEY_LAST_SERVER, null)
         set(value) = prefs.edit { putString(KEY_LAST_SERVER, value) }
@@ -79,6 +92,8 @@ class Prefs(context: Context) {
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_ENROLL_KEY = "enroll_key"
         private const val KEY_LEARNED_SERVERS = "learned_servers"
+        private const val KEY_SERVER_LABELS = "server_labels"
+        private const val KEY_ASK_SERVERS_AT = "ask_servers_at"
         private const val KEY_PINNED_SERVER = "pinned_server"
         private const val KEY_LAST_SERVER = "last_server"
         private const val KEY_ADBLOCK = "adblock"
