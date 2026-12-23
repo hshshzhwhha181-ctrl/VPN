@@ -1,5 +1,7 @@
 package app.strekoza.vpn
 
+import android.os.Build
+import android.view.HapticFeedbackConstants
 import android.webkit.JavascriptInterface
 import app.strekoza.vpn.core.BypassApps
 import app.strekoza.vpn.core.VpnEngine
@@ -80,10 +82,33 @@ class WebBridge(private val activity: MainActivity, private val vpn: VpnEngine) 
         activity.runOnUiThread { activity.addTile() }
     }
 
+    /** Puts the diagnostic report on the clipboard; see [Report]. */
+    @JavascriptInterface
+    fun copyReport() {
+        activity.runOnUiThread { activity.copyReport() }
+    }
+
+    @JavascriptInterface
+    fun openVpnSettings() {
+        activity.runOnUiThread { activity.openVpnSettings() }
+    }
+
     @JavascriptInterface
     fun openExternal(url: String?) {
         val target = url?.takeIf { it.length <= MAX_INPUT } ?: return
         activity.runOnUiThread { activity.openExternal(target) }
+    }
+
+    /** A short knock under the finger; the phone's own setting may silence it. */
+    @JavascriptInterface
+    fun haptic(kind: String?) {
+        val effect = when {
+            kind == "tap" -> HapticFeedbackConstants.VIRTUAL_KEY
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> HapticFeedbackConstants.LONG_PRESS
+            kind == "on" -> HapticFeedbackConstants.CONFIRM
+            else -> HapticFeedbackConstants.REJECT
+        }
+        activity.runOnUiThread { activity.haptic(effect) }
     }
 
     companion object {

@@ -1,9 +1,10 @@
 /*
  * Strekoza VPN - what happens around the power button: the light of the ring and the
- * grid (web/shared/neon.js), the drone (web/shared/drone.js) and the parallax. The
- * screen works without any of it. Plain script, ES2017 max. Load before app.js.
+ * grid (web/shared/neon.js), the flag behind the headline (banner.js), the drone
+ * (web/shared/drone.js) and the parallax. The screen works without any of it. Plain
+ * script, ES2017 max. Load before app.js.
  *
- * var scene = Strekoza.Scene.create({ backdrop, far, near, stage, dial, button, pad })
+ * var scene = Strekoza.Scene.create({ backdrop, far, near, head, emblem, stage, dial, button, pad })
  *   backdrop, far, near   full-screen layers: under the page, under it but above the
  *                         backdrop, above the page; the drone flies through the last two
  *   stage, dial, button, pad   the box the scene has, the round dial in it, its button
@@ -30,6 +31,8 @@
   var RING = 0.302;
   var DRONE = 0.31;
   var ORBIT = 0.475;
+  // The part of the flag's picture that is not empty: height, width, middle from above
+  var SIGN = { height: 0.8, width: 1, middle: 0.485 };
 
   var MOODS = {
     setup: 'calm', permission: 'calm', connecting: 'active', connected: 'calm',
@@ -40,10 +43,17 @@
     var neon = Strekoza.Neon.create(nodes.backdrop, {
       mood: 'standby',
       cipher: true,
-      onLight: function (on) { doc.body.classList.toggle('no-neon', !on); }
+      onLight: function (on) {
+        doc.body.classList.toggle('no-neon', !on);
+        if (banner) {
+          banner.spare(!on);
+        }
+      }
     });
     var backdrop = neon ? null : Strekoza.Backdrop.create(nodes.backdrop);
     doc.body.classList.toggle('no-neon', !neon);
+    // Before the drone: it flies in front of the cloth
+    var banner = Strekoza.Banner ? Strekoza.Banner.create(nodes.far) : null;
     var drone = Strekoza.Drone.create(nodes.near, {
       size: 96,
       behind: nodes.far,
@@ -54,6 +64,25 @@
     var trickCount = 0;
     var queued = false;
     var flown = null;        // the geometry the present flight was planned with
+
+    // The flag hangs from the upper edge of the screen down to the button and dissolves
+    // there; its picture takes the place that the page keeps free above the headline.
+    // On a wide screen it dissolves towards the button on the right as well.
+    function cloth() {
+      var head = nodes.head.getBoundingClientRect();
+      var free = nodes.emblem.getBoundingClientRect();
+      var wide = head.right < global.innerWidth * 0.75;
+      var size = Math.min(free.height / SIGN.height, free.width / SIGN.width);
+      return {
+        width: Math.round(wide ? Math.min(global.innerWidth, head.right + 260) : global.innerWidth),
+        height: Math.max(1, Math.round(head.bottom + (wide ? 150 : 74))),
+        fade: wide ? 220 : 104,
+        side: wide ? 420 : 0,
+        x: free.left + free.width / 2,
+        y: free.top + free.height / 2 + (0.5 - SIGN.middle) * size,
+        size: head.bottom > 0 && free.height > 24 ? size : 0
+      };
+    }
 
     function geometry() {
       var stage = nodes.stage.getBoundingClientRect();
@@ -86,11 +115,17 @@
       } else {
         backdrop.setMood(name);
       }
+      if (banner) {
+        banner.setMood(name);
+      }
     }
 
     function burst(first, second) {
       if (neon) {
         neon.wave(first, 1);
+        if (banner) {
+          banner.gust(1);
+        }
         global.setTimeout(function () { neon.wave(second, 0.75); }, 150);
       }
     }
@@ -205,6 +240,9 @@
       } else {
         backdrop.setFocus(g.centre.x, g.centre.y);
       }
+      if (banner) {
+        banner.place(cloth());
+      }
     }
 
     function show(key) {
@@ -318,6 +356,9 @@
       press: function () {
         if (neon) {
           neon.wave(shown === 'connected' || shown === 'connecting' ? 1 : 0, 0.6);
+        }
+        if (banner) {
+          banner.gust(0.7);
         }
       },
       ping: function () {

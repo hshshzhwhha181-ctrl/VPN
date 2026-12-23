@@ -405,6 +405,60 @@
     };
   }
 
+  /* ---- The last tap on the button ---------------------------------------------------
+     A tap is answered at once. Until the native has followed the screen shows what the
+     person asked for; a native that does not follow in time gets the last word.        */
+
+  var WISH_LASTS_MS = 1500;
+  var STEADY_MS = 700;           // a second touch this soon after a change is no new wish
+
+  function isOn(state) {
+    return state.status === 'connected' || state.status === 'connecting';
+  }
+
+  function createWish() {
+    var wish = null;             // { on, until }
+    var meaning = null;          // what the button shows: true = on
+    var changedAt = 0;
+
+    return {
+      LASTS_MS: WISH_LASTS_MS,
+      // Called for a tap. Returns true (on) or false (off), or null for a tap to ignore:
+      // the button changed its meaning under the finger or the finger trembled.
+      ask: function () {
+        var now = Date.now();
+        if (meaning === null || now - changedAt < STEADY_MS) {
+          return null;
+        }
+        wish = { on: !meaning, until: now + WISH_LASTS_MS };
+        return wish.on;
+      },
+      // For an attempt asked for with another button
+      on: function () {
+        wish = { on: true, until: Date.now() + WISH_LASTS_MS };
+      },
+      drop: function () {
+        wish = null;
+      },
+      // The state to put on screen
+      show: function (state) {
+        if (wish && (Date.now() > wish.until || state.status === 'setup' || state.status === 'permission' ||
+            (wish.on ? isOn(state) : !isOn(state)))) {
+          wish = null;
+        }
+        var shown = !wish ? state : Object.assign({}, state, {
+          status: wish.on ? 'connecting' : 'disconnecting',
+          step: null, error: null, connectedSince: null, pingMs: null, pingAt: null
+        });
+        if (isOn(shown) !== meaning) {
+          changedAt = meaning === null ? 0 : Date.now();
+          meaning = isOn(shown);
+        }
+        return shown;
+      }
+    };
+  }
+
   /* ---- Live ping ------------------------------------------------------------------ */
 
   // The last samples of the tunnel in use, null for one without an answer.
@@ -496,6 +550,7 @@
     seen: seen,
     whitelistAdvice: whitelistAdvice,
     createAttempts: createAttempts,
+    createWish: createWish,
     createPingLog: createPingLog,
     sparkline: sparkline
   };

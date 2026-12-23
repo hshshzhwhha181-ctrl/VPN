@@ -290,6 +290,50 @@ test('attempts: only what lasts is kept, and only on the same network', () => {
   assert.equal(after({ code: 'all_servers_down', retrying: true }, 'wifi', 'wifi'), 'connecting');
 });
 
+test('a tap on the button is answered at once, a trembling finger is not a second one', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1e12 });
+  const wish = Model.createWish();
+  const off = state({ status: 'disconnected' });
+  const connecting = state({ status: 'connecting' });
+  const connected = state({ status: 'connected', connectedSince: 1 });
+  assert.equal(wish.ask(), null);                       // nothing on screen yet
+  assert.equal(wish.show(off), off);
+  assert.equal(wish.ask(), true);
+  assert.equal(wish.show(off).status, 'connecting');    // the native has not heard of it yet
+  t.mock.timers.tick(300);
+  assert.equal(wish.ask(), null);
+  assert.equal(wish.show(connecting), connecting);
+  t.mock.timers.tick(500);
+  assert.equal(wish.show(connected), connected);
+  assert.equal(wish.ask(), false);                      // connecting -> connected is no change of meaning
+  assert.deepEqual([wish.show(connected).status, wish.show(connected).connectedSince], ['disconnecting', null]);
+  // back on while the old tunnel is still going down: nothing is lost
+  t.mock.timers.tick(800);
+  const leaving = state({ status: 'disconnecting' });
+  assert.equal(wish.show(leaving), leaving);
+  assert.equal(wish.ask(), true);
+  assert.equal(wish.show(leaving).status, 'connecting');
+  assert.equal(wish.show(off).status, 'connecting');
+  assert.equal(wish.show(connecting), connecting);
+});
+
+test('a wish that nobody follows gives way to the truth', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1e12 });
+  const wish = Model.createWish();
+  const error = state({ status: 'error', error: { code: 'offline', retrying: true } });
+  wish.show(error);
+  assert.equal(wish.ask(), true);
+  assert.deepEqual([wish.show(error).status, wish.show(error).error], ['connecting', null]);
+  t.mock.timers.tick(wish.LASTS_MS + 1);
+  assert.equal(wish.show(error), error);
+  // the button is another one now: it changed under the finger
+  assert.equal(wish.ask(), null);
+  t.mock.timers.tick(800);
+  assert.equal(wish.ask(), true);
+  const permission = state({ status: 'permission' });
+  assert.equal(wish.show(permission), permission);
+});
+
 test('say: the white list names the operator on mobile only, the network everywhere else', () => {
   const mobile = say({ status: 'error', error: { code: 'whitelist', retrying: true }, networkType: 'cellular' });
   assert.deepEqual([mobile.a, mobile.b, mobile.help], ['Белый список.', 'Оператор закрыл путь.', true]);

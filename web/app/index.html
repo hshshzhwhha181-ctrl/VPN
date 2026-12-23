@@ -22,17 +22,14 @@
       <div class="brand">
         <svg class="icon brand__glyph" aria-hidden="true" focusable="false"><use href="#sz-brand"></use></svg>
         <span class="brand__name">Стрекоза <span class="brand__vpn">VPN</span></span>
+        <span class="brand__note num" id="version"></span>
       </div>
-      <span class="chip top__demo" id="demo-chip" hidden>Демо</span>
-      <span class="top__version num" id="version"></span>
-      <button class="btn btn--ghost btn--icon top__settings" id="open-settings" type="button" aria-label="Настройки" aria-haspopup="dialog">
-        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-gear"></use></svg>
-      </button>
+      <span class="chip top__chip" id="status-chip"><span class="chip__dot"></span><span id="status-chip-text">Отключено</span></span>
     </header>
 
     <main class="main" id="main">
-      <section class="head" aria-labelledby="headline">
-        <span class="chip" id="status-chip"><span class="chip__dot"></span><span id="status-chip-text">Отключено</span></span>
+      <section class="head" id="head" aria-labelledby="headline">
+        <div class="emblem" id="emblem"></div>
         <h1 class="headline" id="headline">
           <span class="headline__a" id="headline-a" data-text="Не защищён.">Не защищён.</span>
           <span class="headline__b" id="headline-b" data-text="Один тап.">Один тап.</span>
@@ -63,26 +60,7 @@
 
       <section class="deck">
         <div class="view view--tele" id="view-tele">
-          <button class="route" id="open-servers" type="button" aria-haspopup="dialog">
-            <span class="flag" id="route-flag"></span>
-            <span class="sr-only">Маршрут:</span>
-            <span class="route__place">
-              <span class="route__top">
-                <span class="route__title" id="route-title">—</span>
-                <span class="route__mode" id="route-mode" hidden>Авто</span>
-              </span>
-              <span class="route__sub" id="route-sub"></span>
-            </span>
-            <span class="route__ping" id="route-ping">
-              <span class="ms num" id="route-ms"></span>
-              <svg class="spark" id="spark" viewBox="0 0 64 18" width="64" height="18" aria-hidden="true" focusable="false">
-                <path class="spark__base" id="spark-base" d=""></path>
-                <path class="spark__line" id="spark-line" d=""></path>
-                <circle class="spark__dot" id="spark-dot" r="2"></circle>
-              </svg>
-            </span>
-            <svg class="icon route__chevron" aria-hidden="true" focusable="false"><use href="#sz-chevron-right"></use></svg>
-          </button>
+          <div class="picks" id="picks" role="radiogroup" aria-label="Сервер"></div>
 
           <div class="act" id="act" hidden>
             <p class="act__line" id="act-line"><span class="act__dot"></span><span>Проверяю сам. Подключусь, когда откроют.</span></p>
@@ -128,50 +106,78 @@
   </div>
 
   <div class="app__layer app__near" id="near"></div>
+
+  <nav class="tabs" id="tabs" aria-label="Разделы">
+    <button class="tab" type="button" data-page="home" aria-current="page">
+      <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-home"></use></svg>
+      Главная
+    </button>
+    <button class="tab" type="button" data-page="servers" aria-controls="servers-page">
+      <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-server"></use></svg>
+      Серверы
+    </button>
+    <button class="tab" type="button" data-page="settings" aria-controls="settings-page">
+      <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-gear"></use></svg>
+      Настройки
+    </button>
+  </nav>
+
   <div class="sr-only" id="announcer" role="status" aria-live="polite"></div>
 
-  <div class="scrim" id="scrim"></div>
-  <section class="sheet settings" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" tabindex="-1">
-    <div class="sheet__handle"></div>
-    <header class="sheet__head">
-      <h2 class="sheet__title" id="sheet-title">Настройки</h2>
-      <button class="btn btn--ghost btn--icon" id="close-settings" type="button" aria-label="Закрыть">
-        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-close"></use></svg>
-      </button>
+  <section class="page settings" id="settings-page" aria-labelledby="settings-title">
+    <header class="page__head">
+      <h2 class="page__title" id="settings-title">Настройки</h2>
     </header>
 
-    <label class="switch option">
-      <input type="checkbox" role="switch" id="auto" checked>
-      <span class="switch__track"></span>
-      <span class="switch__text">Подключаться автоматически
-        <span class="option__hint">При запуске, после перезагрузки и смены сети.</span>
-      </span>
-    </label>
+    <div class="settings__group">
+      <label class="switch option">
+        <input type="checkbox" role="switch" id="auto" checked>
+        <span class="switch__track"></span>
+        <span class="switch__text">Подключаться автоматически
+          <span class="option__hint">При запуске, после перезагрузки и смены сети.</span>
+        </span>
+      </label>
 
-    <label class="switch option" id="adblock-row" hidden>
-      <input type="checkbox" role="switch" id="adblock">
-      <span class="switch__track"></span>
-      <span class="switch__text">Блокировать рекламу
-        <span class="option__hint">Через DNS AdGuard. Часть рекламы внутри приложений останется.</span>
-      </span>
-    </label>
+      <label class="switch option" id="adblock-row" hidden>
+        <input type="checkbox" role="switch" id="adblock">
+        <span class="switch__track"></span>
+        <span class="switch__text">Блокировать рекламу
+          <span class="option__hint">Через DNS AdGuard. Часть рекламы внутри приложений останется.</span>
+        </span>
+      </label>
 
-    <button class="option option--link" id="open-apps" type="button" aria-haspopup="dialog" hidden>
-      <span class="option__text">Приложения мимо VPN
-        <span class="option__hint" id="apps-hint"></span>
-      </span>
-      <span class="option__value" id="apps-value"></span>
-      <svg class="icon option__chevron" aria-hidden="true" focusable="false"><use href="#sz-chevron-right"></use></svg>
-    </button>
+      <button class="option option--link" id="open-apps" type="button" aria-haspopup="dialog" hidden>
+        <span class="option__text">Приложения мимо VPN
+          <span class="option__hint" id="apps-hint"></span>
+        </span>
+        <span class="option__value" id="apps-value"></span>
+        <svg class="icon option__chevron" aria-hidden="true" focusable="false"><use href="#sz-chevron-right"></use></svg>
+      </button>
 
-    <div class="option" id="tile-row" hidden>
-      <span class="option__text">Кнопка в шторке
-        <span class="option__hint">Включает VPN, не&nbsp;открывая приложение.</span>
-      </span>
-      <button class="btn btn--ghost btn--sm" id="add-tile" type="button" aria-label="Добавить кнопку в шторку">Добавить</button>
+      <div class="option" id="tile-row" hidden>
+        <span class="option__text">Кнопка в шторке
+          <span class="option__hint">Включает VPN, не&nbsp;открывая приложение.</span>
+        </span>
+        <button class="btn btn--ghost btn--sm" id="add-tile" type="button" aria-label="Добавить кнопку в шторку">Добавить</button>
+      </div>
     </div>
 
-    <dl class="kv settings__info">
+    <div class="settings__group" id="help-group" hidden>
+      <button class="option option--link" id="open-always" type="button" hidden>
+        <span class="option__text">Всегда включён
+          <span class="option__hint">Android сам вернёт VPN после перезагрузки или сбоя. Включается в настройках системы, в строке «Стрекоза VPN».</span>
+        </span>
+        <svg class="icon option__chevron" aria-hidden="true" focusable="false"><use href="#sz-external"></use></svg>
+      </button>
+      <button class="option option--link" id="copy-report" type="button" hidden>
+        <span class="option__text">Не подключается?
+          <span class="option__hint">Скопировать отчёт и отправить тому, кто настроил сервер. Ключей и вашего адреса в нём нет.</span>
+        </span>
+        <svg class="icon option__chevron" aria-hidden="true" focusable="false"><use href="#sz-copy"></use></svg>
+      </button>
+    </div>
+
+    <dl class="kv settings__group">
       <div class="kv__row"><dt class="kv__key">Сервер</dt><dd class="kv__value" id="info-server">—</dd></div>
       <div class="kv__row"><dt class="kv__key">Связь с сервером</dt><dd class="kv__value num" id="info-handshake">—</dd></div>
       <div class="kv__row"><dt class="kv__key">Шифр</dt><dd class="kv__value">ChaCha20-Poly1305</dd></div>
@@ -196,14 +202,10 @@
     <p class="settings__demo" id="demo-note" hidden>Это демонстрация в браузере: соединение не настоящее. Защита работает только в установленном приложении.</p>
   </section>
 
-  <section class="sheet servers" id="servers-sheet" role="dialog" aria-modal="true" aria-labelledby="servers-title" tabindex="-1">
-    <div class="sheet__handle"></div>
-    <header class="sheet__head">
-      <h2 class="sheet__title" id="servers-title">Маршрут</h2>
+  <section class="page servers" id="servers-page" aria-labelledby="servers-title">
+    <header class="page__head">
+      <h2 class="page__title" id="servers-title">Серверы</h2>
       <span class="servers__checked num" id="servers-checked"></span>
-      <button class="btn btn--ghost btn--icon" id="close-servers" type="button" aria-label="Закрыть">
-        <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-close"></use></svg>
-      </button>
     </header>
 
     <div class="servers__list" id="servers-list" role="radiogroup" aria-labelledby="servers-title"></div>
@@ -218,6 +220,8 @@
       </button>
     </div>
   </section>
+
+  <div class="scrim" id="scrim"></div>
 
   <section class="sheet apps" id="apps-sheet" role="dialog" aria-modal="true" aria-labelledby="apps-title" tabindex="-1">
     <div class="sheet__handle"></div>
@@ -282,6 +286,8 @@
   <script src="js/model.js"></script>
   <script src="js/apps.js"></script>
   <script src="js/cipher.js"></script>
+  <script src="img/banner.js"></script>
+  <script src="js/banner.js"></script>
   <script src="js/scene.js"></script>
   <script src="js/app.js"></script>
 </body>

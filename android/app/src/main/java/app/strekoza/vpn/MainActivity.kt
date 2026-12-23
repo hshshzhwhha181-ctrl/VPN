@@ -12,6 +12,7 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
@@ -296,6 +297,24 @@ class MainActivity : ComponentActivity() {
                 return@launch
             }
             webView?.evaluateJavascript("window.__strekozaOnApps && window.__strekozaOnApps(${literal(json)})", null)
+        }
+    }
+
+    fun haptic(effect: Int) {
+        webView?.performHapticFeedback(effect)
+    }
+
+    fun copyReport() {
+        lifecycleScope.launch { Report.copy(this@MainActivity) }
+    }
+
+    /** The system's list of VPN apps, where "Always-on VPN" is switched on. */
+    fun openVpnSettings() {
+        try {
+            startActivity(Intent(Settings.ACTION_VPN_SETTINGS))
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "No VPN settings on this device", e)
+            toast(R.string.vpn_settings_missing)
         }
     }
 

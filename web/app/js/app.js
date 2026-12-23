@@ -2,15 +2,16 @@
  * Strekoza VPN - app screen controller. Plain script, ES2017 max, no framework.
  * Everything on screen is rendered from the State delivered by window.VPN
  * (see bridge.js) with the texts of model.js; the only local UI state is "the
- * user is editing the server", "which sheet is open", the samples of the live
+ * user is editing the server", "which page or sheet is open", the samples of the live
  * ping and the short memory needed to tell a failover from a switch the user
  * asked for and an automatic attempt from one that began with a tap. The light and
  * the drone around the button (scene.js) follow the same state; the screen works
  * without them too.
  *
- * window.__strekozaOnBack() is the Android hardware Back hook: it closes the
- * open sheet or leaves the server form and returns true, false otherwise.
- * In the browser demo ?sheet=servers|settings|apps|whitelist opens a sheet at load.
+ * window.__strekozaOnBack() is the Android hardware Back hook: it closes the open
+ * sheet, returns to the first page or leaves the server form and returns true, false
+ * otherwise. In the browser demo ?sheet=servers|settings|apps|whitelist opens a page
+ * or a sheet at load.
  */
 (function (global) {
   'use strict';
@@ -28,7 +29,6 @@
   var el = {
     shell: byId('shell'),
     version: byId('version'),
-    demoChip: byId('demo-chip'),
     demoNote: byId('demo-note'),
     chip: byId('status-chip'),
     chipText: byId('status-chip-text'),
@@ -43,15 +43,7 @@
     powerBtn: byId('power-btn'),
     powerLabel: byId('power-label'),
     powerGlyph: byId('power-glyph'),
-    openServers: byId('open-servers'),
-    routeFlag: byId('route-flag'),
-    routeTitle: byId('route-title'),
-    routeMode: byId('route-mode'),
-    routeSub: byId('route-sub'),
-    routeMs: byId('route-ms'),
-    sparkBase: byId('spark-base'),
-    sparkLine: byId('spark-line'),
-    sparkDot: byId('spark-dot'),
+    picks: byId('picks'),
     act: byId('act'),
     actLine: byId('act-line'),
     bypassBtn: byId('bypass-btn'),
@@ -76,9 +68,9 @@
     grantBtn: byId('grant-btn'),
     announcer: byId('announcer'),
     scrim: byId('scrim'),
-    sheet: byId('sheet'),
-    openSettings: byId('open-settings'),
-    closeSettings: byId('close-settings'),
+    tabs: byId('tabs'),
+    settingsPage: byId('settings-page'),
+    serversPage: byId('servers-page'),
     auto: byId('auto'),
     adblockRow: byId('adblock-row'),
     adblock: byId('adblock'),
@@ -87,13 +79,14 @@
     appsHint: byId('apps-hint'),
     tileRow: byId('tile-row'),
     addTile: byId('add-tile'),
+    helpGroup: byId('help-group'),
+    openAlways: byId('open-always'),
+    copyReport: byId('copy-report'),
     infoServer: byId('info-server'),
     infoHandshake: byId('info-handshake'),
     infoVersion: byId('info-version'),
     changeServer: byId('change-server'),
     openSite: byId('open-site'),
-    serversSheet: byId('servers-sheet'),
-    closeServers: byId('close-servers'),
     serversList: byId('servers-list'),
     serversTest: byId('servers-test'),
     serversTestText: byId('servers-test-text'),
@@ -189,10 +182,12 @@
   var latest = null;             // last State from the bridge
   var current = null;            // the same as it is shown, see createAttempts in model.js
   var attempts = Model.createAttempts();
+  var wish = Model.createWish();
   var editingServer = false;
   var sceneKey = null;
   var rates = { rx: 0, tx: 0, sample: null };
   var pendingPick = null;        // { url ('' = auto), until } while a server choice is in flight
+  var page = 'home';             // a key of PAGES
   var openSheet = null;          // a key of SHEETS | null
   var lastAnnounced = '';
   var movedToast = null;     // the toast about the latest failover
@@ -202,6 +197,7 @@
   var pings = Model.createPingLog(PING_SAMPLES);
   var timerId = 0;
   var lastTap = 0;
+  var feltStatus = null;         // the status the hand was last told about
   var coarsePointer = !!(global.matchMedia && global.matchMedia('(pointer: coarse)').matches);
 
   /* ---- Places --------------------------------------------------------------------- */
@@ -236,6 +232,8 @@
       backdrop: byId('backdrop'),
       far: byId('far'),
       near: byId('near'),
+      head: byId('head'),
+      emblem: byId('emblem'),
       stage: el.stage,
       dial: el.dial,
       button: el.powerBtn,
@@ -248,13 +246,13 @@
     }
   }
 
-  // The dial takes what the texts above and below leave to it
+  // The dial takes what the texts above and below leave to it; the outer tenth is empty
   function layout() {
     if (body.getAttribute('data-view') === 'tele') {
       var wide = global.innerWidth >= 960 && global.innerHeight >= 600;
       var size = Math.floor(Math.min(
         wide ? el.stage.clientWidth : global.innerWidth * 0.88,
-        el.stage.clientHeight,
+        el.stage.clientHeight / 0.92,
         wide ? DIAL_MAX_WIDE : DIAL_MAX
       ));
       if (size > 0 && size !== dialSize) {
@@ -344,7 +342,7 @@
     }
   }
 
-  // A switch of the settings sheet: shows the tap at once, then what the state says
+  // A switch of the settings: shows the tap at once, then what the state says
   function createToggle(input, key, send) {
     var pending = null;          // { value, until } while the change is in flight
     input.addEventListener('change', function () {
@@ -379,10 +377,8 @@
     var demo = state.platform === 'demo';
     var version = state.appVersion ? (/^\d/.test(state.appVersion) ? 'v' + state.appVersion : state.appVersion) : '';
 
-    el.demoChip.hidden = !demo;
     el.demoNote.hidden = !demo;
-    el.version.hidden = demo || !version;
-    setText(el.version, version);
+    setText(el.version, demo ? 'демо' : version);
 
     renderAuto(state);
     el.adblockRow.hidden = !has('adblock');
@@ -393,6 +389,9 @@
     setText(el.appsValue, apps && apps.enabled ? 'Вкл.' : 'Выкл.');
     setText(el.appsHint, direct ? 'Напрямую: ' + direct + '\u00a0' + plural(direct, 'приложение', 'приложения', 'приложений') + '.' : 'Для банков и Госуслуг.');
     el.tileRow.hidden = !has('tile');
+    el.openAlways.hidden = !has('alwaysOn');
+    el.copyReport.hidden = !has('report');
+    el.helpGroup.hidden = !has('alwaysOn') && !has('report');
 
     setText(el.infoServer, inUse(state).line);
     setText(el.infoHandshake, state.status === 'connected' && state.lastHandshake ? Model.formatAgo(Date.now() - state.lastHandshake) : DASH);
@@ -400,35 +399,106 @@
     el.openSite.hidden = !Model.hasSite(state.server.url);
   }
 
-  // The row on the main screen: the server in use, or the one a connection would start with
-  function renderRoute(state, newSample) {
-    var connected = state.status === 'connected';
-    var row = inUse(state);
-    var place = row.place;
-    // The server that a state only names, without an entry in the list, has no figure
-    var measured = row.server.status !== 'down' && typeof row.server.latencyMs === 'number' ? row.server.latencyMs : null;
-    setFlag(el.routeFlag, place.cc);
-    setDecoded(el.routeTitle, place.title);
-    setDecoded(el.routeSub, row.sub, 0.08);
-    el.routeSub.hidden = !row.sub;
-    el.routeMode.hidden = chosenUrl(state) !== '';
-    var live = connected && state.pingAt !== null;
-    setMs(el.routeMs, live ? state.pingMs : measured);
-    el.openServers.classList.toggle('is-live', live);
-    el.openServers.classList.toggle('is-unknown', !live && measured === null);
+  /* ---- Servers under the button ------------------------------------------------------ */
+
+  var picks = [];                // [{ url, node, title, sub, ms }], "Авто" first
+  var picksShape = '';           // what the cards were built for
+  var spark = createSpark();     // the last pings, on the card of the server in use
+
+  function createSpark() {
+    var SVG = 'http://www.w3.org/2000/svg';
+    var node = doc.createElementNS(SVG, 'svg');
+    var parts = { node: node };
+    node.setAttribute('class', 'spark');
+    node.setAttribute('viewBox', '0 0 64 18');
+    node.setAttribute('preserveAspectRatio', 'none');
+    node.setAttribute('aria-hidden', 'true');
+    ['base', 'line'].forEach(function (name) {
+      parts[name] = doc.createElementNS(SVG, 'path');
+      parts[name].setAttribute('class', 'spark__' + name);
+      node.appendChild(parts[name]);
+    });
+    return parts;
+  }
+
+  function buildPick(url, cc) {
+    var node = doc.createElement('button');
+    node.type = 'button';
+    node.className = 'pick' + (url === '' ? ' pick--auto' : '');
+    node.setAttribute('role', 'radio');
+    node.setAttribute('data-url', url);
+    var top = span('pick__top');
+    var picture = span('flag' + (url === '' ? ' flag--icon' : ''));
+    var pick = { url: url, node: node, title: span('pick__title'), sub: span('pick__sub'), ms: null };
+    top.appendChild(picture);
+    if (url === '') {
+      picture.appendChild(Strekoza.Icons.create('bolt', 'icon'));
+    } else {
+      setFlag(picture, cc);
+      pick.ms = span('ms num');
+      top.appendChild(pick.ms);
+    }
+    node.appendChild(top);
+    node.appendChild(pick.title);
+    node.appendChild(pick.sub);
+    return pick;
+  }
+
+  // One tap chooses; the frame marks the choice, the light the server that is in use
+  function renderPicks(state, newSample) {
+    var chosen = chosenUrl(state);
+    var listed = Model.describe(state.servers.length ? state.servers : state.server.url ? [state.server] : [], placeOf);
+    var shape = JSON.stringify(listed.map(function (row) { return [row.server.url, row.place.cc]; }));
+    if (shape !== picksShape || !picks.length) {
+      var focused = doc.activeElement && el.picks.contains(doc.activeElement) ? doc.activeElement.getAttribute('data-url') : null;
+      picksShape = shape;
+      picks = [buildPick('', null)].concat(listed.map(function (row) { return buildPick(row.server.url, row.place.cc); }));
+      el.picks.textContent = '';
+      el.picks.classList.toggle('is-long', picks.length > 3);
+      picks.forEach(function (pick) {
+        el.picks.appendChild(pick.node);
+        if (pick.url === focused) {
+          pick.node.focus();
+        }
+      });
+    }
+    var active = state.status === 'connected' || state.status === 'connecting';
+    var live = state.status === 'connected' && state.pingAt !== null;
+    var known = picks.some(function (pick) { return pick.url === chosen; });
+    picks.forEach(function (pick, index) {
+      var checked = pick.url === chosen;
+      var used = index > 0 && active && pick.url === state.server.url;
+      if (checked && pick.node.getAttribute('aria-checked') !== 'true' && pick.node.scrollIntoView && picks.length > 3) {
+        el.picks.scrollLeft = pick.node.offsetLeft - (el.picks.clientWidth - pick.node.offsetWidth) / 2;
+      }
+      pick.node.setAttribute('aria-checked', checked ? 'true' : 'false');
+      pick.node.tabIndex = checked || (!known && index === 0) ? 0 : -1;
+      pick.node.classList.toggle('is-used', used);
+      if (index === 0) {
+        setText(pick.title, 'Авто');
+        setText(pick.sub, 'Быстрейший');
+        return;
+      }
+      var row = listed[index - 1];
+      var server = row.server;
+      var down = server.status === 'down' && !(used && live);
+      pick.node.classList.toggle('is-down', down);
+      setText(pick.title, row.place.title);
+      setText(pick.sub, down ? 'Не отвечает' : row.sub);
+      setMs(pick.ms, down ? null : used && live ? state.pingMs : typeof server.latencyMs === 'number' ? server.latencyMs : null);
+      if (used && spark.node.parentNode !== pick.node) {
+        pick.node.appendChild(spark.node);
+      }
+    });
+    spark.node.style.visibility = live ? '' : 'hidden';
     if (newSample || !pings.values.length) {
       var line = Model.sparkline(pings.values, 64, 18, PING_SAMPLES);
-      el.sparkBase.setAttribute('d', line.base);
-      el.sparkLine.setAttribute('d', line.path);
-      el.sparkDot.style.display = line.x === null ? 'none' : '';
-      if (line.x !== null) {
-        el.sparkDot.setAttribute('cx', String(line.x));
-        el.sparkDot.setAttribute('cy', String(line.y));
-      }
+      spark.base.setAttribute('d', line.base);
+      spark.line.setAttribute('d', line.path);
     }
   }
 
-  /* ---- Sheet "Маршрут" ------------------------------------------------------------- */
+  /* ---- Page "Серверы" -------------------------------------------------------------- */
 
   var serverRows = [];           // [{ url, node, title, sub, best, ms, bars }], auto row first
   var listShape = '';            // what the rows were built for
@@ -448,7 +518,7 @@
     var line = span('srv__line');
     var row = { url: url, node: node, title: span('srv__title'), sub: span('srv__sub'), best: span('srv__best', 'быстрее всех'), ms: null, bars: null };
     if (url === '') {
-      picture.appendChild(Strekoza.Icons.create('drone', 'icon'));
+      picture.appendChild(Strekoza.Icons.create('bolt', 'icon'));
     } else if (!options.city) {
       setFlag(picture, options.cc);
     }
@@ -531,7 +601,7 @@
     return actual;
   }
 
-  // The sheet says no more than the figures prove
+  // The page says no more than the figures prove
   var OUTCOME = { silent: 'Никто не ответил', failed: 'Проверить не удалось' };
 
   function beginTest(state) {
@@ -742,7 +812,7 @@
     el.whitelistWait.hidden = words.help && !retrying;
 
     renderTele(state);
-    renderRoute(state, newSample);
+    renderPicks(state, newSample);
     followTest(state);
     renderServers(state);
     renderSettings(state);
@@ -759,7 +829,11 @@
 
   function update(state) {
     latest = state;
-    current = attempts.show(state);
+    current = attempts.show(wish.show(state));
+    if (feltStatus && feltStatus !== state.status && (state.status === 'connected' || (state.status === 'error' && !current.checking))) {
+      VPN.haptic(state.status === 'connected' ? 'on' : 'error');
+    }
+    feltStatus = state.status;
     var info = trackRoute(state);
     render(current, info);
     if (info.movedTo) {
@@ -795,25 +869,37 @@
     return false;
   }
 
+  // Shows the wish of the last tap at once, and the truth if the native does not follow
+  function follow(call) {
+    update(latest);
+    global.setTimeout(function () { update(latest); }, wish.LASTS_MS + 20);
+    call().catch(function () {
+      wish.drop();
+      fail();
+    });
+  }
+
   // An attempt the user asks for is shown as one, even if an automatic one is under
   // way behind the explanation of an error
   function start(call, bypass) {
+    wish.on();
     attempts.ask(bypass);
-    update(latest);
-    call().catch(fail);
+    follow(call);
   }
 
   el.powerBtn.addEventListener('click', function () {
-    if (!current || debounced() || current.status === 'disconnecting') {
+    var on = current ? wish.ask() : null;
+    if (on === null) {
       return;
     }
+    VPN.haptic('tap');
     if (scene) {
       scene.press();
     }
-    if (current.status === 'connected' || current.status === 'connecting') {
-      VPN.disconnect().catch(fail);
-    } else {
+    if (on) {
       start(VPN.connect);
+    } else {
+      follow(VPN.disconnect);
     }
   });
 
@@ -886,14 +972,72 @@
   });
   el.adviceBtn.addEventListener('click', function () { setSheet('whitelist'); });
 
+  /* ---- Pages ------------------------------------------------------------------------------ */
+
+  var PAGES = { home: el.shell, servers: el.serversPage, settings: el.settingsPage };
+  var tabs = Array.prototype.slice.call(el.tabs.querySelectorAll('[data-page]'));
+  var checkedTimer = 0;
+
+  // Out of reach for the finger, the keyboard and the screen reader
+  function shut(node, on) {
+    node.setAttribute('aria-hidden', on ? 'true' : 'false');
+    if ('inert' in node) {
+      node.inert = on;
+    }
+  }
+
+  function reachable() {
+    Object.keys(PAGES).forEach(function (name) { shut(PAGES[name], !!openSheet || name !== page); });
+    shut(el.tabs, !!openSheet);
+  }
+
+  function setPage(name) {
+    if (name === 'home' && editingServer && current && current.status !== 'setup') {
+      leaveServerForm();
+    }
+    if (name === page) {
+      return;
+    }
+    VPN.haptic('tap');
+    if (page === 'servers' && test.outcome !== 'done') {
+      test.outcome = '';         // yesterday's failure is no news
+    }
+    page = name;
+    body.setAttribute('data-page', name);
+    tabs.forEach(function (tab) {
+      if (tab.getAttribute('data-page') === name) {
+        tab.setAttribute('aria-current', 'page');
+      } else {
+        tab.removeAttribute('aria-current');
+      }
+    });
+    Object.keys(PAGES).forEach(function (key) {
+      if (key !== 'home') {
+        PAGES[key].classList.toggle('is-open', key === name);
+      }
+    });
+    reachable();
+    global.clearInterval(checkedTimer);
+    if (name === 'servers') {
+      checkedTimer = global.setInterval(renderChecked, 5000);
+    }
+    if (current) {
+      render(current);
+    }
+    if (name !== 'home') {
+      PAGES[name].scrollTop = 0;
+    }
+  }
+
+  tabs.forEach(function (tab) {
+    tab.addEventListener('click', function () { setPage(tab.getAttribute('data-page')); });
+  });
+
   /* ---- Sheets ----------------------------------------------------------------------------- */
 
-  // parent: the sheet that comes back when this one is closed
   var SHEETS = {
-    settings: { node: el.sheet, opener: el.openSettings, close: el.closeSettings, parent: null },
-    servers: { node: el.serversSheet, opener: el.openServers, close: el.closeServers, parent: null },
-    apps: { node: el.appsSheet, opener: el.openApps, close: el.closeApps, parent: 'settings' },
-    whitelist: { node: el.whitelistSheet, opener: el.openWhitelist, close: el.closeWhitelist, parent: null }
+    apps: { node: el.appsSheet, opener: el.openApps, close: el.closeApps },
+    whitelist: { node: el.whitelistSheet, opener: el.openWhitelist, close: el.closeWhitelist }
   };
   var bypassApps = Strekoza.Apps.create({
     list: byId('apps-list'),
@@ -901,7 +1045,6 @@
     searchRow: byId('apps-search-row'),
     enabled: byId('apps-enabled')
   });
-  var checkedTimer = 0;
 
   function focusable(sheet) {
     return Array.prototype.filter.call(
@@ -921,12 +1064,8 @@
     }
     var previous = openSheet ? SHEETS[openSheet] : null;
     var next = name ? SHEETS[name] : null;
-    var back = !!previous && previous.parent === name;
     if (openSheet === 'apps') {
       saveApps();
-    }
-    if (openSheet === 'servers' && test.outcome !== 'done') {
-      test.outcome = '';         // yesterday's failure is no news
     }
     openSheet = name;
     if (previous) {
@@ -936,38 +1075,20 @@
       next.node.classList.add('is-open');
     }
     el.scrim.classList.toggle('is-open', !!next);
-    el.shell.setAttribute('aria-hidden', next ? 'true' : 'false');
-    if ('inert' in el.shell) {
-      el.shell.inert = !!next;
-    }
-    global.clearInterval(checkedTimer);
-    if (name === 'servers') {
-      checkedTimer = global.setInterval(renderChecked, 5000);
-    }
+    reachable();
     if (next) {
       if (current) {
         render(current);
       }
-      if (back && next.node.contains(previous.opener)) {
-        previous.opener.focus();
-      } else {
-        next.node.scrollTop = 0;
-        next.node.focus();
-        if (name === 'servers') {
-          var chosen = el.serversList.querySelector('[aria-checked="true"]');
-          if (chosen) {
-            chosen.scrollIntoView({ block: 'nearest' });
-          }
-        }
-      }
+      next.node.scrollTop = 0;
+      next.node.focus();
     } else if (previous) {
-      var opener = previous.parent ? SHEETS[previous.parent].opener : previous.opener;
-      (opener.offsetParent === null ? el.powerBtn : opener).focus();
+      (previous.opener.offsetParent === null ? el.powerBtn : previous.opener).focus();
     }
   }
 
   function closeSheet() {
-    setSheet(openSheet ? SHEETS[openSheet].parent : null);
+    setSheet(null);
   }
 
   Object.keys(SHEETS).forEach(function (name) {
@@ -1020,7 +1141,7 @@
 
   el.openApps.addEventListener('click', function () { bypassApps.open(current && current.bypassApps); });
   el.appsDone.addEventListener('click', closeSheet);
-  el.scrim.addEventListener('click', function () { setSheet(null); });
+  el.scrim.addEventListener('click', closeSheet);
 
   // The app may be closed right from the list of apps
   doc.addEventListener('visibilitychange', function () {
@@ -1056,8 +1177,8 @@
   });
 
   el.changeServer.addEventListener('click', function () {
+    setPage('home');
     editingServer = true;
-    setSheet(null);
     if (current) {
       render(current);
     }
@@ -1079,28 +1200,32 @@
     }
   });
 
+  el.openAlways.addEventListener('click', function () {
+    if (!debounced()) {
+      VPN.openVpnSettings().catch(fail);
+    }
+  });
+
+  el.copyReport.addEventListener('click', function () {
+    if (!debounced()) {
+      VPN.copyReport().catch(fail);
+    }
+  });
+
   /* ---- Choice of a server ------------------------------------------------------------------- */
 
-  function rowOf(target) {
-    while (target && target !== el.serversList) {
-      if (target.getAttribute && target.getAttribute('role') === 'radio') {
-        return target;
-      }
-      target = target.parentNode;
-    }
-    return null;
+  function radioOf(target, holder) {
+    var node = target.closest ? target.closest('[role="radio"]') : null;
+    return node && holder.contains(node) ? node : null;
   }
 
-  el.serversList.addEventListener('click', function (event) {
-    var row = rowOf(event.target);
-    if (!row || !current || debounced()) {
-      return;
-    }
-    var url = row.getAttribute('data-url');
-    if (chosenUrl(current) === url) {
-      return;
+  // Returns true when the choice changed
+  function pickServer(url) {
+    if (!current || chosenUrl(current) === url || debounced()) {
+      return false;
     }
     pendingPick = { url: url, until: Date.now() + 2500 };
+    VPN.haptic('tap');
     route.asked = true;            // whatever server comes next, the user asked for it
     attempts.ask();
     render(current);
@@ -1109,27 +1234,43 @@
       route.asked = false;
       fail();
     });
-    // The main screen shows what happens next
-    global.setTimeout(function () {
-      if (openSheet === 'servers') {
-        setSheet(null);
-      }
-    }, 260);
-  });
+    return true;
+  }
 
   // Radio group keys: arrows move the focus, Space or Enter (the button's own
   // click) makes the choice, so walking the list never switches the tunnel.
-  el.serversList.addEventListener('keydown', function (event) {
-    var row = rowOf(event.target);
+  function walk(event, holder) {
+    var node = radioOf(event.target, holder);
     var step = { ArrowDown: 1, ArrowRight: 1, Down: 1, Right: 1, ArrowUp: -1, ArrowLeft: -1, Up: -1, Left: -1 }[event.key];
-    if (!row || (!step && event.key !== 'Home' && event.key !== 'End')) {
+    if (!node || (!step && event.key !== 'Home' && event.key !== 'End')) {
       return;
     }
     event.preventDefault();
-    var nodes = serverRows.map(function (item) { return item.node; });
-    var index = nodes.indexOf(row);
-    var next = event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1 : (index + step + nodes.length) % nodes.length;
+    var nodes = Array.prototype.slice.call(holder.querySelectorAll('[role="radio"]'));
+    var next = event.key === 'Home' ? 0 : event.key === 'End' ? nodes.length - 1 : (nodes.indexOf(node) + step + nodes.length) % nodes.length;
     nodes[next].focus();
+  }
+
+  el.picks.addEventListener('keydown', function (event) { walk(event, el.picks); });
+  el.serversList.addEventListener('keydown', function (event) { walk(event, el.serversList); });
+
+  el.picks.addEventListener('click', function (event) {
+    var node = radioOf(event.target, el.picks);
+    if (node) {
+      pickServer(node.getAttribute('data-url'));
+    }
+  });
+
+  el.serversList.addEventListener('click', function (event) {
+    var node = radioOf(event.target, el.serversList);
+    if (node && pickServer(node.getAttribute('data-url'))) {
+      // The first page shows what happens next
+      global.setTimeout(function () {
+        if (page === 'servers') {
+          setPage('home');
+        }
+      }, 260);
+    }
   });
 
   var TEST_ANSWER_MS = 1500;     // a native that never says "testing" is done by then
@@ -1158,11 +1299,15 @@
 
   /* ---- Hardware Back (Android) ---------------------------------------------------------- */
 
-  // True when the page consumed the press: a sheet was closed or the server
-  // form was left. False lets the native side move the task to the back.
+  // True when the page consumed the press. False lets the native side move the task
+  // to the back.
   global.__strekozaOnBack = function () {
     if (openSheet) {
       closeSheet();
+      return true;
+    }
+    if (page !== 'home') {
+      setPage('home');
       return true;
     }
     if (editingServer && current && current.status !== 'setup') {
@@ -1174,6 +1319,7 @@
 
   /* ---- Boot ---------------------------------------------------------------------------- */
 
+  reachable();
   global.addEventListener('resize', layout);
   byId('main').addEventListener('scroll', function () {
     if (scene) {
@@ -1190,8 +1336,11 @@
   VPN.subscribe(update);
   refresh().then(function () {
     var wanted = VPN.platform === 'demo' ? /[?&]sheet=([a-z]+)/.exec(global.location.search) : null;
-    if (wanted && SHEETS.hasOwnProperty(wanted[1])) {
+    if (wanted && PAGES.hasOwnProperty(wanted[1])) {
+      setPage(wanted[1]);
+    } else if (wanted && SHEETS.hasOwnProperty(wanted[1])) {
       if (wanted[1] === 'apps') {
+        setPage('settings');
         bypassApps.open(current.bypassApps);
       }
       setSheet(wanted[1]);

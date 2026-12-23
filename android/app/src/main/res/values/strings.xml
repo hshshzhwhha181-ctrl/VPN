@@ -26,6 +26,7 @@
     <string name="tile_added">Кнопка добавлена в шторку</string>
     <string name="tile_already_added">Кнопка уже есть в шторке</string>
     <string name="tile_add_failed">Не получилось. Откройте шторку, нажмите на карандаш и перетащите кнопку «Стрекоза VPN».</string>
+    <string name="vpn_settings_missing">Откройте настройки телефона и найдите раздел «VPN».</string>
 
     <string name="invite_title">Подключить сервер?</string>
     <string name="invite_message">Весь интернет-трафик устройства пойдёт через сервер %1$s. Подключайтесь только к серверам, которым доверяете.</string>

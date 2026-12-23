@@ -17,7 +17,10 @@
  *   setAdblock(enabled)
  *   requestApps() -> Promise<[{ id, label, recommended, selected }]>
  *   setBypassApps(enabled, ids), addTile(), bypassWhitelist()
- *   openExternal(url), subscribe(callback(state)) -> unsubscribe,
+ *   openVpnSettings()        // the system's list of VPN apps (feature 'alwaysOn')
+ *   copyReport()             // what a developer needs, to the clipboard ('report')
+ *   openExternal(url), haptic('tap' | 'on' | 'error')   // a short knock, where the device can
+ *   subscribe(callback(state)) -> unsubscribe,
  *   parseInvite(text) -> { url, enrollKey }   // throws Error with .code 'invalid_invite'
  * }
  * Every State handed to the UI is normalised: all fields present, unknown
@@ -36,7 +39,8 @@
  *                        tunnel, only while connected; a new pingAt = a new sample,
  *                        with pingMs null when that sample got no answer
  *   testing: boolean     a ping test of all servers is running
- *   features: subset of ['adblock', 'bypassApps', 'tile']; the page hides the rest
+ *   features: subset of ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report']; the
+ *                        page hides the rest
  *   adblock: boolean, bypassApps: { enabled, count } | null
  *   bypassRoute: boolean a way around a white list exists
  *   networkType: 'wifi' | 'cellular' | 'other' | null
@@ -50,7 +54,7 @@
  * invoke('testServers'), invoke('refreshServers'), invoke('setAdblock', { enabled });
  * Android StrekozaAndroid.selectServer(url) with "" for automatic, testServers(),
  * refreshServers(), setAdblock(enabled), setBypassApps(enabled, jsonArrayOfIds),
- * addTile() and requestApps(), which is answered by a call of
+ * addTile(), openVpnSettings(), copyReport(), haptic(kind) and requestApps(), which is answered by a call of
  * window.__strekozaOnApps(list). A native without testServers gets refreshServers.
  * Android hardware Back: native evaluates window.__strekozaOnBack(), which the
  * page (app.js) defines; true means the page handled it.
@@ -70,7 +74,7 @@
  *   ?direct=0            the other servers cannot be measured while connected, as on
  *                        a computer whose whole traffic goes into the tunnel
  *   ?bypass=1            a way around the white list exists (bypassRoute)
- *   ?network=wifi|cellular|other, ?features=adblock,bypassApps,tile
+ *   ?network=wifi|cellular|other, ?features=adblock,bypassApps,...
  *   (?sheet=... is read by app.js: opens a sheet at load)
  *
  * In Node the file exports { parseInvite, normalizeState, normalizeApps } for
@@ -82,7 +86,7 @@
   var STATUSES = ['setup', 'permission', 'disconnected', 'connecting', 'connected', 'disconnecting', 'error'];
   var PLATFORMS = ['android', 'windows', 'linux', 'macos', 'demo'];
   var SERVER_STATUSES = ['active', 'available', 'down', 'unknown'];
-  var FEATURES = ['adblock', 'bypassApps', 'tile'];
+  var FEATURES = ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report'];
   var NETWORK_TYPES = ['wifi', 'cellular', 'other'];
   var STEPS = ['servers', 'key', 'handshake'];
   var MAX_SERVERS = 16;
@@ -434,9 +438,16 @@
           case 'requestApps': return android.requestApps();   // answered by __strekozaOnApps
           case 'setBypassApps': return android.setBypassApps(!!payload.enabled, JSON.stringify(payload.ids));
           case 'addTile': return android.addTile();
+          case 'openVpnSettings': return android.openVpnSettings();
+          case 'copyReport': return android.copyReport();
           case 'bypassWhitelist': return android.bypassWhitelist();
           case 'openExternal': return android.openExternal(payload.url);
           default: throw new Error('Unknown bridge method: ' + method);
+        }
+      },
+      haptic: function (kind) {
+        if (typeof android.haptic === 'function') {   // since 1.4
+          android.haptic(kind);
         }
       },
       listen: function (push) {
@@ -880,7 +891,9 @@
             global.setTimeout(function () { global.__strekozaOnApps(apps); }, 250);
             return undefined;
           case 'setBypassApps': return setBypassApps(payload);
-          case 'addTile': return undefined;
+          case 'addTile':
+          case 'openVpnSettings':
+          case 'copyReport': return undefined;
           case 'bypassWhitelist':
             // The demo pretends that the other route works
             blocked = null;
@@ -1037,6 +1050,12 @@
     addTile: function () {
       return call('addTile');
     },
+    openVpnSettings: function () {
+      return call('openVpnSettings');
+    },
+    copyReport: function () {
+      return call('copyReport');
+    },
     bypassWhitelist: function () {
       return call('bypassWhitelist');
     },
@@ -1045,6 +1064,11 @@
         return Promise.reject(new Error('Only http(s) links can be opened'));
       }
       return call('openExternal', { url: String(url) });
+    },
+    haptic: function (kind) {
+      if (backend.haptic) {
+        backend.haptic(kind);
+      }
     },
     subscribe: function (callback) {
       listeners.push(callback);

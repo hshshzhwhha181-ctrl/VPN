@@ -603,7 +603,7 @@ test('demo back end: live ping, features, ping test and up to ten servers', asyn
   assert.equal(state.servers.length, 10);
   assert.equal(typeof state.pingMs, 'number');
   assert.equal(typeof state.pingAt, 'number');
-  assert.deepEqual(plain(state.features), ['adblock', 'bypassApps', 'tile']);
+  assert.deepEqual(plain(state.features), ['adblock', 'bypassApps', 'tile', 'alwaysOn', 'report']);
   assert.equal((await boot({}, '?servers=99').VPN.getState()).servers.length, 10);
   assert.deepEqual(plain((await boot({}, '?features=adblock').VPN.getState()).features), ['adblock']);
 

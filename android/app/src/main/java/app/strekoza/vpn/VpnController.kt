@@ -124,7 +124,7 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
 
     override val features: List<String>
         // Before Android 13 an app cannot offer its tile; the user finds it in the panel's own editor.
-        get() = listOfNotNull("adblock", "bypassApps", "tile".takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU })
+        get() = listOfNotNull("adblock", "bypassApps", "tile".takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU }, "alwaysOn", "report")
 
     override fun installed(packages: Set<String>): Set<String> = apps.installed(packages)
 
