@@ -1,9 +1,11 @@
 # Third-party software in Strekoza VPN
 
 Strekoza VPN speaks the AmneziaWG protocol and does so with the programs of the
-AmneziaWG project, which it distributes unmodified (the server image only
-corrects the version number that amneziawg-go prints). This file names every
-such piece, where it comes from and under which licence.
+AmneziaWG project. It distributes them unmodified, with two exceptions: the
+server image corrects the version number that amneziawg-go prints, and the
+Android tunnel library starts its engine in two steps, see
+`android/scripts/awg-tunnel.patch`. This file names every such piece, where it
+comes from and under which licence.
 
 "WireGuard" is a registered trademark of Jason A. Donenfeld. "AmneziaWG" and
 "Amnezia" belong to the Amnezia project. Strekoza VPN is not affiliated with

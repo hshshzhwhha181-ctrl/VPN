@@ -44,6 +44,22 @@ test('an error behind which the app goes on: "Стоп" switches off with one ta
   }
 });
 
+test('the button stands still from the loss of a connection to its return', async () => {
+  const screen = await openScreen({ status: 'connected' });
+  const drawn = [];
+  const course = [
+    { status: 'connected', weak: 'servers' }, { status: 'connecting' }, { status: 'connecting', step: 'servers' }, { status: 'connecting', step: 'handshake' },
+    SILENT, { status: 'connecting', step: 'handshake' }, SILENT, { status: 'connecting', step: 'handshake', tunnelUp: true }, { status: 'connected' }
+  ];
+  for (const next of course) {
+    screen.push(next);
+    drawn.push(screen.button());
+    await screen.wait(3000);
+    drawn.push(screen.button());
+  }
+  for (const button of drawn) assert.deepEqual(button, STOP);
+});
+
 test('an error with which the app has given up keeps "Повтор", which connects', async () => {
   const screen = await openScreen({ status: 'connected' });
   screen.push(GIVEN_UP);
@@ -80,6 +96,15 @@ test('the white list keeps its line and its advice next to the new button', asyn
   screen.push(Object.assign({}, WHITELIST, { error: Object.assign({}, WHITELIST.error, { retrying: false }) }));
   assert.deepEqual(['act-line', 'advice-btn', 'check-btn'].map(screen.isShown), [false, true, false]);
   assert.deepEqual(screen.button(), RETRY);
+});
+
+test('the sheet of the pause promises nothing that Android does not allow', async () => {
+  const screen = await openScreen({ status: 'connected', features: ['pause', 'direct'], direct: { enabled: true, blocked: false } });
+  assert.match(screen.text('pause-text'), /^Банк или Госуслуги/);
+  assert.equal(screen.document.getElementById('pause-direct-row').hidden, false);
+  screen.push({ status: 'connected', features: ['pause', 'direct'], direct: { enabled: true, blocked: true } });
+  assert.match(screen.text('pause-text'), /^Сейчас пауза не поможет/);
+  assert.equal(screen.document.getElementById('pause-direct-row').hidden, true);
 });
 
 /* ---- Impatient taps ---------------------------------------------------------------------- */

@@ -24,19 +24,25 @@ class VpnEngineSpeedTest {
 
     /**
      * A way to the servers: [rttMs] to a, a little more to b. When [lossy], the first message of
-     * every tunnel is lost, and nothing but the engine in the tunnel can make up for that.
+     * every knock and of every tunnel is lost, and nothing but the engine in the tunnel can make up
+     * for the latter.
      */
     private class Path(val rttMs: Long, val lossy: Boolean) {
         val farMs = rttMs * 13 / 10
 
-        /** From the start of a tunnel until its handshake has been noticed. */
-        val tunnelMs = SERVICE_MS + farMs + if (lossy) LOST_MS + 300 else 100
+        private val knockMs = farMs + if (lossy) FakeWorld.KNOCKS_AT_MS[1] else 0
 
-        /** From the start of a tunnel to a server that is dead, while the other one is not, to its end. */
-        val deadMs = SERVICE_MS + maxOf(1_500, 3 * farMs) + 50 + SERVICE_MS
+        /** From the first knock until the handshake of the tunnel has been noticed. */
+        val tunnelMs = knockMs + SERVICE_MS + farMs + if (lossy) LOST_MS + 300 else 100
 
-        /** The same for one that can be reached, but not with a tunnel. */
-        val muteMs = SERVICE_MS + 5_500 + 2 * farMs + 250 + SERVICE_MS
+        /** For as long a server that does not answer is alone in being knocked at. */
+        val headStartMs = 320L
+
+        /** From the first knock at a server that is dead, while another one is not that has never been used, to the end of the attempt. */
+        val deadMs = maxOf(1_500, 3 * farMs) + 100
+
+        /** The same for one that can be reached, but does not answer a knock. */
+        val muteMs = 2_700 + 2 * farMs + 100
 
         /** A question to all servers; [enrollMs] is one to a single server. */
         val askMs = 2 * farMs
@@ -161,25 +167,25 @@ class VpnEngineSpeedTest {
     }
 
     @Test
-    fun aDeadServerIsLeftAfterASecondAndAHalf() = onEveryPath { path ->
+    fun aDeadServerIsLeftAtOnce() = onEveryPath { path ->
         for (both in listOf(true, false)) {
             val world = world(path)
             connected(world, both)
             world.kill(a)
             val engine = restarted(world)
-            assertFast(path, path.deadMs + (if (both) 0 else path.enrollMs) + path.tunnelMs, world, engine, b) { engine.setUiVisible(true) }
+            assertFast(path, (if (both) path.headStartMs else path.deadMs + path.enrollMs) + path.tunnelMs, world, engine, b) { engine.setUiVisible(true) }
             engine.disconnect()
             settle(1_000)
         }
     }
 
     @Test
-    fun aServerWhoseTunnelPortIsBlockedIsLeftAfterItsSecondChance() = onEveryPath { path ->
+    fun aServerWhoseTunnelPortIsBlockedIsLeftAtOnce() = onEveryPath { path ->
         val world = world(path)
         connected(world)
         world.server(a).alive = false
         val engine = restarted(world)
-        assertFast(path, path.muteMs + path.askMs + path.tunnelMs, world, engine, b) { engine.setUiVisible(true) }
+        assertFast(path, path.headStartMs + path.tunnelMs, world, engine, b) { engine.setUiVisible(true) }
     }
 
     @Test
@@ -188,9 +194,7 @@ class VpnEngineSpeedTest {
         connected(world)
         world.server(a).apiUp = false
         val engine = restarted(world)
-        // On a lossy path it looks dead for too long, and the other one is as good.
-        if (path.lossy) assertFast(path, path.deadMs + path.tunnelMs, world, engine, b) { engine.setUiVisible(true) }
-        else assertFast(path, path.tunnelMs, world, engine, a) { engine.setUiVisible(true) }
+        assertFast(path, path.tunnelMs, world, engine, a) { engine.setUiVisible(true) }
     }
 
     @Test
@@ -199,7 +203,7 @@ class VpnEngineSpeedTest {
         connected(world)
         world.forget(a)
         val engine = restarted(world)
-        assertFast(path, path.muteMs + path.askMs + path.tunnelMs, world, engine, b) { engine.setUiVisible(true) }
+        assertFast(path, path.headStartMs + path.tunnelMs, world, engine, b) { engine.setUiVisible(true) }
         engine.disconnect()
         settle(1_000)
 
@@ -212,13 +216,13 @@ class VpnEngineSpeedTest {
         single.disconnect()
         settle(1_000)
 
-        // The operator has set up all of them anew: the second one gets its second chance, too.
+        // The operator has set up all of them anew. Both are asked, and their round trips measured.
         val fleet = world(path)
         connected(fleet)
         fleet.forget(a)
         fleet.forget(b)
         val all = restarted(fleet)
-        assertFast(path, 2 * path.muteMs + path.askMs + path.enrollMs + path.tunnelMs, fleet, all, b) { all.setUiVisible(true) }
+        assertFast(path, path.muteMs + path.askMs + 300 + path.enrollMs + path.tunnelMs, fleet, all, b) { all.setUiVisible(true) }
     }
 
     @Test

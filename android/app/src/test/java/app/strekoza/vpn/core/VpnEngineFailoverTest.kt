@@ -1,6 +1,8 @@
 package app.strekoza.vpn.core
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -108,7 +110,7 @@ class VpnEngineFailoverTest {
     @Test
     fun aSlowServerIsWaitedForOnceTheFastOnesAreNoUse() = runTest {
         fun full() = VpnFailure(ErrorCode.POOL_EXHAUSTED, retryable = true)
-        for ((limitMs, trouble) in listOf<Pair<Long, FakeWorld.FakeServer.() -> Unit>>(2_500L to { enrollFailure = full() }, 14_500L to { alive = false })) {
+        for ((limitMs, trouble) in listOf<Pair<Long, FakeWorld.FakeServer.() -> Unit>>(3_400L to { enrollFailure = full() }, 6_200L to { alive = false })) {
             val world = world()
             world.server(a).apply { latencyMs = 40; trouble() }
             world.server(b).latencyMs = 900
@@ -146,12 +148,12 @@ class VpnEngineFailoverTest {
         settle(500)
         assertEquals("the server being tried is the one shown", b, engine.activeUrl)
         assertEquals(ServerStatus.ACTIVE, engine.statusOf(b))
-        settle(11_000)
-        assertEquals(listOf("probe a", "probe b", "probe c", "enroll b", "up b"), world.log)
-        settle(2_000)
+        settle(2_200)
+        assertEquals(listOf("probe a", "probe b", "probe c", "enroll b"), world.log)
+        settle(1_000)
 
-        // b answered over HTTPS but never on UDP: 12 s, then on to c (whose API fails), then a.
-        assertEquals(listOf("probe a", "probe b", "probe c", "enroll b", "up b", "down", "enroll c", "enroll a", "up a"), world.log)
+        // b answered over HTTPS but never on UDP: three knocks, then on to c (whose API fails), then a.
+        assertEquals(listOf("probe a", "probe b", "probe c", "enroll b", "enroll c", "enroll a", "up a"), world.log)
         assertEquals(Status.CONNECTED, engine.status)
         assertEquals(a, engine.activeUrl)
         assertNull(engine.error)
@@ -234,7 +236,7 @@ class VpnEngineFailoverTest {
         settle(3_000)
         assertEquals("Стрекоза", engine.entry(a).name)
         assertEquals(b, engine.activeUrl)
-        assertEquals("the time it takes, and no more", 1_000L, world.timeline.last { it.second == "up b" }.first - world.timeline.first().first)
+        assertEquals("the time it takes, one knock at b, and no more", 1_100 + Handshake.REST_MS, world.timeline.last { it.second == "up b" }.first - world.timeline.first().first)
     }
 
     @Test
@@ -295,7 +297,7 @@ class VpnEngineFailoverTest {
         val seen = statuses(engine)
         engine.connect()
         settle(7_000)
-        assertEquals("others come first: that is quicker", listOf("up a", "down", "probe a", "probe b", "enroll b", "up b"), world.log)
+        assertEquals("others come first: that is quicker", listOf("probe a", "probe b", "enroll b", "up b"), world.log)
         assertEquals(Status.CONNECTED, engine.status)
         assertFalse(Status.ERROR in seen)
 
@@ -322,7 +324,7 @@ class VpnEngineFailoverTest {
         val seen = statuses(engine)
         engine.connect()
         settle(7_000)
-        assertEquals(listOf("up a", "down", "probe a", "probe b", "enroll b", "enroll a", "up a"), world.log)
+        assertEquals(listOf("probe a", "probe b", "enroll b", "enroll a", "up a"), world.log)
         assertEquals(Status.CONNECTED, engine.status)
         assertFalse(Status.ERROR in seen)
     }
@@ -339,7 +341,7 @@ class VpnEngineFailoverTest {
         val engine = restarted(world, a, b)
         engine.connect()
         settle(6_000)
-        assertEquals(listOf("up a", "down", "probe a", "probe b", "enroll b", "up b"), world.log)
+        assertEquals(listOf("probe a", "probe b", "enroll b", "up b"), world.log)
         assertEquals(Status.CONNECTED, engine.status)
     }
 
@@ -363,8 +365,9 @@ class VpnEngineFailoverTest {
             return world.log.toList()
         }
 
-        /** When b was given up on in the attempt just made. */
-        fun failedAt() = world.timeline.last { it.second == "down" }.first
+        /** When b was given up on in the attempt just made: there was no tunnel to it, only knocks. */
+        fun failedAt() = world.timeline.last { it.second == "up a" }.first
+        fun triedB() = world.knocks.any { it.second == "b" }
 
         engine.connect()
         settle(14_000)
@@ -373,16 +376,19 @@ class VpnEngineFailoverTest {
 
         // Inside the cooldown b is neither probed nor tried.
         assertEquals(listOf("up a"), reconnect())
+        assertFalse(triedB())
         assertEquals(ServerStatus.DOWN, engine.statusOf(b))
         settleUntil(firstFailure + 119_000)
         assertEquals(listOf("up a"), reconnect())
 
         // Two minutes after the failure it gets another chance, and fails again: four minutes now.
         settleUntil(firstFailure + 135_000)
-        assertEquals(listOf("probe a", "probe b", "up b", "down", "up a"), reconnect())
-        val secondFailure = failedAt()
+        assertEquals(listOf("probe a", "probe b", "up a"), reconnect())
+        assertTrue(triedB())
+        val secondFailure = failedAt() + 12_000
         settleUntil(secondFailure + 225_000)
         assertEquals(listOf("up a"), reconnect())
+        assertFalse(triedB())
         settleUntil(secondFailure + 241_000)
         world.server(b).alive = true
         engine.disconnect()
@@ -397,12 +403,16 @@ class VpnEngineFailoverTest {
 
         // The success wiped the slate: the next failure costs two minutes again, not eight.
         world.server(b).alive = false
-        assertEquals(listOf("up b", "down", "probe a", "probe b", "up a"), reconnect())
-        val thirdFailure = failedAt()
+        assertEquals(listOf("up a"), reconnect())
+        assertTrue(triedB())
+        // By then it is certain that it was not just slower than a.
+        val thirdFailure = failedAt() + 12_000
         settleUntil(thirdFailure + 100_000)
         assertEquals(listOf("up a"), reconnect())
+        assertFalse(triedB())
         settleUntil(thirdFailure + 125_000)
-        assertEquals(listOf("probe a", "probe b", "up b", "down", "up a"), reconnect())
+        assertEquals(listOf("probe a", "probe b", "up a"), reconnect())
+        assertTrue(triedB())
     }
 
     @Test
@@ -435,10 +445,11 @@ class VpnEngineFailoverTest {
         engine.setUiVisible(true)
         engine.connect()
 
-        settle(24_000)
+        // Until a knock has been answered on this device its silence means little, so a tunnel is tried as well.
+        settle(16_500)
         assertEquals(Status.CONNECTING, engine.status)
-        settle(500)
-        assertEquals(listOf("probe a", "probe b", "enroll a", "up a", "down", "enroll b", "up b", "down"), world.log)
+        settle(1_000)
+        assertEquals(listOf("probe a", "probe b", "enroll a", "enroll b", "up a", "down", "up b", "down"), world.log)
         assertEquals(Status.ERROR, engine.status)
         assertEquals("all_servers_down", engine.error?.code)
         assertEquals("текст: all_servers_down", engine.error?.message)
@@ -447,30 +458,29 @@ class VpnEngineFailoverTest {
         assertEquals(listOf(ServerStatus.DOWN, ServerStatus.DOWN), listOf(a, b).map { engine.statusOf(it) })
 
         // Both servers are in their cooldowns now. With nothing else to try the cooldowns are
-        // ignored: 5 s later both are probed and tried again.
+        // ignored: 5 s later both are probed and tried again. But not with a tunnel.
+        val changes = ArrayList<Pair<Long, Status>>()
+        backgroundScope.launch { engine.state.map { it.status }.distinctUntilChanged().collect { changes += now to it } }
+        world.clearHistory()
         settle(5_500)
         assertEquals(Status.CONNECTING, engine.status)
         assertNull(engine.error)
-        assertEquals(listOf("probe a", "probe b", "up a"), world.log.drop(8))
+        assertEquals(listOf("probe a", "probe b"), world.log)
+        assertEquals(listOf("a", "b"), world.knocks.takeLast(2).map { it.second })
 
-        // The pause between whole cycles doubles from 5 s up to a minute. A cycle that only asks
-        // the servers takes the 20 ms of the slower one.
-        settle(900_000)
-        val pauses = ArrayList<Long>()
-        for ((index, entry) in world.timeline.withIndex()) {
-            if (entry.second == "probe a" && index > 0) pauses += entry.first - world.timeline[index - 1].first
-        }
-        assertEquals(listOf(5_000L, 10_000, 20_000, 40_000, 60_000, 60_000), pauses.take(6).map { it / 1_000 * 1_000 })
+        // The pause between whole cycles doubles from 5 s up to a minute.
+        settle(1_500_000)
+        val pauses = changes.zipWithNext().filter { (one, _) -> one.second == Status.ERROR }.map { (one, next) -> next.first - one.first }
+        assertEquals(listOf(10_000L, 20_000, 40_000, 60_000, 60_000), pauses.drop(1).take(5).map { it / 1_000 * 1_000 })
         assertTrue(pauses.drop(6).all { it / 1_000 == 60L })
-        // Both are tried each time, but with nothing new to hope for not more often than every two minutes.
-        // (A try whose parameters are older than five minutes is two tunnels: before and after new ones.)
-        val tries = world.timeline.filter { it.second == "up b" }.map { it.first }.fold(emptyList<Long>()) { all, at -> if (all.isEmpty() || at - all.last() > 15_000) all + at else all }
-        assertTrue(world.timeline.count { it.second == "up a" } >= tries.size)
-        assertTrue("$tries", tries.takeLast(4).zipWithNext().all { (one, next) -> next - one in 120_000L..240_000L })
+        // With nothing new to hope for the tunnels follow every ten minutes.
+        val tries = world.timeline.filter { it.second == "up b" }.map { it.first }
+        assertEquals(world.timeline.count { it.second == "up a" }, tries.size)
+        assertTrue("$tries", tries.size == 2 && tries.zipWithNext().all { (one, next) -> next - one in 600_000L..720_000L })
 
-        // One of them returns: the next attempt connects and the error is gone.
+        // One of them returns: the next knock tells.
         world.server(b).alive = true
-        settle(200_000)
+        settle(8_000)
         assertEquals(Status.CONNECTED, engine.status)
         assertEquals(b, engine.activeUrl)
         assertNull(engine.error)
@@ -549,9 +559,10 @@ class VpnEngineFailoverTest {
 
     // ---- Watchdog ---------------------------------------------------------------------------------
 
+    /** As on a device that cannot knock; for all the others see [silentServerIsReenrolledThenLeftForTheNextOne]. */
     @Test
     fun silentServerIsRestartedThenReenrolledThenLeftForTheNextOne() = runTest {
-        val world = world()
+        val world = world().apply { knockFate = Knock.Unsent }
         world.server(a).latencyMs = 10
         world.server(b).latencyMs = 30
         val engine = fleet(world, a, b)
@@ -725,9 +736,59 @@ class VpnEngineFailoverTest {
         assertEquals("the same server still carries the user's trust", a, world.upServer)
     }
 
+    /** The same without a tunnel that leads nowhere, and in half the time. */
+    @Test
+    fun silentServerIsReenrolledThenLeftForTheNextOne() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        val seen = statuses(engine)
+        world.clearHistory()
+        world.appTraffic = 1_000
+        world.server(a).alive = false
+        settleUntil(35_000) { "down" in world.log }
+        val downAt = world.timeline.first { it.second == "down" }.first
+
+        settleUntil(downAt + 2_600)
+        assertEquals("step 1: ask who is there, and knock", listOf("down", "probe a", "probe b"), world.log)
+        assertEquals(Status.CONNECTING, engine.status)
+        settleUntil(downAt + 3_000)
+        assertEquals("step 2: enroll again", listOf("down", "probe a", "probe b", "enroll a"), world.log)
+        settleUntil(downAt + 7_000)
+        assertEquals("step 3: the next one", listOf("down", "probe a", "probe b", "enroll a", "probe b", "enroll b", "up b"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(b, engine.activeUrl)
+        assertEquals(ServerStatus.DOWN, engine.statusOf(a))
+        assertFalse("a failover is not an error", Status.ERROR in seen)
+    }
+
+    @Test
+    fun oneOfTheNextKnocksIsEnoughWhenTheServerComesBack() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        world.clearHistory()
+
+        world.appTraffic = 1_000
+        world.server(a).alive = false
+        settleUntil(36_000) { "down" in world.log }
+        settle(1_500)
+        world.server(a).alive = true
+        settle(2_000)
+        assertEquals(listOf("down", "probe a", "probe b", "up a"), world.log)
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(a, engine.activeUrl)
+    }
+
     @Test
     fun restartAloneIsEnoughWhenTheServerComesBack() = runTest {
-        val world = world()
+        val world = world().apply { knockFate = Knock.Unsent }
         world.server(a).latencyMs = 10
         world.server(b).latencyMs = 30
         val engine = fleet(world, a, b)
@@ -826,7 +887,7 @@ class VpnEngineFailoverTest {
         settle(1_000)
         assertEquals(listOf("probe a", "probe b", "up a"), world.log)
         assertEquals(Status.CONNECTED, engine.status)
-        assertEquals(4_000L, world.timeline.last().first - world.timeline.first().first)
+        assertEquals("and the knock takes a moment", 4_010 + Handshake.REST_MS, world.timeline.last().first - world.timeline.first().first)
 
         // Four seconds for nothing: the next connections do not pay for that again.
         engine.disconnect()
@@ -1136,8 +1197,8 @@ class VpnEngineFailoverTest {
         world.server(a).apply { alive = false; enrollFailure = VpnFailure(ErrorCode.ENROLL_KEY_INVALID, retryable = false) }
         val engine = fleet(world, a)
         engine.connect()
-        settle(12_500)
-        assertEquals("the 401 changes nothing: the tunnel is back up with what the device has", listOf("up a", "down", "probe a", "enroll a", "up a"), world.log)
+        settle(7_000)
+        assertEquals("the 401 changes nothing: the last resort is a tunnel with what the device has", listOf("probe a", "enroll a", "up a"), world.log)
         assertEquals(Status.CONNECTING, engine.status)
         assertNull(engine.error)
         assertEquals(stored, world.secrets.getValue(EnrollmentStore.SECRET))
@@ -1161,7 +1222,7 @@ class VpnEngineFailoverTest {
         world.server(a).apply { alive = false; enrollFailure = VpnFailure(ErrorCode.ENROLL_KEY_REQUIRED, retryable = false) }
         val engine = fleet(world, a)
         engine.connect()
-        settle(18_500)
+        settle(12_500)
         assertEquals(Status.ERROR, engine.status)
         assertEquals("not 'the invite is invalid': the device is enrolled", "no_handshake", engine.error?.code)
         assertEquals(true, engine.error?.retrying)
@@ -1417,28 +1478,31 @@ class VpnEngineFailoverTest {
 
     @Test
     fun userDisconnectDuringFailoverSticks() = runTest {
-        val world = world()
-        world.server(a).apply { latencyMs = 10; alive = false }
-        world.server(b).apply { latencyMs = 30; alive = false }
-        val engine = fleet(world, a, b)
-        engine.connect()
-        settle(6_000)
-        assertEquals(listOf("probe a", "probe b", "enroll a", "up a"), world.log)
+        // In the middle of waiting for the first server, for the second one, and for a tunnel after all.
+        for ((afterMs, tried) in listOf(2_000L to listOf("enroll a"), 5_000L to listOf("enroll a", "enroll b"), 7_000L to listOf("enroll a", "enroll b", "up a"))) {
+            val world = world()
+            world.server(a).apply { latencyMs = 10; alive = false }
+            world.server(b).apply { latencyMs = 30; alive = false }
+            val engine = fleet(world, a, b)
+            engine.connect()
+            settle(afterMs)
+            assertEquals(listOf("probe a", "probe b") + tried, world.log)
 
-        // In the middle of waiting for the first server.
-        engine.disconnect()
-        settle(100)
-        assertEquals(Status.DISCONNECTED, engine.status)
-        assertTrue(world.userDisconnected)
-        world.clearHistory()
-        world.server(a).alive = true
-        world.server(b).alive = true
-        engine.onNetworkChanged()
-        engine.setUiVisible(false)
-        settle(3_600_000)
-        assertEquals("no second server, no retry", emptyList<String>(), world.ops)
-        assertEquals(Status.DISCONNECTED, engine.status)
-        assertFalse(engine.wantsAutoConnect())
+            engine.disconnect()
+            settle(100)
+            assertEquals(Status.DISCONNECTED, engine.status)
+            assertTrue(world.userDisconnected)
+            world.clearHistory()
+            world.server(a).alive = true
+            world.server(b).alive = true
+            engine.onNetworkChanged()
+            engine.setUiVisible(false)
+            settle(3_600_000)
+            assertEquals("no second server, no retry", emptyList<String>(), world.ops)
+            assertEquals("not even a knock", emptyList<Pair<Long, String>>(), world.knocks)
+            assertEquals(Status.DISCONNECTED, engine.status)
+            assertFalse(engine.wantsAutoConnect())
+        }
     }
 
     @Test
@@ -1448,7 +1512,7 @@ class VpnEngineFailoverTest {
         world.server(b).alive = false
         val engine = fleet(world, a, b)
         engine.connect()
-        settle(25_000)
+        settle(18_000)
         assertEquals("all_servers_down", engine.error?.code)
 
         engine.disconnect()
@@ -1516,7 +1580,7 @@ class VpnEngineFailoverTest {
         assertEquals("update_required", engine.error?.code)
         assertEquals(false, engine.error?.retrying)
         settle(60_000)
-        assertEquals("nothing but an update helps", listOf("up a", "down", "probe a"), world.log)
+        assertEquals("nothing but an update helps", listOf("probe a"), world.log)
 
         // Should it take them for a while longer, they are still not used for ever.
         world.server(a).alive = true

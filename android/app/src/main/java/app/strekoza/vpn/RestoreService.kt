@@ -166,7 +166,7 @@ class RestoreService : Service() {
             WaitReason.OFFLINE -> R.string.notif_offline_title to R.string.notif_offline_text
             WaitReason.SERVERS -> R.string.notif_servers_title to R.string.notif_servers_text
             WaitReason.PAUSE -> R.string.notif_pause_title to R.string.notif_pause_text
-            null -> R.string.app_name to R.string.notif_restore_text
+            WaitReason.SEARCH, null -> R.string.app_name to R.string.notif_restore_text
         }
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_drone)

@@ -96,7 +96,7 @@ class VpnEngineKeyTest {
             if (used) world.trouble()
             if (!used && name == "mute after the handshake") continue
             val idle = watch(engine, world, 10 * 60_000)
-            assertTrue("$name: $idle ms", idle <= 180_000)
+            assertTrue("$name: $idle ms", idle <= 20_000)
             engine.disconnect()
             settle()
         }
@@ -110,9 +110,9 @@ class VpnEngineKeyTest {
             world.trouble()
             val engine = engine(world).also { it.setUiVisible(true) }
             runCurrent()
-            assertEquals("$name: ${world.log}", listOf("up a"), world.log)
+            assertEquals("$name: a knock comes first", emptyList<String>(), world.log)
             val idle = watch(engine, world, 10 * 60_000)
-            assertTrue("$name: $idle ms", idle <= 180_000)
+            assertTrue("$name: $idle ms", idle <= 20_000)
             engine.disconnect()
             settle()
         }
@@ -125,6 +125,9 @@ class VpnEngineKeyTest {
         val engine = engine(world)
         engine.connect()
         settle(3_000)
+        assertFalse(world.tunnelIsUp)
+        // Nobody has answered a knock, but this device does not know yet what that means.
+        settle(4_000)
         assertTrue(world.tunnelIsUp)
         engine.disconnect()
         runCurrent()

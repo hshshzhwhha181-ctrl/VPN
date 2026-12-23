@@ -120,11 +120,8 @@ class VpnEngineDetectionTest {
             world.server(a).alive = false
 
             timeUntil(60_000) { engine.status == Status.CONNECTED && engine.activeUrl == b }
-            // a still answers over HTTPS, so it gets its chances: a restart, then new parameters.
-            assertEquals(
-                listOf("down", "probe a", "probe b", "up a", "down", "enroll a", "up a", "down", "probe b", "enroll b", "up b"),
-                world.log,
-            )
+            // a still answers over HTTPS, so it gets its chances: some knocks, then new parameters.
+            assertEquals(listOf("down", "probe a", "probe b", "enroll a", "probe b", "enroll b", "up b"), world.log)
             assertEquals(ServerStatus.DOWN, engine.state.value.servers.single { it.url == a }.status)
         }
     }
@@ -149,7 +146,7 @@ class VpnEngineDetectionTest {
         world.server(a).apply { alive = false; onEnrolled = { alive = true } }
 
         timeUntil(60_000) { Status.CONNECTING in seen && engine.status == Status.CONNECTED }
-        assertEquals(listOf("down", "probe a", "probe b", "up a", "down", "enroll a", "up a"), world.log)
+        assertEquals(listOf("down", "probe a", "probe b", "enroll a", "up a"), world.log)
         assertEquals(a, engine.activeUrl)
     }
 
@@ -259,7 +256,7 @@ class VpnEngineDetectionTest {
         val (world, engine) = connected(visible = true, a) { appTraffic = 3_000 }
         val before = engine.state.value.rxBytes
         world.server(a).alive = false
-        timeUntil(45_000) { world.log.lastOrNull() == "up a" }
+        timeUntil(45_000) { world.log.lastOrNull() == "probe a" }
         world.server(a).alive = true
         settle(10 * 60_000)
         assertEquals("one restart cured it", listOf("down", "probe a", "up a"), world.log)

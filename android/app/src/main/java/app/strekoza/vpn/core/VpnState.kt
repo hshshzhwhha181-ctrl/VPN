@@ -67,7 +67,7 @@ enum class Step(val wire: String) {
     /** Asking a server for this device's tunnel parameters. */
     KEY("key"),
 
-    /** The tunnel is up and waits for the server's first answer. */
+    /** Waiting for the server's first answer. */
     HANDSHAKE("handshake"),
 }
 

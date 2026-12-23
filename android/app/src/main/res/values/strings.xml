@@ -34,7 +34,7 @@
     <string name="vpn_settings_missing">Откройте настройки телефона и найдите раздел «VPN».</string>
 
     <string name="invite_title">Подключить сервер?</string>
-    <string name="invite_message">Весь интернет-трафик устройства пойдёт через сервер %1$s. Подключайтесь только к серверам, которым доверяете.</string>
+    <string name="invite_message">Интернет-трафик устройства пойдёт через сервер %1$s, кроме сервисов из белого списка в настройках. Подключайтесь только к серверам, которым доверяете.</string>
     <string name="invite_insecure">Адрес сервера указан без шифрования (http). Параметры подключения могут подменить по пути.</string>
     <string name="invite_confirm">Подключить</string>
     <string name="invite_invalid">Не удалось распознать ссылку-приглашение</string>

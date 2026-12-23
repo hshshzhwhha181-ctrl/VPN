@@ -224,13 +224,13 @@ jobs:
             android/gradle/libs.versions.toml
             android/gradle/wrapper/gradle-wrapper.properties
 
-      # The script pins the upstream commits, so its hash names the result.
+      # The script pins the upstream commits, so its hash and that of the patch name the result.
       - uses: actions/cache@v6
         with:
           path: |
             android/libs/awg-tunnel-*.aar
             android/libs/awg-tunnel-*.buildinfo
-          key: awg-android-${{ hashFiles('android/scripts/build-awg-tunnel.sh') }}
+          key: awg-android-${{ hashFiles('android/scripts/build-awg-tunnel.sh', 'android/scripts/awg-tunnel.patch') }}
       # Installs the NDK it needs. Maven Central sometimes answers "too many
       # requests"; the next attempt goes on from where the last one stopped.
       - name: Build the tunnel library

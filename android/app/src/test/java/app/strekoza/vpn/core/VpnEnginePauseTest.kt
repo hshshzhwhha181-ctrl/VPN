@@ -91,7 +91,7 @@ class VpnEnginePauseTest {
             settle(500)
             assertEquals(Status.CONNECTED, engine.state.value.status)
             assertEquals(listOf("down", "up a"), world.log)
-            assertEquals(end, world.timeline.last().first)
+            assertEquals("after one knock and a rest", end + 20 + Handshake.REST_MS, world.timeline.last().first)
 
             // Should the server be gone by then, the other one takes over just as at any other start.
             world.server(b).latencyMs = 25
@@ -100,7 +100,7 @@ class VpnEnginePauseTest {
             settle(2_500)
             assertEquals(Status.CONNECTED, engine.state.value.status)
             assertEquals(b, engine.state.value.server.url)
-            assertEquals(listOf("down", "up a", "down", "enroll b", "up b"), world.log)
+            assertEquals(listOf("down", "enroll b", "up b"), world.log)
             engine.disconnect()
             settle()
         }

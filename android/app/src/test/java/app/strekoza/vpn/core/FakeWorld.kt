@@ -67,6 +67,7 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
     override var pausedUntil: Long? = null
     override var direct = DirectChoice()
     override var holdOnBreak = false
+    override var knockTrust = 0
 
     /** "Always-on VPN" in the system settings; the system says so only while a tunnel is up. */
     var systemAlwaysOn = false
@@ -145,6 +146,13 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
     var pingsAnsweredByOthers = false
     val serverPings = ArrayList<String>()
 
+    /** What the device or the network makes of knocks, where they do not share the fate of the tunnel's packets. */
+    var knockFate: Knock? = null
+    var knockFailure: Exception? = null
+
+    /** When and where the engine knocked. */
+    val knocks = ArrayList<Pair<Long, String>>()
+
     /** Round trip through the tunnel. */
     var tunnelPingMs = 34L
 
@@ -164,9 +172,9 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
 
     /** While true the servers complete handshakes, the first one [handshakeDelayMs] after the tunnel comes up. */
     var serverAlive = true
-    var handshakeDelayMs = 300L
+    var handshakeDelayMs = USUAL_DELAY_MS
 
-    /** The first message of every tunnel is lost, and the engine in it says it again after this long. */
+    /** The first message of every tunnel is lost, and the engine in it says it again after this long. So is the first of every knock. */
     var firstLostRetryMs: Long? = null
 
     /** What starting and stopping the VPN service costs on a phone. */
@@ -336,6 +344,33 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         return server.nextPings.removeFirstOrNull() ?: Ping.Answered(server.latencyMs)
     }
 
+    /**
+     * One handshake, as the engine in the tunnel would make it: a server that answers the one answers
+     * the other. Only a question that is lost is repeated sooner here.
+     */
+    override suspend fun knock(identity: KeyPair, enrollment: Enrollment, timeoutMs: Long, patient: Boolean): Knock {
+        val server = server(enrollment.serverUrl)
+        knocks += uptimeMs() to server.label
+        if (tunnelIsUp && upServer == server.url) violations += "knocked at ${server.url} with a tunnel to it"
+        knockFailure?.let { throw it }
+        knockFate?.let { fate ->
+            delay(if (fate == Knock.Silent) timeoutMs else 0)
+            return fate
+        }
+        val startedAt = uptimeMs()
+        val roundTripMs = server.rttMs ?: if (handshakeDelayMs > USUAL_DELAY_MS) handshakeDelayMs else server.latencyMs
+        for ((number, at) in (if (patient) KNOCKS_AT_MS else listOf(0L)).withIndex()) {
+            delay(startedAt + at - uptimeMs())
+            if (number == 0 && firstLostRetryMs != null) continue
+            if (online && serverAlive && server.alive && !uplinkBlocked) {
+                delay(roundTripMs)
+                return Knock.Answered(roundTripMs)
+            }
+        }
+        delay(startedAt + timeoutMs - uptimeMs())
+        return Knock.Silent
+    }
+
     override suspend fun pingThroughTunnel(address: String, timeoutMs: Int): Ping {
         livePings += uptimeMs() to address
         if (!tunnelIsUp) violations += "pinged $address outside of a tunnel"
@@ -450,6 +485,7 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         siteRequests.clear()
         serverPings.clear()
         livePings.clear()
+        knocks.clear()
     }
 
     fun assertNoViolations() = assertEquals(emptyList<String>(), violations)
@@ -462,6 +498,10 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         const val KEEPALIVE_EVERY_MS = 25_000L
         const val POKE_BYTES = 92L
         const val TCP_BYTES = 108L
+        const val USUAL_DELAY_MS = 300L
+
+        /** When a knock is repeated; see [UdpKnock]. */
+        val KNOCKS_AT_MS = listOf(0L, 1_000L, 2_500L, 5_000L, 9_000L)
         const val SITE_MS = 40L
         const val SITE_REFUSAL_MS = 900L
         const val ENROLL_GIVE_UP_MS = 26_000L

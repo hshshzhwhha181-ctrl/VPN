@@ -23,6 +23,15 @@ import java.net.InetAddress
 class TunnelService : GoBackend.VpnService() {
     override fun getBuilder(): Builder = DirectBuilder(routes)
 
+    /**
+     * Without an intent it is Android that starts the service again, because the process was killed.
+     * The library would take that for "Always-on VPN", which comes with an intent of its own.
+     */
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent == null) (application as StrekozaApp).vpn.onServiceRestarted()
+        return super.onStartCommand(intent ?: Intent(this, javaClass), flags, startId)
+    }
+
     private inner class DirectBuilder(private val routes: Routes) : Builder() {
         /**
          * The routes past the tunnel come with the route that sends everything into it. The library

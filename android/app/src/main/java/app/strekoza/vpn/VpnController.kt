@@ -18,6 +18,7 @@ import app.strekoza.vpn.core.Enrollment
 import app.strekoza.vpn.core.ErrorCode
 import app.strekoza.vpn.core.EventLog
 import app.strekoza.vpn.core.InfoClient
+import app.strekoza.vpn.core.Knock
 import app.strekoza.vpn.core.NetworkType
 import app.strekoza.vpn.core.Ping
 import app.strekoza.vpn.core.ServerLabel
@@ -147,6 +148,7 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
     override var pausedUntil: Long? by prefs::pausedUntil
     override var direct: DirectChoice by directAccess::choice
     override var holdOnBreak: Boolean by prefs::holdOnBreak
+    override var knockTrust: Int by prefs::knockTrust
 
     override val features: List<String>
         // Before Android 13 an app cannot offer its tile; the user finds it in the panel's own editor.
@@ -218,6 +220,21 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
         }
 
     // ---- AmneziaWG backend --------------------------------------------------------------------
+
+    /** The tunnel library takes a moment to load. While a server is asked whether it is needed there is time for that. */
+    override suspend fun knock(identity: KeyPair, enrollment: Enrollment, timeoutMs: Long, patient: Boolean): Knock {
+        if (!backend.isInitialized()) {
+            background.launch {
+                try {
+                    backend.value
+                } catch (e: LinkageError) {
+                    // tunnelUp() will find the same, and report it.
+                    Log.w(TAG, "The tunnel library cannot be loaded", e)
+                }
+            }
+        }
+        return outside.knock(identity, enrollment, timeoutMs, patient)
+    }
 
     override suspend fun tunnelUp(identity: KeyPair, enrollment: Enrollment, options: TunnelOptions) {
         // Parameters the library refuses are reported as a final BAD_RESPONSE; the engine then

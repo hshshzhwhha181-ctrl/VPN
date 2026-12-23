@@ -365,10 +365,10 @@ class VpnEngineTest {
         val world = world().apply { serverAlive = false }
         val engine = engine(world)
         engine.autoStart()
-        // Every start of the tunnel gets 12 s to produce a handshake.
-        settle(11_000)
+        // Three knocks, and as this device knows nothing about knocks yet, a tunnel with two chances.
+        settle(8_200)
         assertEquals(Status.CONNECTING, engine.status)
-        settle(2_000)
+        settle(800)
         assertEquals(Status.ERROR, engine.status)
         assertEquals("no_handshake", engine.state.value.error?.code)
         assertEquals("the UI is told that the client keeps trying", true, engine.state.value.error?.retrying)
@@ -376,10 +376,11 @@ class VpnEngineTest {
         assertFalse("no traffic is blackholed while waiting to retry", world.tunnelIsUp)
 
         // First retry after 5 s. The server confirmed the enrollment seconds ago, so it is reused.
-        settle(4_500)
+        settle(5_000)
         assertEquals(Status.CONNECTING, engine.status)
-        assertEquals(listOf("enroll", "up", "down", "up"), world.ops)
-        settle(12_000)
+        settle(2_000)
+        assertEquals("nor is there another tunnel", listOf("enroll", "up", "down"), world.ops)
+        settle(1_000)
         assertEquals(Status.ERROR, engine.status)
 
         // Second retry only after 10 s.
@@ -402,13 +403,13 @@ class VpnEngineTest {
 
         val engine = engine(world)
         engine.autoStart()
-        // Long enough for a second message, should the first have been lost.
-        settle(5_400)
+        // Long enough for a second and a third knock, should the first have been lost.
+        settle(2_600)
         assertEquals(Status.CONNECTING, engine.status)
-        assertEquals(listOf("up"), world.ops)
+        assertEquals(emptyList<String>(), world.ops)
         settle(1_000)
         // FakeWorld notes a violation if the tunnel was up when the request went out.
-        assertEquals(listOf("up", "down", "enroll", "up"), world.ops)
+        assertEquals(listOf("enroll", "up"), world.ops)
         assertEquals(Status.CONNECTED, engine.status)
     }
 
@@ -660,8 +661,7 @@ class VpnEngineTest {
         settle(19_000)
         assertEquals("the new network gets 20 s to settle", emptyList<String>(), world.ops)
         assertEquals(1, world.pokes.size)
-        settle(6_000)
-        assertEquals(listOf("down", "up"), world.ops)
+        settleUntil(6_000) { "down" in world.ops }
         world.serverAlive = true
         settle(3_000)
         assertEquals(listOf("down", "up"), world.ops)
@@ -690,15 +690,12 @@ class VpnEngineTest {
         val engine = connectedEngine(world)
         world.serverAlive = false
         // Step to the moment right after the watchdog restarted the dead tunnel.
-        var waited = 0
-        while (world.ops.size < 4 && waited < 300_000) {
-            settle(500)
-            waited += 500
-        }
+        settleUntil(300_000) { world.ops.size == 3 }
+        world.serverAlive = true
+        settleUntil(5_000) { world.ops.size == 4 }
         assertEquals(listOf("enroll", "up", "down", "up"), world.ops)
 
         // The restarted tunnel is torn down by the dying old service instance.
-        world.serverAlive = true
         world.tunnelIsUp = false
         engine.onTunnelRevoked()
         settle(2_000)
@@ -730,12 +727,13 @@ class VpnEngineTest {
         // Dead for a while -> restart (the fake, like amneziawg-go, counts from zero again).
         world.serverAlive = false
         world.clearHistory()
-        settleUntil(200_000) { world.ops.size >= 2 }
-        assertEquals(listOf("down", "up"), world.ops)
+        settleUntil(200_000) { world.ops.size >= 1 }
         assertEquals(1_000L, engine.state.value.rxBytes)
         val sent = engine.state.value.txBytes
         assertTrue("it tried: $sent", sent > 200)
         world.serverAlive = true
+        settleUntil(5_000) { world.ops.size >= 2 }
+        assertEquals(listOf("down", "up"), world.ops)
         settle(1_000)
         world.rx = 50
         world.tx = 5
@@ -833,6 +831,36 @@ class VpnEngineTest {
         settle()
         assertEquals(Status.CONNECTED, second.status)
         assertEquals("the stored parameters are enough", listOf("up"), world.ops)
+    }
+
+    /** Whoever presses the button and swipes the app away kills the process before the tunnel is down. */
+    @Test
+    fun aTunnelThatWasBeingSwitchedOffStaysOffAfterTheProcessWasKilled() = runTest {
+        val world = world()
+        val first = engine(world)
+        first.connect()
+        settle()
+        assertEquals(Status.CONNECTED, first.status)
+        first.disconnect()
+        settle(1)
+
+        world.processRestarted()
+        val second = engine(world)
+        second.onServiceRestarted()
+        second.restoreAfterBoot(timeoutMs = 120_000, afterKill = true)
+        settle()
+        assertEquals(Status.DISCONNECTED, second.status)
+        assertEquals(emptyList<String>(), world.ops)
+
+        // "Always-on VPN" in the settings of the system is a wish of its own, and that tunnel comes back.
+        second.onAlwaysOnTriggered()
+        settle()
+        assertEquals(Status.CONNECTED, second.status)
+        world.processRestarted()
+        val third = engine(world)
+        third.onServiceRestarted()
+        settle()
+        assertEquals(Status.CONNECTED, third.status)
     }
 
     @Test

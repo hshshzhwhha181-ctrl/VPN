@@ -6,7 +6,8 @@
 #
 # There is no official Maven artifact of the library, and a binary of unknown origin has no place
 # in a VPN client, so the AAR is neither downloaded nor committed: it is built here, from the
-# exact commits named below, and the Gradle build consumes the resulting file.
+# exact commits named below, and the Gradle build consumes the resulting file. One change of our
+# own is applied to them: awg-tunnel.patch, which says itself what it is for.
 #
 # What the build fetches (nothing else):
 #   - the three pinned git commits (github.com)
@@ -47,10 +48,10 @@ AWG_ANDROID_REPO=${AWG_ANDROID_REPO:-https://github.com/amnezia-vpn/amneziawg-an
 AWG_TOOLS_REPO=${AWG_TOOLS_REPO:-https://github.com/amnezia-vpn/amneziawg-tools}
 AWG_ELF_CLEANER_REPO=${AWG_ELF_CLEANER_REPO:-https://github.com/termux/termux-elf-cleaner}
 
-# sha256 of the AAR these pins produce on Linux x86_64. The build turned out to be deterministic
+# sha256 of the AAR these pins and the patch produce on Linux x86_64. The build turned out to be deterministic
 # there (same hash from two independent checkouts in different directories). Another host
 # platform may legitimately produce other bytes, so a difference is reported, not fatal.
-AWG_AAR_SHA256_LINUX_X86_64=009f33c9680fd5e8f2ff66b3f69ccaa7b765ae785960cacda06634893fe85045
+AWG_AAR_SHA256_LINUX_X86_64=ce08ffecdd5a92d217abd22d43deb0ac036072bcaf69a8b3e99785528bb87539
 
 # The package name is compiled into the two root-only command line tools of the AAR (which the
 # app does not ship). It is set anyway so that the build has no dependency on upstream's default.
@@ -91,7 +92,8 @@ VERSION=$(property "$ANDROID_DIR/gradle.properties" 'strekoza\.awgTunnelVersion'
 OUT_DIR=$ANDROID_DIR/libs
 AAR=$OUT_DIR/awg-tunnel-$VERSION.aar
 INFO=$OUT_DIR/awg-tunnel-$VERSION.buildinfo
-PIN="android=$AWG_ANDROID_COMMIT tools=$AWG_TOOLS_COMMIT elf-cleaner=$AWG_ELF_CLEANER_COMMIT package=$APP_PACKAGE"
+PATCH=$SCRIPT_DIR/awg-tunnel.patch
+PIN="android=$AWG_ANDROID_COMMIT tools=$AWG_TOOLS_COMMIT elf-cleaner=$AWG_ELF_CLEANER_COMMIT package=$APP_PACKAGE patch=$(sha256_of "$PATCH")"
 
 # ---- Idempotence: nothing to do when the AAR of exactly these pins is already there ----------------
 
@@ -149,6 +151,8 @@ fetch_commit() {
 SRC=$CACHE/src/amneziawg-android-$AWG_ANDROID_COMMIT
 if [[ $MODE == force ]]; then rm -rf "$SRC"; fi
 mkdir -p "$CACHE/src"
+# An earlier run has left its patched files behind.
+if [[ -d $SRC/.git ]]; then git -C "$SRC" checkout -q -- . ; fi
 
 fetch_commit "$SRC" "$AWG_ANDROID_REPO" "$AWG_ANDROID_COMMIT"
 
@@ -164,6 +168,8 @@ fetch_commit "$SRC/tunnel/tools/elf-cleaner" "$AWG_ELF_CLEANER_REPO" "$AWG_ELF_C
 upstream_version=$(property "$SRC/gradle.properties" amneziawgVersionName)
 [[ $upstream_version == "$VERSION" ]] \
     || die "the pinned commit is version $upstream_version, but gradle.properties says strekoza.awgTunnelVersion=$VERSION"
+
+git -C "$SRC" apply "$PATCH" || die "$PATCH does not fit the pinned commit"
 
 # Toolchain versions come from upstream's own build files.
 setting() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\"\{0,1\}\([^\"]*\)\"\{0,1\}[[:space:]]*$/\1/p" "$SRC/settings.gradle.kts" | head -n 1; }
@@ -248,6 +254,10 @@ export ANDROID_PACKAGE_NAME=$APP_PACKAGE
 export ANDROID_HOME=$SDK
 unset ANDROID_SDK_ROOT ANDROID_NDK_HOME ANDROID_NDK_ROOT GOROOT GOBIN GOTOOLCHAIN
 
+# Upstream's CMake target for the engine does not notice changed Go files and would hand out the
+# library of an earlier build.
+rm -rf "${SRC:?}/tunnel/build" "${SRC:?}/tunnel/.cxx"
+
 log "building :tunnel:assembleRelease (this compiles amneziawg-go for ${#ABIS[@]} ABIs and takes a few minutes)"
 # --no-build-cache: the native libraries must come out of this checkout, not out of a Gradle
 # build cache entry of unknown history.
@@ -267,6 +277,10 @@ done
 unzip -p "$BUILT" classes.jar > "$CACHE/classes.jar.tmp"
 unzip -Z1 "$CACHE/classes.jar.tmp" | grep -qx 'org/amnezia/awg/backend/GoBackend.class' \
     || die "org.amnezia.awg.backend.GoBackend is missing from the AAR"
+# The patched Java side would crash with an engine that does not have the patch.
+for abi in "${ABIS[@]}"; do
+    unzip -p "$BUILT" "jni/$abi/libwg-go.so" | grep -ac awgStart >/dev/null || die "the engine for $abi was built without $PATCH"
+done
 rm -f "$CACHE/classes.jar.tmp"
 
 mkdir -p "$OUT_DIR"

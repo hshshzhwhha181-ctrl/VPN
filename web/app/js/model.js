@@ -18,6 +18,7 @@
  *                     much of it is cipher
  *   whitelistAdvice(networkType) -> { who, way }, each [sentence, explanation]
  *   directHint(state.direct) -> what the row "Белый список" of the settings says
+ *   pauseText(state) -> what the sheet of the pause says about it
  *   createAttempts() -> { ask(bypass), show(state) -> state }
  *   createWish() -> { ask() -> true | false | null, on(), drop(), show(state) -> state }
  *   createPingLog(limit) -> { values, push(state) -> boolean }
@@ -327,18 +328,30 @@
     return date.getHours() + ':' + ('0' + date.getMinutes()).slice(-2);
   }
 
+  // "Block connections without VPN" of Android: without a tunnel the other apps have no
+  // internet at all, whatever this app does
+  function isShut(state) {
+    return !!state.direct && state.direct.blocked;
+  }
+
   // Where the traffic of the other apps goes while the client keeps trying, if it says so
   function aside(state) {
     var error = state.error || {};
-    if (!error.retrying || error.code === 'offline') {
+    if (!error.retrying || error.code === 'offline' || typeof state.tunnelUp !== 'boolean') {
       return '';
+    }
+    if (isShut(state)) {
+      return 'Android не пускает в интернет без VPN.';
     }
     if (state.stalled) {
       // As wide as the sentence in whose place it stands for some seconds: no other line moves
       return 'Пока интернет на паузе, жду.';
     }
-    return state.tunnelUp === true ? 'Интернет на паузе: включена защита при обрыве.' :
-      state.tunnelUp === false ? 'Пока интернет идёт без VPN.' : '';
+    if (!state.tunnelUp) {
+      return 'Пока интернет идёт без VPN.';
+    }
+    // The client holds the tunnel for its own switch, and for "Always-on VPN" of Android
+    return 'Интернет на паузе: ' + (state.holdOnBreak || state.platform !== 'android' ? 'включена защита при обрыве.' : 'в Android включена «Постоянная VPN».');
   }
 
   // options: { editing, switching, restoring, mouse, line } - line is the place of
@@ -351,6 +364,9 @@
     var out = { chip: copy.chip, tone: copy.tone, a: copy.a, b: copy.b, sub: copy.sub, label: copy.label, wait: '', help: false, update: false, look: state.status };
     if (options.editing) {
       return out;
+    }
+    if (state.again) {
+      out.label = COPY.connected.label;     // nobody has started anything that could be cancelled
     }
     if (state.status === 'error') {
       var error = sayError(state);
@@ -380,9 +396,10 @@
       out.chip = 'Пауза';
       out.a = 'Пауза.';
       out.b = 'Вернусь сам.';
-      out.sub = 'VPN включится в ' + clock(state.pausedUntil) + '.';
-    } else if (state.status === 'disconnected' && options.mouse) {
-      out.b = 'Один клик.';
+      out.sub = 'VPN включится в ' + clock(state.pausedUntil) + '.' + (isShut(state) ? ' До этого Android не пускает в интернет.' : '');
+    } else if (state.status === 'disconnected') {
+      out.b = options.mouse ? 'Один клик.' : copy.b;
+      out.sub = isShut(state) ? 'Android не пускает в интернет без VPN.' : copy.sub;
     }
     return out;
   }
@@ -407,9 +424,13 @@
       line.label = 'Шифрую';
       line.share = STEP_SHARE[state.step] || STEP_SHARE.servers;
     } else if (state.status === 'error') {
-      if (!state.error || state.error.code !== 'offline') {
-        return state.tunnelUp === false ? line : null;
+      if ((!state.error || state.error.code !== 'offline') && state.tunnelUp !== false) {
+        return null;
       }
+      if (isShut(state) || (state.error && state.error.code === 'offline')) {
+        line.plain = 'ничего: интернета нет';
+      }
+    } else if (isShut(state)) {
       line.plain = 'ничего: интернета нет';
     }
     return line;
@@ -430,6 +451,12 @@
     }
     var line = names.length > 1 ? names.slice(0, -1).join(', ') + ' и ' + names[names.length - 1] : names[0];
     return line.charAt(0).toUpperCase() + line.slice(1) + (line === 'Max' ? ' открывается' : ' открываются') + ' напрямую.';
+  }
+
+  // What a pause is good for. Where Android lets nothing past the VPN it only cuts the phone off
+  function pauseText(state) {
+    return isShut(state) ? 'Сейчас пауза не поможет: в Android включено «Блокировать соединения без VPN», и до её конца интернета не будет.' :
+      'Банк или Госуслуги не открываются с VPN? Он выключится на время и включится сам.';
   }
 
   // Who has switched the white list on and what helps, in the words of the headline:
@@ -465,6 +492,7 @@
   function createAttempts() {
     var kept = null;             // { error, networkType, tunnelUp } of the last error, while the client goes on
     var asked = null;            // { bypass, running, until } the attempt of the last tap
+    var on = false;              // it was connected or trying, and what comes next is its own doing
 
     function withFields(state, fields) {
       return Object.assign({}, state, fields);
@@ -476,6 +504,7 @@
       },
       // The state to put on screen. checking: an automatic attempt behind an error;
       // stalled: its tunnel is up, and until it works the other apps have no internet;
+      // again: the client restores by itself what was there a moment ago;
       // viaBypass: the attempt goes around the white list.
       show: function (state) {
         if (asked && !asked.running && Date.now() > asked.until) {
@@ -485,12 +514,14 @@
           if (asked && asked.running) {
             asked = null;
           }
-          kept = isOn(state) ? { error: state.error, networkType: state.networkType, tunnelUp: state.tunnelUp } : null;
+          on = isOn(state);
+          kept = on ? { error: state.error, networkType: state.networkType, tunnelUp: state.tunnelUp } : null;
           return state;
         }
         if (state.status === 'connecting') {
           if (asked) {
             asked.running = true;
+            on = false;
             return asked.bypass ? withFields(state, { viaBypass: true }) : state;
           }
           // On another network the reason is another one
@@ -500,10 +531,12 @@
               tunnelUp: kept.tunnelUp, stalled: kept.tunnelUp === false && state.tunnelUp === true
             });
           }
-        } else {
-          asked = null;
+          kept = null;
+          return on ? withFields(state, { again: true }) : state;
         }
+        asked = null;
         kept = null;
+        on = state.status === 'connected';
         return state;
       }
     };
@@ -673,6 +706,7 @@
     isOn: isOn,
     say: say,
     seen: seen,
+    pauseText: pauseText,
     whitelistAdvice: whitelistAdvice,
     directHint: directHint,
     createAttempts: createAttempts,

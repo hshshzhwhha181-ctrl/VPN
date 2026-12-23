@@ -74,12 +74,16 @@ class Prefs(private val context: Context) {
         get() = prefs.getBoolean(KEY_HOLD, false)
         set(value) = prefs.edit { putBoolean(KEY_HOLD, value) }
 
+    var knockTrust: Int
+        get() = prefs.getInt(KEY_KNOCK_TRUST, 0)
+        set(value) = prefs.edit { putInt(KEY_KNOCK_TRUST, value) }
+
     /** On from the start, with everything on the list; so it is after an update, see [migrateDirect]. */
     var direct: DirectChoice
         get() = prefs.getString(KEY_DIRECT, null)?.let { DirectChoice.parse(it, context.packageName) } ?: DirectChoice()
         set(value) = prefs.edit { putString(KEY_DIRECT, value.toJson().toString()) }
 
-    /** Takes over the applications that were chosen in version 1.4 or before. */
+    /** Takes over the applications that were chosen in version 1.3 or before. */
     fun migrateDirect(list: DirectList) {
         val packages = prefs.getString(KEY_BYPASS_APPS, null) ?: return
         val old = DirectChoice.migrated(prefs.getBoolean(KEY_BYPASS_ENABLED, false), packages.lines().toSet(), list)
@@ -105,9 +109,10 @@ class Prefs(private val context: Context) {
         private const val KEY_ADBLOCK = "adblock"
         private const val KEY_PAUSED_UNTIL = "paused_until"
         private const val KEY_HOLD = "hold_on_break"
+        private const val KEY_KNOCK_TRUST = "knock_trust"
         private const val KEY_DIRECT = "direct"
 
-        // Of version 1.4 and before.
+        // Of version 1.3 and before.
         private const val KEY_BYPASS_ENABLED = "bypass_enabled"
         private const val KEY_BYPASS_APPS = "bypass_apps"
     }

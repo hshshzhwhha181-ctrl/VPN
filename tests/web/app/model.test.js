@@ -234,7 +234,10 @@ test('say: errors promise a retry only when there is one', () => {
   assert.equal(error('all_servers_down', { retrying: true }).a, 'Серверы молчат.');
   assert.equal(error('no_handshake').look, 'error');
   assert.equal(error('no_handshake', { retrying: true, tunnelUp: false }).sub, 'Текст. Пока интернет идёт без VPN.');
-  assert.equal(error('no_handshake', { retrying: true, tunnelUp: true }).sub, 'Текст. Интернет на паузе: включена защита при обрыве.');
+  assert.equal(error('no_handshake', { retrying: true, tunnelUp: true, holdOnBreak: true }).sub, 'Текст. Интернет на паузе: включена защита при обрыве.');
+  // Held although the switch of the app is off: that is the doing of another switch
+  assert.equal(error('no_handshake', { retrying: true, tunnelUp: true }).sub, 'Текст. Интернет на паузе: в Android включена «Постоянная VPN».');
+  assert.equal(Model.say(Object.assign(state({ status: 'error', error: { code: 'dns', message: 'Текст.', retrying: true }, tunnelUp: true }), { platform: 'win32' }), {}).sub, 'Текст. Интернет на паузе: включена защита при обрыве.');
   assert.equal(error('no_handshake', { retrying: true }).sub, 'Текст.');
   assert.equal(error('offline', { retrying: true, tunnelUp: false }).sub, 'Проверьте Wi-Fi или мобильную сеть.');
   assert.equal(error('offline', { retrying: true }).b, 'Жду сеть.');
@@ -316,7 +319,26 @@ test('attempts: automatic ones leave the explanation of a white list on screen',
   }
   // the way is open, and later the tunnel is restored: an ordinary attempt again
   attempts.show(state({ status: 'connected' }));
-  assert.equal(attempts.show(connecting), connecting);
+  assert.deepEqual(attempts.show(connecting), Object.assign({}, connecting, { again: true }));
+});
+
+test('attempts: "Стоп" stays on the button while the client restores what was there, "Отмена" is for a start', () => {
+  const connected = state({ status: 'connected' });
+  const connecting = state({ status: 'connecting' });
+  const error = state({ status: 'error', error: { code: 'no_handshake', retrying: true }, networkType: 'wifi' });
+  const labels = (...states) => {
+    const attempts = Model.createAttempts();
+    return states.map((next) => (next === 'ask' ? attempts.ask() : Model.say(attempts.show(next), {}).label)).filter(Boolean).join(' ');
+  };
+  assert.equal(labels(connecting, connecting, connected, connecting, connecting, connected), 'Отмена Отмена Стоп Стоп Стоп Стоп');
+  // On another network the explanation goes, and the button stays
+  assert.equal(labels(error, connecting, connecting), 'Стоп Стоп Стоп');
+  assert.equal(Model.say(connecting, {}).a, 'Взлетаю.');
+  // Another server chosen, "Проверить сейчас", off and on again
+  assert.equal(labels(connected, 'ask', connecting, connecting, connected, connecting), 'Стоп Отмена Отмена Стоп Стоп');
+  assert.equal(labels(error, 'ask', connecting, error, connecting), 'Стоп Отмена Стоп Стоп');
+  assert.equal(labels(connected, state({ status: 'disconnected' }), connecting), 'Стоп Старт Отмена');
+  assert.equal(labels(state({ status: 'error', error: { code: 'tunnel', retrying: false } }), connecting), 'Повтор Отмена');
 });
 
 test('attempts: one that the user asked for looks like one', () => {
@@ -352,8 +374,8 @@ test('attempts: behind any error only the chip and the line below change', () =>
 
 test('attempts: "Пока интернет идёт без VPN" is not said while the tunnel of an attempt is up', () => {
   const sub = (shown) => Model.say(shown, { line: '' }).sub;
-  const error = (code, tunnelUp) => state({ status: 'error', error: { code, message: 'Текст.', retrying: true }, tunnelUp });
-  const trying = (tunnelUp) => state({ status: 'connecting', step: 'handshake', tunnelUp });
+  const error = (code, tunnelUp) => state({ status: 'error', error: { code, message: 'Текст.', retrying: true }, tunnelUp, holdOnBreak: tunnelUp === true });
+  const trying = (tunnelUp) => state({ status: 'connecting', step: 'handshake', tunnelUp, holdOnBreak: tunnelUp === true });
   for (const code of ['whitelist', 'no_handshake', 'all_servers_down']) {
     const attempts = Model.createAttempts();
     const said = [error(code, false), trying(false), trying(true), trying(false), error(code, false)].map((next) => sub(attempts.show(next)));
@@ -367,6 +389,35 @@ test('attempts: "Пока интернет идёт без VPN" is not said whil
     const silent = Model.createAttempts();
     assert.deepEqual([error(code, null), trying(null)].map((next) => sub(silent.show(next))), ['Текст.', 'Текст.']);
   }
+});
+
+test('"Block connections without VPN" of Android: nowhere is it said that the internet goes on without one', () => {
+  const direct = { enabled: true, groups: { banks: true }, apps: 0, sites: 0, own: [], blocked: true };
+  const off = say({ status: 'disconnected', direct });
+  assert.deepEqual([off.a, off.sub], ['Не защищён.', 'Android не пускает в интернет без VPN.']);
+  // The system does that also to those who have switched off the white list of the app
+  assert.equal(say({ status: 'disconnected', direct: { ...direct, enabled: false } }).sub, off.sub);
+  assert.match(say({ status: 'disconnected', pausedUntil: Date.now() + 60000, direct }).sub, /^VPN включится в \d+:\d\d\. До этого Android не пускает в интернет\.$/);
+  for (const free of [null, { ...direct, blocked: false }]) {
+    assert.equal(say({ status: 'disconnected', direct: free }).sub, 'Трафик идёт напрямую.');
+    assert.match(say({ status: 'disconnected', pausedUntil: Date.now() + 60000, direct: free }).sub, /^VPN включится в \d+:\d\d\.$/);
+  }
+
+  // An attempt with a tunnel of its own changes nothing for the other apps: one sentence for all of it
+  const attempts = Model.createAttempts();
+  const error = { code: 'all_servers_down', message: 'Текст.', retrying: true };
+  const subs = [['error', false], ['connecting', false], ['connecting', true], ['error', true], ['connecting', true]].map(([status, tunnelUp]) => (
+    Model.say(attempts.show(state({ status, error: status === 'error' ? error : null, tunnelUp, direct })), {}).sub));
+  assert.deepEqual([...new Set(subs)], ['Текст. Android не пускает в интернет без VPN.']);
+
+  const seen = (raw) => Model.seen(state({ ...raw, direct }));
+  for (const raw of [{ status: 'disconnected' }, { status: 'disconnected', pausedUntil: Date.now() + 60000 }, { status: 'error', error, tunnelUp: false }]) {
+    assert.deepEqual(seen(raw), { label: 'Сеть видит', plain: 'ничего: интернета нет', share: 0 });
+  }
+  assert.deepEqual([seen({ status: 'connected' }).share, seen({ status: 'connected' }).plain], [1, 'какие сайты вы открываете']);
+
+  assert.match(Model.pauseText(state({ status: 'connected', direct })), /не поможет/);
+  assert.doesNotMatch(Model.pauseText(state({ status: 'connected' })), /не поможет/);
 });
 
 test('attempts: only what the client goes on with is kept, and only on the same network', () => {

@@ -51,7 +51,10 @@ enum class WaitReason {
     WHITELIST,
 
     /** Every other one: no server takes this device at the moment. */
-    SERVERS;
+    SERVERS,
+
+    /** None: an attempt is under way, without a tunnel so far. */
+    SEARCH;
 
     companion object {
         fun of(code: ErrorCode): WaitReason = when (code) {

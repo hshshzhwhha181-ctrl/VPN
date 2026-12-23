@@ -153,7 +153,8 @@ class VpnEngineSteadyTest {
             assertEquals("offline", engine.state.value.error?.code ?: "offline")
             world.clearHistory()
             settle(9 * 60_000)
-            assertEquals("the key comes back for one more try in ten minutes", 1, world.log.count { it.startsWith("up") })
+            assertEquals("the key does not come back for one more try, a knock is enough", 0, world.log.count { it.startsWith("up") })
+            assertTrue("$visible: ${world.knocks.size}", world.knocks.size > 5)
             assertFalse(world.tunnelIsUp)
 
             world.goesOn()

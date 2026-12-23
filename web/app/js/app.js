@@ -42,6 +42,7 @@
     pauseSheet: byId('pause-sheet'),
     closePause: byId('close-pause'),
     lengths: byId('lengths'),
+    pauseText: byId('pause-text'),
     pauseDirect: byId('pause-direct'),
     pauseDirectRow: byId('pause-direct-row'),
     timerName: byId('timer-name'),
@@ -809,7 +810,8 @@
     el.openWhitelist.hidden = !words.help;
     el.openPause.hidden = view !== 'tele' || state.status !== 'connected' || state.features.indexOf('pause') === -1;
     el.endPause.hidden = view !== 'tele' || state.status !== 'disconnected' || !state.pausedUntil;
-    el.pauseDirectRow.hidden = state.features.indexOf('direct') === -1 || !state.direct;
+    setText(el.pauseText, Model.pauseText(state));
+    el.pauseDirectRow.hidden = state.features.indexOf('direct') === -1 || !state.direct || state.direct.blocked;
 
     // Power switch: the word, the picture and the tap say the same, see isOn() in model.js
     var on = Model.isOn(state);

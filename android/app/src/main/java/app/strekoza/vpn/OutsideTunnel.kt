@@ -2,8 +2,12 @@ package app.strekoza.vpn
 
 import android.net.Network
 import android.net.VpnService
+import app.strekoza.vpn.core.Enrollment
+import app.strekoza.vpn.core.Knock
 import app.strekoza.vpn.core.Ping
 import app.strekoza.vpn.core.TcpPing
+import app.strekoza.vpn.core.UdpKnock
+import org.amnezia.awg.crypto.KeyPair
 import java.io.IOException
 import java.net.DatagramSocket
 import java.net.InetAddress
@@ -12,8 +16,8 @@ import java.net.URL
 import java.net.URLConnection
 
 /**
- * What goes past the tunnel, whether or not one is up: the measurement of the way to a server, and
- * the few requests of the [app.strekoza.vpn.core.SiteCheck].
+ * What goes past the tunnel, whether or not one is up: the measurement of the way to a server, the
+ * knock at it, and the few requests of the [app.strekoza.vpn.core.SiteCheck].
  *
  * VpnService.protect() looks like a method of the running VPN service, but it is not. From Android
  * 7 to 16 it hands the socket to netd (NetworkUtils.protectFromVpn), which asks a single question:
@@ -24,7 +28,7 @@ import java.net.URLConnection
  * to wait for one. A protected socket follows the default network below the tunnel.
  *
  * protect() says whether it worked. When it did not, the socket is only good for a measurement
- * if there is no tunnel of ours it could run into.
+ * or a knock if there is no tunnel of ours it could run into.
  *
  * @param tunnelRunning whether a tunnel of this app may be up
  * @param underlying the network whose name servers are to be asked; those of the tunnel would
@@ -38,6 +42,9 @@ class OutsideTunnel(private val tunnelRunning: () -> Boolean, private val underl
         val port = if (url.port > 0) url.port else url.defaultPort
         return TcpPing.measure(url.host.removeSurrounding("[", "]"), port, timeoutMs, ::resolve, ::keepOut)
     }
+
+    suspend fun knock(identity: KeyPair, enrollment: Enrollment, timeoutMs: Long, patient: Boolean): Knock =
+        UdpKnock.run(identity, enrollment, timeoutMs, patient, ::resolve, prepare = { service.protect(it) || !tunnelRunning() })
 
     /**
      * Whether this app may send anything past the tunnel right now, which is the same as being the
