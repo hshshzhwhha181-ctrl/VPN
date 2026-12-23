@@ -10,7 +10,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const BRIDGE = path.join(__dirname, '../../../web/app/js/bridge.js');
-const { parseInvite, normalizeState } = require(BRIDGE);
+const { parseInvite, normalizeState, normalizeApps } = require(BRIDGE);
 const SOURCE = fs.readFileSync(BRIDGE, 'utf8');
 
 // Boots the bridge the way a webview does and returns its window.
@@ -154,6 +154,15 @@ test('normalizeState: fills every field from an empty object', () => {
     servers: [],
     serverMode: 'auto',
     assignedIp: null,
+    pingMs: null,
+    pingAt: null,
+    testing: false,
+    step: null,
+    features: [],
+    adblock: false,
+    bypassApps: null,
+    bypassRoute: false,
+    networkType: null,
     appVersion: '',
     platform: 'android'
   });
@@ -227,9 +236,9 @@ test('normalizeState: keeps valid values and guarantees an error message', () =>
 
 /* ---- Bridge v2: servers, serverMode, error.retrying ------------------------- */
 
-const AMS = { url: 'https://ams.vpn.example.com', name: 'ams-1', location: 'Амстердам', latencyMs: 38, status: 'active' };
-const FRA = { url: 'https://fra.vpn.example.com', name: 'fra-1', location: 'Франкфурт', latencyMs: 51, status: 'available' };
-const HEL = { url: 'https://hel.vpn.example.com', name: 'hel-1', location: 'Хельсинки', latencyMs: null, status: 'down' };
+const AMS = { url: 'https://ams.vpn.example.com', name: 'ams-1', location: 'Амстердам', latencyMs: 38, latencyAt: 1800000000000, status: 'active' };
+const FRA = { url: 'https://fra.vpn.example.com', name: 'fra-1', location: 'Франкфурт', latencyMs: 51, latencyAt: 1800000000200, status: 'available' };
+const HEL = { url: 'https://hel.vpn.example.com', name: 'hel-1', location: 'Хельсинки', latencyMs: null, latencyAt: null, status: 'down' };
 
 test('normalizeState: a full v2 state passes through unchanged', () => {
   const state = normalizeState({
@@ -252,7 +261,7 @@ test('normalizeState: a native without "servers" gets its one server as the list
   const server = { url: 'https://vpn.example.com', name: 'Домашний', location: 'Рига', endpoint: 'vpn.example.com:51820' };
   for (const [status, expected] of [['connected', 'active'], ['connecting', 'active'], ['disconnected', 'unknown'], ['error', 'unknown'], ['permission_required', 'unknown']]) {
     const state = normalizeState({ status, server });
-    assert.deepEqual(state.servers, [{ url: server.url, name: 'Домашний', location: 'Рига', latencyMs: null, status: expected }], status);
+    assert.deepEqual(state.servers, [{ url: server.url, name: 'Домашний', location: 'Рига', latencyMs: null, latencyAt: null, status: expected }], status);
     assert.equal(state.serverMode, 'auto');
   }
   // ...and nothing when it has no server either
@@ -279,20 +288,20 @@ test('normalizeState: malformed server entries are dropped or repaired', () => {
       { url: 'javascript:alert(1)' },
       { url: 'https://has space.example.com' },
       { url: 'https://a.example.com', name: 5, location: {}, latencyMs: '40', status: 'warp' },
-      { url: 'https://b.example.com', name: '  b-1  ', location: '', latencyMs: 41.6, status: 'available' },
-      { url: 'https://c.example.com', latencyMs: -3, status: 'down' },
+      { url: 'https://b.example.com', name: '  b-1  ', location: '', latencyMs: 41.6, latencyAt: 1800000000000, status: 'available' },
+      { url: 'https://c.example.com', latencyMs: -3, latencyAt: 'вчера', status: 'down' },
       { url: 'https://d.example.com', latencyMs: Infinity, status: 'unknown' },
       { url: 'https://e.example.com', latencyMs: NaN },
       { url: 'http://10.0.0.2:8080', latencyMs: 0, status: 'available' }
     ]
   });
   assert.deepEqual(state.servers, [
-    { url: 'https://a.example.com', name: null, location: null, latencyMs: null, status: 'unknown' },
-    { url: 'https://b.example.com', name: 'b-1', location: null, latencyMs: 42, status: 'available' },
-    { url: 'https://c.example.com', name: null, location: null, latencyMs: null, status: 'down' },
-    { url: 'https://d.example.com', name: null, location: null, latencyMs: null, status: 'unknown' },
-    { url: 'https://e.example.com', name: null, location: null, latencyMs: null, status: 'unknown' },
-    { url: 'http://10.0.0.2:8080', name: null, location: null, latencyMs: 0, status: 'available' }
+    { url: 'https://a.example.com', name: null, location: null, latencyMs: null, latencyAt: null, status: 'unknown' },
+    { url: 'https://b.example.com', name: 'b-1', location: null, latencyMs: 42, latencyAt: 1800000000000, status: 'available' },
+    { url: 'https://c.example.com', name: null, location: null, latencyMs: null, latencyAt: null, status: 'down' },
+    { url: 'https://d.example.com', name: null, location: null, latencyMs: null, latencyAt: null, status: 'unknown' },
+    { url: 'https://e.example.com', name: null, location: null, latencyMs: null, latencyAt: null, status: 'unknown' },
+    { url: 'http://10.0.0.2:8080', name: null, location: null, latencyMs: 0, latencyAt: null, status: 'available' }
   ]);
 });
 
@@ -349,6 +358,78 @@ test('normalizeState: the new error codes have Russian fallback messages', () =>
   assert.match(error({ code: 'toString' }).message, /[А-Яа-я]/);
 });
 
+/* ---- Bridge v3: live ping, ping test, features, white lists -------------------- */
+
+test('normalizeState: the v3 fields pass through, only known features stay', () => {
+  const state = normalizeState({
+    status: 'connected', pingMs: 33.6, pingAt: 1700000002000, testing: true, features: ['tile', 'warp', 'adblock', 'tile', 7],
+    adblock: true, bypassApps: { enabled: true, count: 3 }, bypassRoute: true, networkType: 'cellular'
+  }, 'android');
+  assert.equal(state.pingMs, 34);
+  assert.equal(state.pingAt, 1700000002000);
+  assert.equal(state.testing, true);
+  assert.deepEqual(state.features, ['adblock', 'tile']);
+  assert.equal(state.adblock, true);
+  assert.deepEqual(state.bypassApps, { enabled: true, count: 3 });
+  assert.equal(state.bypassRoute, true);
+  assert.equal(state.networkType, 'cellular');
+});
+
+test('normalizeState: a live ping exists only while connected, a sample without an answer keeps its time', () => {
+  assert.deepEqual([normalizeState({ status: 'connected', pingMs: null, pingAt: 5 })].map((s) => [s.pingMs, s.pingAt]), [[null, 5]]);
+  for (const status of ['connecting', 'disconnected', 'error', 'disconnecting']) {
+    const state = normalizeState({ status, pingMs: 30, pingAt: 5 });
+    assert.equal(state.pingMs, null, status);
+    assert.equal(state.pingAt, null, status);
+  }
+});
+
+test('normalizeState: malformed v3 values fall back to "off" and "unknown"', () => {
+  const state = normalizeState({
+    status: 'connected', pingMs: '30', pingAt: 'now', testing: 1, features: 'adblock', adblock: 'yes', bypassApps: [], bypassRoute: 1, networkType: 'pigeon', step: 'key'
+  });
+  assert.deepEqual([state.pingMs, state.pingAt, state.testing, state.features, state.adblock, state.bypassRoute, state.networkType, state.step], [null, null, false, [], false, false, null, null]);
+  assert.deepEqual(state.bypassApps, { enabled: false, count: 0 });
+  assert.equal(normalizeState({ bypassApps: 'all' }).bypassApps, null);
+  assert.deepEqual(normalizeState({ bypassApps: { enabled: 1, count: 2.7 } }).bypassApps, { enabled: false, count: 2 });
+});
+
+test('normalizeState: a step is taken from the native only, and only while connecting', () => {
+  assert.equal(normalizeState({ status: 'connecting', step: 'handshake' }).step, 'handshake');
+  assert.equal(normalizeState({ status: 'connecting' }).step, null);
+  assert.equal(normalizeState({ status: 'connecting', step: 'magic' }).step, null);
+  assert.equal(normalizeState({ status: 'connected', step: 'handshake' }).step, null);
+});
+
+test('normalizeState: texts for the white list depend on the network', () => {
+  const message = (networkType) => normalizeState({ status: 'error', error: { code: 'whitelist', retrying: true }, networkType }).error.message;
+  assert.match(message('cellular'), /^Мобильный оператор/);
+  // the operator is not blamed unless the network is known to be a mobile one
+  for (const network of ['wifi', 'other', null, undefined]) {
+    assert.match(message(network), /^Сеть пропускает/, String(network));
+  }
+  assert.match(normalizeState({ status: 'error', error: { code: 'offline' } }).error.message, /^Нет интернета/);
+});
+
+test('normalizeApps: list or JSON text, bad ids and duplicates dropped', () => {
+  const list = [
+    { id: 'ru.example.bank', label: ' Банк ', recommended: true, selected: true },
+    { id: 'ru.example.bank', label: 'Ещё раз' },
+    { id: 'org.example.notes', recommended: 1 },
+    { id: '../secret', label: 'x' }, { id: 7 }, null, 'org.example'
+  ];
+  const expected = [
+    { id: 'ru.example.bank', label: 'Банк', recommended: true, selected: true },
+    { id: 'org.example.notes', label: 'org.example.notes', recommended: false, selected: false }
+  ];
+  assert.deepEqual(normalizeApps(list), expected);
+  assert.deepEqual(normalizeApps(JSON.stringify(list)), expected);
+  assert.deepEqual(normalizeApps([]), []);
+  for (const raw of [null, undefined, 'not json', '{}', 5]) {
+    assert.equal(normalizeApps(raw), null, String(raw));
+  }
+});
+
 /* ---- window.VPN on the native adapters -------------------------------------- */
 
 test('Electron adapter: selectServer and refreshServers go through invoke', async () => {
@@ -387,7 +468,7 @@ test('Electron adapter: pushed states are normalised for subscribers', () => {
   assert.equal(seen[0].error.retrying, true);
   assert.equal(seen[0].serverMode, 'manual');
   assert.equal(seen[0].servers[0].status, 'down');
-  assert.deepEqual(seen[1].servers, [{ url: 'https://old.example.com', name: 'Старый', location: null, latencyMs: null, status: 'active' }]);
+  assert.deepEqual(seen[1].servers, [{ url: 'https://old.example.com', name: 'Старый', location: null, latencyMs: null, latencyAt: null, status: 'active' }]);
   assert.equal(seen[1].serverMode, 'auto');
 });
 
@@ -450,6 +531,110 @@ test('an old native without the v2 methods rejects instead of throwing', async (
   assert.deepEqual(plain((await desktop.getState()).servers), []);
 });
 
+test('testServers: the new call where it exists, refreshServers otherwise', async () => {
+  const phone = fakeAndroid({});
+  const calls = [];
+  phone.android.testServers = () => { calls.push('testServers'); };
+  await boot({ StrekozaAndroid: phone.android }).VPN.testServers();
+  assert.deepEqual(calls, ['testServers']);
+  assert.deepEqual(phone.calls, []);
+
+  const oldPhone = fakeAndroid({});
+  await boot({ StrekozaAndroid: oldPhone.android }).VPN.testServers();
+  assert.deepEqual(oldPhone.calls, [['refreshServers']]);
+
+  const desktop = fakeElectron({});
+  await boot({ strekozaNative: desktop.native }).VPN.testServers();
+  assert.deepEqual(desktop.calls, [['testServers']]);
+
+  const seen = [];
+  const invoke = (method) => { seen.push(method); return method === 'testServers' ? Promise.reject(new Error('Неизвестная команда.')) : Promise.resolve(); };
+  await boot({ strekozaNative: { invoke, onState() {} } }).VPN.testServers();
+  assert.deepEqual(seen, ['testServers', 'refreshServers']);
+});
+
+test('adblock, apps past the VPN, tile and the way around reach the native', async () => {
+  const { android } = fakeAndroid({});
+  const calls = [];
+  for (const name of ['setAdblock', 'setBypassApps', 'addTile', 'bypassWhitelist']) {
+    android[name] = (...args) => { calls.push([name, ...args]); };
+  }
+  const { VPN } = boot({ StrekozaAndroid: android });
+  await VPN.setAdblock(1);
+  await VPN.setBypassApps(true, ['ru.example.bank']);
+  await VPN.setBypassApps(false, []);
+  await VPN.addTile();
+  await VPN.bypassWhitelist();
+  assert.deepEqual(calls, [['setAdblock', true], ['setBypassApps', true, '["ru.example.bank"]'], ['setBypassApps', false, '[]'], ['addTile'], ['bypassWhitelist']]);
+  await assert.rejects(VPN.setBypassApps(true, 'ru.example.bank'));
+  await assert.rejects(VPN.setBypassApps(true, [7]));
+
+  const { native, calls: invoked } = fakeElectron({});
+  await boot({ strekozaNative: native }).VPN.setAdblock(true);
+  assert.deepEqual(plain(invoked), [['setAdblock', { enabled: true }]]);
+});
+
+test('requestApps: answered through __strekozaOnApps, rejects on nonsense and on an old native', async () => {
+  const { android } = fakeAndroid({});
+  let asked = 0;
+  android.requestApps = () => { asked++; };
+  const window = boot({ StrekozaAndroid: android });
+  const first = window.VPN.requestApps();
+  const second = window.VPN.requestApps();
+  window.__strekozaOnApps('[{"id":"ru.example.bank","label":"Банк","recommended":true,"selected":false}]');
+  assert.deepEqual(plain(await first), [{ id: 'ru.example.bank', label: 'Банк', recommended: true, selected: false }]);
+  assert.deepEqual(plain(await second), plain(await first));
+  assert.equal(asked, 2);
+
+  const broken = window.VPN.requestApps();
+  window.__strekozaOnApps('oops');
+  await assert.rejects(broken);
+  window.__strekozaOnApps([]);           // an answer nobody waits for is ignored
+  await assert.rejects(boot({ StrekozaAndroid: fakeAndroid({}).android }).VPN.requestApps());
+});
+
+test('demo back end: live ping, features, ping test and up to ten servers', async (t) => {
+  // The demo answers requestApps after a moment, and boot() lets the process end meanwhile
+  const hold = setTimeout(() => {}, 5000);
+  t.after(() => clearTimeout(hold));
+
+  const { VPN } = boot({}, '?state=connected&servers=10');
+  const state = await VPN.getState();
+  assert.equal(state.servers.length, 10);
+  assert.equal(typeof state.pingMs, 'number');
+  assert.equal(typeof state.pingAt, 'number');
+  assert.deepEqual(plain(state.features), ['adblock', 'bypassApps', 'tile']);
+  assert.equal((await boot({}, '?servers=99').VPN.getState()).servers.length, 10);
+  assert.deepEqual(plain((await boot({}, '?features=adblock').VPN.getState()).features), ['adblock']);
+
+  const pushed = [];
+  VPN.subscribe((next) => pushed.push(next.testing));
+  await VPN.testServers();
+  assert.equal((await VPN.getState()).testing, true);
+  assert.deepEqual(pushed, [true]);
+
+  await VPN.setAdblock(true);
+  assert.equal((await VPN.getState()).adblock, true);
+  const apps = await VPN.requestApps();
+  assert.ok(apps.length > 8 && apps.some((app) => app.recommended));
+  await VPN.setBypassApps(true, [apps[0].id]);
+  assert.deepEqual(plain((await VPN.getState()).bypassApps), { enabled: true, count: 1 });
+});
+
+test('demo back end: white list and offline, the way around only when asked for', async () => {
+  const state = await boot({}, '?state=error&error=whitelist').VPN.getState();
+  assert.equal(state.error.code, 'whitelist');
+  assert.equal(state.error.retrying, true);
+  assert.equal(state.bypassRoute, false);
+  assert.ok(state.servers.every((server) => server.status === 'down' && server.latencyMs === null));
+  assert.equal((await boot({}, '?state=error&error=offline').VPN.getState()).error.code, 'offline');
+
+  const { VPN } = boot({}, '?state=error&error=whitelist&bypass=1');
+  assert.equal((await VPN.getState()).bypassRoute, true);
+  await VPN.bypassWhitelist();
+  assert.equal((await VPN.getState()).status, 'connecting');
+});
+
 test('demo back end: three servers by default, one with ?servers=1, selection works', async () => {
   const { VPN } = boot({}, '?state=connected');
   assert.equal(VPN.platform, 'demo');
@@ -457,7 +642,7 @@ test('demo back end: three servers by default, one with ?servers=1, selection wo
   assert.equal(state.servers.length, 3);
   assert.equal(state.serverMode, 'auto');
   assert.deepEqual(state.servers.map((server) => server.status).filter((status) => status === 'active').length, 1);
-  assert.ok(state.servers.every((server) => typeof server.latencyMs === 'number'));
+  assert.ok(state.servers.every((server) => typeof server.latencyMs === 'number' && Math.abs(Date.now() - server.latencyAt) < 5000));
   assert.equal(state.server.url, state.servers.filter((server) => server.status === 'active')[0].url);
 
   await assert.rejects(VPN.selectServer('https://unknown.example.com'));

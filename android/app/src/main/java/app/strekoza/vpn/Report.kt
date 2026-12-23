@@ -63,6 +63,9 @@ object Report {
         state.error?.let { append(", ошибка ").append(it.code).append(if (it.retrying) " (повторяем)" else "") }
         appendLine(if (online) "" else ", нет сети")
         appendLine("Автоподключение: ${if (state.autoConnect) "да" else "нет"}, выбор сервера: ${state.serverMode.wire}")
+        appendLine("Сеть: ${state.networkType?.wire ?: "?"}, пинг через туннель: ${state.pingMs ?: "?"} мс, фильтр рекламы: ${if (state.adblock) "да" else "нет"}")
+        // Only how many: which applications somebody uses is nobody's business.
+        appendLine("Приложения мимо VPN: ${state.bypassApps?.let { if (it.enabled) it.count.toString() else "выключено" } ?: "нет"}")
         appendLine("Принято ${state.rxBytes}, отправлено ${state.txBytes}, рукопожатие ${state.lastHandshake?.let(EventLog::format) ?: "нет"}")
         for (server in state.servers) appendLine("Сервер ${server.url}: ${server.status.wire}, ${server.latencyMs ?: "?"} мс")
     }

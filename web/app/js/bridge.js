@@ -12,7 +12,11 @@
  *   getState() -> Promise<State>, connect(), disconnect(), setAutoConnect(enabled),
  *   setServer(urlOrInvite)   // parses invite forms, rejects with a Russian message
  *   selectServer(urlOrNull)  // pin one known server; null = automatic choice
- *   refreshServers()         // measure every known server again
+ *   testServers()            // measure the ping of every known server, in any state
+ *   refreshServers()         // the older form of the same request
+ *   setAdblock(enabled)
+ *   requestApps() -> Promise<[{ id, label, recommended, selected }]>
+ *   setBypassApps(enabled, ids), addTile(), bypassWhitelist()
  *   openExternal(url), subscribe(callback(state)) -> unsubscribe,
  *   parseInvite(text) -> { url, enrollKey }   // throws Error with .code 'invalid_invite'
  * }
@@ -27,23 +31,50 @@
  * A native that does not send them yet gets one entry derived from State.server,
  * mode 'auto' and retrying false.
  *
- * Native calls: Electron invoke('selectServer', { url: string | null }) and
- * invoke('refreshServers'); Android StrekozaAndroid.selectServer(url) with ""
- * for automatic, and StrekozaAndroid.refreshServers().
+ * State additions of bridge v3 (app 1.1):
+ *   pingMs: number | null, pingAt: epoch ms | null   the live ping through the
+ *                        tunnel, only while connected; a new pingAt = a new sample,
+ *                        with pingMs null when that sample got no answer
+ *   testing: boolean     a ping test of all servers is running
+ *   features: subset of ['adblock', 'bypassApps', 'tile']; the page hides the rest
+ *   adblock: boolean, bypassApps: { enabled, count } | null
+ *   bypassRoute: boolean a way around a white list exists
+ *   networkType: 'wifi' | 'cellular' | 'other' | null
+ *   step: 'servers' | 'key' | 'handshake' | null     the real step while connecting
+ *   servers[].latencyAt: epoch ms | null   when latencyMs was measured, or when the
+ *                        server last failed to answer. A figure that is kept because
+ *                        the server cannot be measured now keeps its old time.
+ *   error.code may be 'whitelist' or 'offline'
+ *
+ * Native calls: Electron invoke('selectServer', { url: string | null }),
+ * invoke('testServers'), invoke('refreshServers'), invoke('setAdblock', { enabled });
+ * Android StrekozaAndroid.selectServer(url) with "" for automatic, testServers(),
+ * refreshServers(), setAdblock(enabled), setBypassApps(enabled, jsonArrayOfIds),
+ * addTile() and requestApps(), which is answered by a call of
+ * window.__strekozaOnApps(list). A native without testServers gets refreshServers.
  * Android hardware Back: native evaluates window.__strekozaOnBack(), which the
  * page (app.js) defines; true means the page handled it.
  *
  * Demo query overrides:
  *   ?state=connected|connecting|disconnected|error|setup|permission
  *                        pins the initial state (no autoplay)
- *   ?error=all_servers_down|update_required, ?retrying=1   with ?state=error
+ *   ?error=all_servers_down|update_required|whitelist|offline, ?retrying=1
+ *                        with ?state=error
  *   ?autoplay=0          disables the automatic connect
- *   ?servers=1|3         size of the demo fleet (default 3)
+ *   ?servers=1...10      size of the demo fleet (default 3)
  *   ?demo=failover       about 4 s after connecting the active server stops
  *                        answering and the demo walks through the failover
- *   (?sheet=servers is read by app.js: opens the server list at load)
+ *   ?demo=whitelist      the mobile operator lets only chosen sites through; the
+ *                        demo tries again every few seconds, as the clients do, and
+ *                        connects when the limit is lifted after 30 s
+ *   ?direct=0            the other servers cannot be measured while connected, as on
+ *                        a computer whose whole traffic goes into the tunnel
+ *   ?bypass=1            a way around the white list exists (bypassRoute)
+ *   ?network=wifi|cellular|other, ?features=adblock,bypassApps,tile
+ *   (?sheet=... is read by app.js: opens a sheet at load)
  *
- * In Node the file exports { parseInvite, normalizeState } for unit tests.
+ * In Node the file exports { parseInvite, normalizeState, normalizeApps } for
+ * unit tests.
  */
 (function (global) {
   'use strict';
@@ -51,13 +82,22 @@
   var STATUSES = ['setup', 'permission', 'disconnected', 'connecting', 'connected', 'disconnecting', 'error'];
   var PLATFORMS = ['android', 'windows', 'linux', 'macos', 'demo'];
   var SERVER_STATUSES = ['active', 'available', 'down', 'unknown'];
+  var FEATURES = ['adblock', 'bypassApps', 'tile'];
+  var NETWORK_TYPES = ['wifi', 'cellular', 'other'];
+  var STEPS = ['servers', 'key', 'handshake'];
   var MAX_SERVERS = 16;
+  var MAX_APPS = 2000;
+  var APPS_TIMEOUT_MS = 15000;
   var DEFAULT_ERROR_MESSAGE = 'Не удалось подключиться.';
   // Used when a native reports one of these codes without its own text
   var ERROR_MESSAGES = {
     all_servers_down: 'Ни один сервер не отвечает. Проверьте интернет.',
-    update_required: 'Сервер обновился. Обновите приложение, чтобы подключиться.'
+    update_required: 'Сервер обновился. Обновите приложение, чтобы подключиться.',
+    offline: 'Нет интернета. Проверьте Wi-Fi или мобильную сеть.',
+    whitelist: 'Сеть пропускает только избранные сайты. Наши серверы недоступны.'
   };
+  // The operator is named only when the native says that the network is a mobile one
+  var WHITELIST_MOBILE_MESSAGE = 'Мобильный оператор сейчас пропускает только избранные российские сайты. Наши серверы недоступны.';
   var BRIDGE_ERROR_MESSAGE = 'Приложение не сообщило своё состояние. Перезапустите его.';
 
   /* ---- State normalisation ----------------------------------------------- */
@@ -78,10 +118,17 @@
     return typeof value === 'number' && isFinite(value) && value >= 0 ? Math.round(value) : null;
   }
 
-  function normalizeError(raw, status) {
+  function oneOf(list, value) {
+    return list.indexOf(value) !== -1 ? value : null;
+  }
+
+  function normalizeError(raw, status, networkType) {
     if (raw && typeof raw === 'object') {
       var code = text(raw.code) || 'unknown';
       var fallback = ERROR_MESSAGES.hasOwnProperty(code) ? ERROR_MESSAGES[code] : DEFAULT_ERROR_MESSAGE;
+      if (code === 'whitelist' && networkType === 'cellular') {
+        fallback = WHITELIST_MOBILE_MESSAGE;
+      }
       // retrying must be stated by the native; anything else means "will not retry"
       return { code: code, message: text(raw.message) || fallback, retrying: raw.retrying === true };
     }
@@ -106,6 +153,7 @@
         name: server.name,
         location: server.location,
         latencyMs: null,
+        latencyAt: null,
         status: status === 'connected' || status === 'connecting' ? 'active' : 'unknown'
       }];
     }
@@ -124,7 +172,40 @@
         state = hasActive ? 'available' : 'active';
         hasActive = true;
       }
-      out.push({ url: url, name: text(item.name), location: text(item.location), latencyMs: latency(item.latencyMs), status: state });
+      out.push({ url: url, name: text(item.name), location: text(item.location), latencyMs: latency(item.latencyMs), latencyAt: stamp(item.latencyAt), status: state });
+    });
+    return out;
+  }
+
+  // { enabled, count } of the apps past the VPN, or null when the native has none
+  function normalizeBypassApps(raw) {
+    if (!raw || typeof raw !== 'object') {
+      return null;
+    }
+    return { enabled: raw.enabled === true, count: Math.floor(count(raw.count)) };
+  }
+
+  // The answer to requestApps(): an array or the same as JSON text
+  function normalizeApps(raw) {
+    if (typeof raw === 'string') {
+      try {
+        raw = JSON.parse(raw);
+      } catch (e) {
+        raw = null;
+      }
+    }
+    if (!Array.isArray(raw)) {
+      return null;
+    }
+    var seen = {};
+    var out = [];
+    raw.forEach(function (item) {
+      var id = item && typeof item === 'object' ? text(item.id) : null;
+      if (!id || !/^[A-Za-z0-9_.]+$/.test(id) || seen.hasOwnProperty('a:' + id) || out.length >= MAX_APPS) {
+        return;
+      }
+      seen['a:' + id] = true;
+      out.push({ id: id, label: text(item.label) || id, recommended: item.recommended === true, selected: item.selected === true });
     });
     return out;
   }
@@ -142,9 +223,10 @@
       endpoint: text(rawServer.endpoint)
     };
     var connected = status === 'connected';
+    var networkType = oneOf(NETWORK_TYPES, raw.networkType);
     return {
       status: status,
-      error: normalizeError(raw.error, status),
+      error: normalizeError(raw.error, status, networkType),
       autoConnect: raw.autoConnect !== false,
       connectedSince: connected ? stamp(raw.connectedSince) : null,
       rxBytes: count(raw.rxBytes),
@@ -154,6 +236,15 @@
       servers: normalizeServers(raw.servers, server, status),
       serverMode: raw.serverMode === 'manual' ? 'manual' : 'auto',
       assignedIp: text(raw.assignedIp),
+      pingMs: connected ? latency(raw.pingMs) : null,
+      pingAt: connected ? stamp(raw.pingAt) : null,
+      testing: raw.testing === true,
+      step: status === 'connecting' ? oneOf(STEPS, raw.step) : null,
+      features: Array.isArray(raw.features) ? FEATURES.filter(function (name) { return raw.features.indexOf(name) !== -1; }) : [],
+      adblock: raw.adblock === true,
+      bypassApps: normalizeBypassApps(raw.bypassApps),
+      bypassRoute: raw.bypassRoute === true,
+      networkType: networkType,
       appVersion: text(raw.appVersion) || '',
       platform: PLATFORMS.indexOf(raw.platform) !== -1 ? raw.platform : (fallbackPlatform || 'linux')
     };
@@ -276,7 +367,7 @@
   }
 
   if (typeof module === 'object' && module.exports) {
-    module.exports = { parseInvite: parseInvite, normalizeState: normalizeState };
+    module.exports = { parseInvite: parseInvite, normalizeState: normalizeState, normalizeApps: normalizeApps };
   }
   if (!global) {
     return;
@@ -302,6 +393,12 @@
         return native.invoke('getState');
       },
       call: function (method, payload) {
+        if (method === 'testServers') {
+          // A desktop build from before 1.1 knows only refreshServers
+          return native.invoke(method).catch(function () {
+            return native.invoke('refreshServers');
+          });
+        }
         return native.invoke(method, payload);
       },
       listen: function (push) {
@@ -331,6 +428,13 @@
           case 'setServer': return android.setServer(payload.url, payload.enrollKey || '');
           case 'selectServer': return android.selectServer(payload.url || '');   // "" = automatic
           case 'refreshServers': return android.refreshServers();
+          case 'testServers':      // an app from before 1.1 knows only refreshServers
+            return typeof android.testServers === 'function' ? android.testServers() : android.refreshServers();
+          case 'setAdblock': return android.setAdblock(!!payload.enabled);
+          case 'requestApps': return android.requestApps();   // answered by __strekozaOnApps
+          case 'setBypassApps': return android.setBypassApps(!!payload.enabled, JSON.stringify(payload.ids));
+          case 'addTile': return android.addTile();
+          case 'bypassWhitelist': return android.bypassWhitelist();
           case 'openExternal': return android.openExternal(payload.url);
           default: throw new Error('Unknown bridge method: ' + method);
         }
@@ -357,26 +461,46 @@
     var DISCONNECT_MS = 600;
     var AUTOPLAY_MS = 1200;
     var TICK_MS = 1000;
+    var PING_MS = 2000;
     var PROBE_MS = 900;
     var FAIL_AFTER_MS = 4000;    // ?demo=failover: the active server goes silent
+    var LIFT_AFTER_MS = 30000;   // ?demo=whitelist: the operator opens the way again
     var COOLDOWN_MS = 30000;     // stands in for the real 2-minute cooldown
     var RETRY_MS = 5000;
     var NO_SERVER = { url: null, name: null, location: null, endpoint: null };
 
-    // Latency = base +-10%, so the order is stable while the figures move
+    // Ping = base +-10%, so the order is stable while the figures move
     var fleet = [
-      { url: /^https?:$/.test(global.location.protocol) ? global.location.origin : 'https://ams.vpn.example.com', name: 'ams-1', location: 'Амстердам', endpoint: 'ams.vpn.example.com:51820', ip: '10.66.0.7', base: 38 },
-      { url: 'https://fra.vpn.example.com', name: 'fra-1', location: 'Франкфурт', endpoint: 'fra.vpn.example.com:51820', ip: '10.67.0.12', base: 51 },
-      { url: 'https://hel.vpn.example.com', name: 'hel-1', location: 'Хельсинки', endpoint: 'hel.vpn.example.com:51820', ip: '10.68.0.4', base: 67 }
-    ].slice(0, query.servers === '1' ? 1 : 3);
-    fleet.forEach(function (server) {
-      server.latency = server.base;
-      server.deadUntil = 0;      // > 0: does not answer and is in cooldown until then
+      ['sto', 'Стокгольм', 34], ['fra', 'Франкфурт', 41], ['ams', 'Амстердам', 47], ['hel', 'Хельсинки', 52], ['ber', 'Берлин', 58],
+      ['lon', 'Лондон', 66], ['waw', 'Варшава', 74], ['nyc', 'Нью-Йорк', 128], ['lax', 'Лос-Анджелес', 186], ['tyo', 'Токио', 243]
+    ].slice(0, Math.min(10, Math.max(1, parseInt(query.servers, 10) || 3))).map(function (row, index) {
+      var own = index === 0 && /^https?:$/.test(global.location.protocol);
+      return {
+        url: own ? global.location.origin : 'https://' + row[0] + '.vpn.example.com',
+        name: row[0] + '-1',
+        location: row[1],
+        endpoint: row[0] + '.vpn.example.com:51820',
+        ip: '10.' + (66 + index) + '.0.7',
+        base: row[2],
+        latency: row[2],
+        latencyAt: Date.now(),
+        deadUntil: 0             // > 0: does not answer and is in cooldown until then
+      };
+    });
+    var apps = [
+      ['demo.bank', 'Банк', true], ['demo.services', 'Госуслуги', true], ['demo.market', 'Маркетплейс', true],
+      ['demo.operator', 'Мой оператор', true], ['demo.taxi', 'Такси', true], ['demo.browser', 'Браузер', false],
+      ['demo.photos', 'Галерея', false], ['demo.notes', 'Заметки', false], ['demo.camera', 'Камера', false],
+      ['demo.maps', 'Карты', false], ['demo.music', 'Музыка', false], ['demo.weather', 'Погода', false],
+      ['demo.mail', 'Почта', false], ['demo.messages', 'Сообщения', false]
+    ].map(function (row) {
+      return { id: row[0], label: row[1], recommended: row[2], selected: false };
     });
 
     var push = function () {};
     var phaseTimer = 0;
     var trafficTimer = 0;
+    var pingTimer = 0;
     var failTimer = 0;
     var rxRate = 90e3;
     var rxTarget = 90e3;
@@ -384,6 +508,9 @@
     var pinned = null;           // manual mode: the chosen fleet entry
     var tried = [];              // servers that failed in the current cycle
     var failoverArmed = query.demo === 'failover';
+    // Why no server can answer: null | 'whitelist' | 'offline'
+    var blocked = query.demo === 'whitelist' ? 'whitelist' : null;
+    var liftAt = 0;              // ?demo=whitelist: when the limit ends
     var state = {
       status: 'disconnected',
       error: null,
@@ -396,7 +523,15 @@
       servers: [],
       serverMode: 'auto',
       assignedIp: null,
-      appVersion: '1.0.0',
+      pingMs: null,
+      pingAt: null,
+      testing: false,
+      features: query.features === undefined ? FEATURES : query.features.split(','),
+      adblock: false,
+      bypassApps: { enabled: false, count: 0 },
+      bypassRoute: query.bypass === '1',
+      networkType: oneOf(NETWORK_TYPES, query.network) || 'cellular',
+      appVersion: '1.1.0',
       platform: 'demo'
     };
 
@@ -407,7 +542,7 @@
       state.servers = state.status === 'setup' ? [] : fleet.map(function (server) {
         var status = live && server === active ? 'active' :
           server.deadUntil ? 'down' : server.latency === null ? 'unknown' : 'available';
-        return { url: server.url, name: server.name, location: server.location, latencyMs: server.latency, status: status };
+        return { url: server.url, name: server.name, location: server.location, latencyMs: server.latency, latencyAt: server.latencyAt, status: status };
       });
       return state;
     }
@@ -420,17 +555,27 @@
       global.clearTimeout(phaseTimer);
       global.clearTimeout(failTimer);
       global.clearInterval(trafficTimer);
+      global.clearInterval(pingTimer);
+      state.pingMs = null;
+      state.pingAt = null;
     }
 
-    // One measurement round; a cooldown that has run out is lifted
+    function measure(server) {
+      if (query.direct === '0' && state.status === 'connected' && server !== active) {
+        return;
+      }
+      server.latencyAt = Date.now();
+      if (server.deadUntil && Date.now() >= server.deadUntil && !blocked) {
+        server.deadUntil = 0;    // a cooldown that has run out is lifted
+      }
+      server.latency = server.deadUntil || blocked ? null : Math.round(server.base * (0.9 + Math.random() * 0.2));
+      if (blocked && !server.deadUntil) {
+        server.deadUntil = Date.now();
+      }
+    }
+
     function probe() {
-      var now = Date.now();
-      fleet.forEach(function (server) {
-        if (server.deadUntil && now >= server.deadUntil) {
-          server.deadUntil = 0;
-        }
-        server.latency = server.deadUntil ? null : Math.round(server.base * (0.9 + Math.random() * 0.2));
-      });
+      fleet.forEach(measure);
     }
 
     // Fastest server not tried in this cycle. Servers in cooldown are skipped,
@@ -463,6 +608,13 @@
       emit();
     }
 
+    // Now and then a slower answer, as on a real mobile network
+    function pingTick() {
+      state.pingMs = Math.round(active.base * (0.94 + Math.random() * 0.14 + (Math.random() < 0.12 ? 0.3 : 0)));
+      state.pingAt = Date.now();
+      emit();
+    }
+
     function enterConnected(since, rx, tx) {
       stopTimers();
       tried = [];
@@ -474,11 +626,12 @@
       state.txBytes = tx;
       state.assignedIp = active.ip;
       trafficTimer = global.setInterval(trafficTick, TICK_MS);
+      pingTimer = global.setInterval(pingTick, PING_MS);
       if (failoverArmed) {
         failoverArmed = false;
         failTimer = global.setTimeout(serverDies, FAIL_AFTER_MS);
       }
-      emit();
+      pingTick();
     }
 
     function enterConnecting(server, ms) {
@@ -496,25 +649,40 @@
 
     // End of the wait for the first handshake on the active server
     function handshakeWait() {
-      if (!active.deadUntil) {
+      if (!active.deadUntil && !blocked) {
         enterConnected(Date.now(), 0, 0);
         return;
       }
       // No handshake: this server is out for now, try the next best one
       active.latency = null;
+      active.latencyAt = Date.now();
       tried.push(active);
-      var next = nextServer();
+      var next = blocked ? null : nextServer();
       if (next) {
         enterConnecting(next, SWITCH_MS);
         return;
       }
       stopTimers();
+      if (blocked) {
+        probe();
+      }
       state.status = 'error';
-      state.error = state.serverMode === 'manual' ?
-        { code: 'no_handshake', message: 'Выбранный сервер не отвечает.', retrying: true } :
-        { code: 'all_servers_down', message: 'Ни один сервер не отвечает. Проверьте интернет.', retrying: true };
+      state.error = blocked ? { code: blocked, retrying: true } :
+        state.serverMode === 'manual' ?
+          { code: 'no_handshake', message: 'Выбранный сервер не отвечает.', retrying: true } :
+          { code: 'all_servers_down', message: 'Ни один сервер не отвечает. Проверьте интернет.', retrying: true };
       emit();
-      phaseTimer = global.setTimeout(startCycle, RETRY_MS);
+      if (!blocked) {
+        phaseTimer = global.setTimeout(startCycle, RETRY_MS);
+      } else if (query.demo === 'whitelist') {
+        liftAt = liftAt || Date.now() + LIFT_AFTER_MS;
+        phaseTimer = global.setTimeout(function () {
+          if (Date.now() >= liftAt) {
+            blocked = null;
+          }
+          startCycle();
+        }, RETRY_MS);
+      }
     }
 
     function startCycle() {
@@ -559,11 +727,12 @@
       fleet[0] = {
         url: payload.url,
         name: 'Демо',
-        location: 'Амстердам',
+        location: 'Стокгольм',
         endpoint: payload.url.replace(/^https?:\/\//, '').replace(/:\d+$/, '') + ':51820',
         ip: '10.66.0.7',
-        base: 38,
-        latency: 38,
+        base: 34,
+        latency: 34,
+        latencyAt: Date.now(),
         deadUntil: 0
       };
       active = fleet[0];
@@ -616,6 +785,33 @@
       });
     }
 
+    // Three connects per server, all servers at once: near ones answer first,
+    // a dead one costs the whole timeout
+    function testServers() {
+      if (state.testing) {
+        return;
+      }
+      state.testing = true;
+      emit();
+      var left = fleet.length;
+      fleet.forEach(function (server) {
+        global.setTimeout(function () {
+          measure(server);
+          left--;
+          state.testing = left > 0;
+          emit();
+        }, server.deadUntil || blocked ? 2600 : 350 + server.base * 6);
+      });
+    }
+
+    function setBypassApps(payload) {
+      apps.forEach(function (app) {
+        app.selected = payload.ids.indexOf(app.id) !== -1;
+      });
+      state.bypassApps = { enabled: payload.enabled, count: payload.ids.length };
+      emit();
+    }
+
     // Initial state: pinned by ?state=..., otherwise the normal lifecycle.
     var pin = STATUSES.indexOf(query.state) !== -1 ? query.state : null;
     if (pin === 'connected') {
@@ -624,6 +820,10 @@
       state.status = 'error';
       if (query.error === 'update_required') {
         state.error = { code: 'update_required', message: 'Сервер обновился. Обновите приложение, чтобы подключиться.', retrying: false };
+      } else if (query.error === 'whitelist' || query.error === 'offline') {
+        blocked = query.error;   // stays so: every new attempt ends here again
+        probe();
+        state.error = { code: blocked, retrying: true };
       } else {
         state.error = { code: 'all_servers_down', message: 'Ни один сервер не отвечает. Проверьте интернет.', retrying: query.retrying === '1' };
         fleet.forEach(function (server) {
@@ -661,6 +861,19 @@
           case 'setServer': return setServer(payload);
           case 'selectServer': return selectServer(payload);
           case 'refreshServers': return refreshServers();
+          case 'testServers': return testServers();
+          case 'setAdblock':
+            state.adblock = payload.enabled;
+            return emit();
+          case 'requestApps':
+            global.setTimeout(function () { global.__strekozaOnApps(apps); }, 250);
+            return undefined;
+          case 'setBypassApps': return setBypassApps(payload);
+          case 'addTile': return undefined;
+          case 'bypassWhitelist':
+            // The demo pretends that the other route works
+            blocked = null;
+            return connect();
           case 'openExternal':
             global.open(payload.url, '_blank', 'noopener');
             return undefined;
@@ -716,6 +929,41 @@
     });
   }
 
+  /* Installed apps arrive through a callback of their own; every open request gets the answer */
+  var appsWaiters = [];
+
+  global.__strekozaOnApps = function (raw) {
+    var list = normalizeApps(raw);
+    var waiting = appsWaiters;
+    appsWaiters = [];
+    waiting.forEach(function (waiter) {
+      waiter(list);
+    });
+  };
+
+  function requestApps() {
+    return new Promise(function (resolve, reject) {
+      var timer = global.setTimeout(function () {
+        settle(null);
+      }, APPS_TIMEOUT_MS);
+
+      function settle(list) {
+        global.clearTimeout(timer);
+        appsWaiters = appsWaiters.filter(function (waiter) { return waiter !== settle; });
+        if (list) {
+          resolve(list);
+        } else {
+          reject(new Error('The list of apps is not available'));
+        }
+      }
+
+      appsWaiters.push(settle);
+      call('requestApps').catch(function () {
+        settle(null);
+      });
+    });
+  }
+
   backend.listen(emit);
 
   // A webview resumed from the background may have missed pushes.
@@ -759,8 +1007,27 @@
       }
       return call('selectServer', { url: url });
     },
+    testServers: function () {
+      return call('testServers');
+    },
     refreshServers: function () {
       return call('refreshServers');
+    },
+    setAdblock: function (enabled) {
+      return call('setAdblock', { enabled: !!enabled });
+    },
+    requestApps: requestApps,
+    setBypassApps: function (enabled, ids) {
+      if (!Array.isArray(ids) || !ids.every(function (id) { return typeof id === 'string'; })) {
+        return Promise.reject(new Error('setBypassApps expects a list of app ids'));
+      }
+      return call('setBypassApps', { enabled: !!enabled, ids: ids });
+    },
+    addTile: function () {
+      return call('addTile');
+    },
+    bypassWhitelist: function () {
+      return call('bypassWhitelist');
     },
     openExternal: function (url) {
       if (!/^https?:\/\//i.test(String(url))) {

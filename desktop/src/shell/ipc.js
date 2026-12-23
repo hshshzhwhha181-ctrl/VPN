@@ -38,8 +38,10 @@ function parseRequest(method, payload) {
     case 'connect':
     case 'disconnect':
     case 'refreshServers':
+    case 'testServers':
       return { method, args: [] };
     case 'setAutoConnect':
+    case 'setAdblock':
       if (!isPlainObject(payload) || typeof payload.enabled !== 'boolean') throw new IpcError('Некорректный запрос.');
       return { method, args: [payload.enabled] };
     case 'setServer': {

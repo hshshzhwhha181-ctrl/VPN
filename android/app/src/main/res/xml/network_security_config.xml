@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Cleartext HTTP is permitted on purpose. The only requests this app makes are the info and
-  enrollment calls to the VPN servers chosen by its owner, and owners may run a server that has an
-  IP address but no domain name, hence no TLS certificate. Invite links default to https; http is
+  enrollment calls to the VPN servers chosen by its owner (and, when none of them answers, three
+  HEAD requests over https to well-known sites, see SiteCheck.kt), and owners may run a server that
+  has an IP address but no domain name, hence no TLS certificate. Invite links default to https; http is
   used only when it is spelled out. The trade-off: over http the enroll key and the returned
   tunnel parameters can be read or replaced on the way. Building the app with VPN_SERVER_PUBKEYS
   pins the servers' tunnel keys, so a substituted response is refused and traffic cannot be

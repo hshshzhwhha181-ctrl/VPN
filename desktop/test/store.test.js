@@ -17,6 +17,7 @@ test('starts from defaults: auto-connect on, nothing configured', (t) => {
   const store = createStore({ dir: tempDir(t) });
   assert.deepEqual(store.load(), {
     autoConnect: true,
+    adblock: false,
     server: null,
     serverMode: 'auto',
     selectedServer: null,
@@ -32,7 +33,7 @@ test('round-trips state through the file, creating the directory', (t) => {
   const dir = path.join(tempDir(t), 'nested', 'userData');
   const first = createStore({ dir });
   first.load();
-  first.update({ autoConnect: false, server: { url: 'https://vpn.example.com' }, secrets: { privateKey: 'PRIV' } });
+  first.update({ autoConnect: false, adblock: true, server: { url: 'https://vpn.example.com' }, secrets: { privateKey: 'PRIV' } });
   first.update({ secrets: { enrollKey: 'KEY' }, installedConfig: 'abc' });
   first.update({
     serverMode: 'manual', selectedServer: 'https://b.example.com', learnedServers: ['https://b.example.com'],
@@ -43,6 +44,7 @@ test('round-trips state through the file, creating the directory', (t) => {
   const second = createStore({ dir });
   assert.deepEqual(second.load(), {
     autoConnect: false,
+    adblock: true,
     server: { url: 'https://vpn.example.com' },
     serverMode: 'manual',
     selectedServer: 'https://b.example.com',
@@ -130,13 +132,14 @@ test('unknown fields and foreign versions are not trusted', (t) => {
 test('fields of the wrong type fall back to defaults', (t) => {
   const dir = tempDir(t);
   fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
-    version: 2, autoConnect: 'no', server: 'https://vpn.example.com', serverMode: 'fastest', selectedServer: 5,
+    version: 2, autoConnect: 'no', adblock: 'yes', server: 'https://vpn.example.com', serverMode: 'fastest', selectedServer: 5,
     learnedServers: ['https://b.example.com', 7, null], activeServer: {}, enrollments: { 'https://a.example.com': [1], 'https://b.example.com': {} },
     installedConfig: 7,
     secrets: { scheme: 'plain', data: '{"privateKey":"PRIV","presharedKeys":"x"}' },
   }));
   const state = createStore({ dir }).load();
   assert.equal(state.autoConnect, true);
+  assert.equal(state.adblock, false);
   assert.equal(state.server, null);
   assert.equal(state.serverMode, 'auto');
   assert.equal(state.selectedServer, null);
@@ -167,6 +170,7 @@ test('migration: a version 1 file with a user-entered server keeps its enrollmen
   const state = createStore({ dir, ...cipher, legacyServerUrl: 'https://baked.example.com' }).load();
   assert.deepEqual(state, {
     autoConnect: false,
+    adblock: false,
     server: { url: 'https://own.example.com' },
     serverMode: 'auto',
     selectedServer: null,

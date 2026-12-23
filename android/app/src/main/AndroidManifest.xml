@@ -5,12 +5,22 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
-    <!-- RestoreService: briefly in the foreground to restore the tunnel after a boot or a kill. -->
+    <!-- RestoreService: in the foreground while it restores the tunnel after a boot or a kill, and
+         while the client waits in the background for a network that lets it through. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED" />
-    <!-- Declared so the restore notification can be shown on Android 13+. The app never asks for
+    <!-- Declared so the notification of that service can be shown on Android 13+. The app never asks for
          it at runtime: the service works without it, the notification is just not displayed. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
+    <!-- "Приложения мимо VPN" lists what the launcher shows. Android 11+ hides other apps from
+         this one unless it says which it needs to see; QUERY_ALL_PACKAGES is not needed for this. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
 
     <!-- allowBackup=false and the extraction rules keep the device's tunnel identity out of
          cloud backups and device-to-device transfers; a restored copy could not be decrypted
@@ -48,6 +58,11 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- A long press on the quick settings tile. -->
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <!-- Invite links: strekoza://connect?server=...&key=... (confirmed by the user in-app). -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
@@ -84,13 +99,29 @@
              VPN apps the user has authorised: besides the permission declared above, the platform
              requires SCHEDULE_EXACT_ALARM or USE_EXACT_ALARM or the "activate VPN" app-op, which
              the user grants in the system VPN consent dialog. Lint only knows about the manifest
-             permissions and cannot see the app-op, hence the suppression. BootReceiver checks
-             the consent before this service is ever started. -->
+             permissions and cannot see the app-op, hence the suppression. The consent is checked
+             before this service ever goes to the foreground. -->
         <service
             android:name=".RestoreService"
             android:exported="false"
             android:foregroundServiceType="systemExempted"
             tools:ignore="ForegroundServicePermission" />
+
+        <!-- The quick settings tile. Exported because the panel belongs to another process; the
+             permission is held by the system only. -->
+        <service
+            android:name=".VpnTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_stat_drone"
+            android:label="@string/tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
 
         <!-- The VPN service itself (org.amnezia.awg.backend.GoBackend$VpnService, guarded by
              BIND_VPN_SERVICE and not exported) is declared by the manifest of the AmneziaWG

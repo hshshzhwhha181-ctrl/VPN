@@ -1,55 +1,108 @@
 /*
  * Strekoza VPN - landing page. Requires ../shared/* and site.css.
  *
- * Hero stacking (inside .hero, which isolates its own z-order):
- *   1  back half of the orbit rings, flight layer while the drone is far
- *   2  copy and the phone
- *   3  front half of the orbit rings
- *   4  flight layer while the drone is near (landing.js toggles .is-front)
+ * The same world as the app screen: a dark photo of the ground at night, one
+ * photographed drone, hairlines and type. No glow and no blur; blue is the one
+ * accent, red stays in the mark, the rear lights and the full stop of the
+ * headline. Everything that moves follows something real: the drone obeys the
+ * demo in the phone, the light on the route follows the reader (landing.js).
  */
+
+/* ---- The night behind the page --------------------------------------------- */
+
+/* As tall as the whole photo (900 x 1600) at full width, so that wide screens
+   show its horizon and not a strip from its middle */
+.site__backdrop {
+  bottom: auto;
+  height: 177.8vw;
+  min-height: 100vh;
+}
+
+/* A blur over a moving picture costs frames */
+.site > .masthead {
+  background: rgba(0, 0, 0, .94);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+/* Four links need more room than the bar of the other pages */
+@media (max-width: 939px) {
+  .masthead__nav {
+    display: none;
+  }
+}
+
+/* ---- Buttons and chips: the flat form of the app ---------------------------- */
+
+.site .btn {
+  --btn-glow: none;
+}
+
+.site .btn--primary {
+  --btn-hilite: none;
+}
+
+.site .chip--blue {
+  background: transparent;
+}
+
+.site .chip__dot {
+  width: 6px;
+  height: 6px;
+  box-shadow: none;
+}
+
+.nobr {
+  white-space: nowrap;
+}
 
 /* ---- Hero ----------------------------------------------------------------- */
 
 .hero {
   position: relative;
-  isolation: isolate;
   overflow: hidden;
-  padding: var(--sp-10) 0 var(--sp-12);
+  padding: var(--sp-2) 0 var(--sp-12);
 }
 
-/* Hero scrolled out of view (landing.js): its CSS animations stop as well */
-.hero.is-resting *,
-.hero.is-resting *::before,
-.hero.is-resting *::after {
-  animation-play-state: paused !important;
+.hero__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
 }
 
-.hero__flight {
+/* On phones the drone comes first, from edge to edge */
+.hero__drone {
+  position: relative;
+  height: 38vw;
+  max-height: 260px;
+  margin: 0 calc(-1 * var(--gutter));
+  pointer-events: none;
+}
+
+.hero__craft {
   position: absolute;
   top: 0;
   right: 0;
   bottom: 0;
   left: 0;
-  z-index: 1;
-  pointer-events: none;
 }
 
-.hero__flight.is-front {
-  z-index: 4;
+.hero__craft noscript img {
+  height: 100%;
+  margin: 0 auto;
+  object-fit: contain;
 }
 
-.hero__grid {
-  display: grid;
-  gap: var(--sp-16);
+/* Hero scrolled out of view (landing.js): without a size the drone uses no frames */
+.hero.is-resting .hero__craft {
+  display: none;
 }
 
 .hero__copy {
-  position: relative;
-  z-index: 2;
   display: grid;
-  gap: var(--sp-5);
+  gap: var(--sp-4);
   justify-items: start;
   min-width: 0;
+  padding-top: var(--sp-3);
 }
 
 .hero__title {
@@ -72,14 +125,18 @@
 
 .hero__lead {
   max-width: 30em;
+  text-wrap: pretty;
+}
+
+.hero__lead span {
+  display: block;
 }
 
 .hero__actions {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--sp-4);
-  /* Room for the sweep border of the main button */
-  padding: 6px 0;
+  gap: var(--sp-3);
+  padding-top: var(--sp-1);
 }
 
 .hero__meta {
@@ -96,141 +153,49 @@
   }
 }
 
-/* ---- Stage: phone with the live demo, orbit rings -------------------------- */
-
-.hero__stage {
-  --k: .672;                                   /* phone scale: screen is 375 x 760 at k = 1 */
-  --phone-h: calc(760px * var(--k) + 20px);
-  --orbit-d: min(100vw, 560px);                /* outer ring diameter; landing.js flies the drone along it */
-  --orbit-squash: .3;                          /* vertical squash: the ring seen at an angle */
-  --orbit-tilt: -9deg;
-  position: relative;
-  display: grid;
-  justify-items: center;
-  min-width: 0;
-}
-
-.orbit {
-  position: absolute;
-  left: 50%;
-  top: calc(var(--phone-h) * .25);
-  width: var(--orbit-d);
-  height: var(--orbit-d);
-  margin: calc(var(--orbit-d) / -2) 0 0 calc(var(--orbit-d) / -2);
-  transform: rotate(var(--orbit-tilt)) scaleY(var(--orbit-squash));
-  pointer-events: none;
-}
-
-/* Far half behind the phone, near half in front of it */
-.orbit--back {
-  z-index: 1;
-  -webkit-clip-path: inset(0 0 50% 0);
-  clip-path: inset(0 0 50% 0);
-}
-
-.orbit--front {
-  z-index: 3;
-  -webkit-clip-path: inset(50% 0 0 0);
-  clip-path: inset(50% 0 0 0);
-}
-
-.orbit__ring {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  border-radius: 50%;
-  border: 2px solid rgba(var(--rgb-white), .14);
-}
-
-.orbit__ring--red {
-  top: 9%;
-  right: 9%;
-  bottom: 9%;
-  left: 9%;
-}
-
-@supports (background: conic-gradient(from 0deg, #000, #fff)) {
-  .orbit__ring {
-    border: 0;
-    -webkit-mask: radial-gradient(closest-side, transparent calc(100% - 7px), #000 calc(100% - 6px));
-    mask: radial-gradient(closest-side, transparent calc(100% - 7px), #000 calc(100% - 6px));
-  }
-
-  .orbit__ring--blue {
-    background:
-      conic-gradient(from 0deg, rgba(var(--rgb-blue), 0) 0deg, rgba(var(--rgb-blue-deep), .5) 150deg, var(--c-blue) 300deg, var(--c-white-hot) 356deg, rgba(var(--rgb-blue), 0) 360deg),
-      rgba(var(--rgb-white), .1);
-    animation: lp-spin 9s linear infinite;
-  }
-
-  .orbit__ring--red {
-    background:
-      conic-gradient(from 0deg, rgba(var(--rgb-red), 0) 0deg, #ffd0d5 4deg, var(--c-red) 60deg, rgba(var(--rgb-red), .35) 190deg, rgba(var(--rgb-red), 0) 360deg),
-      rgba(var(--rgb-white), .08);
-    animation: lp-spin 13s linear infinite reverse;
-  }
-}
-
-@keyframes lp-spin {
-  to { transform: rotate(360deg); }
-}
+/* ---- The phone with the live demo ------------------------------------------ */
 
 .phone {
+  --k: .746;                                   /* phone scale: the screen is 375 x 760 at k = 1 */
   position: relative;
-  z-index: 2;
   display: grid;
   justify-items: center;
   gap: var(--sp-4);
-  margin: 0;
+  margin: var(--sp-10) 0 0;
 }
 
 .phone__screen {
   position: relative;
   width: calc(375px * var(--k));
   height: calc(760px * var(--k));
-  margin: 10px;
+  margin: 8px;
   overflow: hidden;
   border-radius: calc(46px * var(--k));
   background: #000;
   /* Bezel drawn with shadows so the screen box keeps exact iframe proportions */
   box-shadow:
-    0 0 0 1px rgba(var(--rgb-white), .22),
-    0 0 0 9px #07090c,
-    0 0 0 10px rgba(var(--rgb-white), .2);
+    0 0 0 1px rgba(var(--rgb-white), .16),
+    0 0 0 7px #07090c,
+    0 0 0 8px rgba(var(--rgb-white), .26);
 }
 
-/* Blue and red light around the phone. Gradients, not shadows: browsers cut a
-   shadow blurred this wide into bands with visible straight edges. */
-.phone::before {
-  content: "";
-  position: absolute;
-  z-index: -1;
-  top: -6%;
-  bottom: -2%;
-  left: calc(50% - min(50vw, 320px));
-  width: min(100vw, 640px);
-  background:
-    radial-gradient(closest-side, rgba(var(--rgb-blue), .62), rgba(var(--rgb-blue), .3) 45%, rgba(var(--rgb-blue), .08) 78%, rgba(var(--rgb-blue), 0)) no-repeat 0 50% / 68% 100%,
-    radial-gradient(closest-side, rgba(var(--rgb-red), .52), rgba(var(--rgb-red), .25) 45%, rgba(var(--rgb-red), .07) 78%, rgba(var(--rgb-red), 0)) no-repeat 100% 50% / 68% 100%;
-  pointer-events: none;
+/* The still is the first picture of the demo: when the frame has loaded, it
+   takes over without a jump */
+.phone__still {
+  width: 100%;
+  height: 100%;
 }
 
-.phone__frame,
-.mock {
+.phone__frame {
   position: absolute;
   left: 0;
   top: 0;
   width: 375px;
   height: 760px;
-  transform: scale(var(--k));
-  transform-origin: 0 0;
-}
-
-.phone__frame {
   border: 0;
   background: #000;
+  transform: scale(var(--k));
+  transform-origin: 0 0;
   visibility: hidden;
 }
 
@@ -249,112 +214,42 @@
   text-align: center;
 }
 
-/* Static stand-in for the app screen: shown until the live demo has loaded */
-.mock {
-  display: grid;
-  grid-template-rows: auto auto auto 1fr auto;
-  justify-items: start;
-  gap: var(--sp-4);
-  padding: var(--sp-5) var(--sp-4);
-  background: radial-gradient(circle at 50% 54%, rgba(var(--rgb-blue-deep), .32), rgba(0, 0, 0, 0) 46%), #000;
-}
-
-.mock__top {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-height: 44px;
-}
-
-.mock__headline {
-  font-family: var(--font-display);
-  font-size: 38px;
-  font-weight: 700;
-  letter-spacing: var(--ls-display);
-  line-height: var(--lh-tight);
-}
-
-.mock__headline span {
-  display: block;
-  color: var(--c-blue);
-}
-
-.mock__dial {
-  justify-self: center;
-  align-self: center;
-  display: grid;
-  place-items: center;
-  width: 196px;
-  height: 196px;
-  border: 2px solid var(--c-blue);
-  border-radius: 50%;
-  background: radial-gradient(circle at 50% 30%, #1b222d, #0a0c10 70%);
-  box-shadow: 0 0 0 10px #05070a, 0 0 0 11px rgba(var(--rgb-white), .16), 0 0 70px rgba(var(--rgb-blue-deep), .7);
-  color: var(--c-blue);
-}
-
-.mock__dial .icon {
-  width: 56px;
-  height: 56px;
-  stroke-width: 2;
-}
-
-.mock__rows {
-  display: grid;
-  gap: var(--sp-4);
-  width: 100%;
-  padding: var(--sp-5) 0 var(--sp-4);
-  border-top: 1px solid var(--c-line);
-}
-
-.mock__rows span {
-  height: 12px;
-  border-radius: var(--r-pill);
-  background: var(--c-surface-3);
-}
-
-.mock__rows span:nth-child(1) { width: 62%; }
-.mock__rows span:nth-child(2) { width: 84%; }
-.mock__rows span:nth-child(3) { width: 46%; }
-
 @media (max-width: 359px) {
-  .hero__stage { --k: .6; }
+  .phone { --k: .68; }
 }
 
 @media (min-width: 720px) {
-  .hero {
-    padding: var(--sp-16) 0;
-  }
-
-  .hero__grid {
-    gap: 88px;
+  .hero__copy {
+    gap: var(--sp-5);
   }
 
   .hero__title {
     font-size: clamp(64px, 9.4vw, 84px);
   }
 
-  .hero__stage {
+  .phone {
     --k: .78;
-    --orbit-d: 600px;
   }
 }
 
 @media (min-width: 960px) {
   .hero {
-    /* The top band is the drone's lane for its long fly-by */
-    padding: 88px 0 var(--sp-16);
+    --drone-h: min(236px, 18.4vw);
+    padding: 0 0 var(--sp-16);
   }
 
   .hero__grid {
     grid-template-columns: minmax(0, 1.08fr) minmax(0, .92fr);
-    align-items: center;
-    gap: var(--sp-8);
+    grid-template-rows: auto auto;
+    grid-template-areas: "copy drone" "copy phone";
+    column-gap: var(--sp-8);
   }
 
   .hero__copy {
+    grid-area: copy;
+    align-self: center;
     gap: var(--sp-6);
-    padding-bottom: var(--sp-12);
+    padding: 0 0 var(--sp-6);
   }
 
   .hero__title {
@@ -366,14 +261,28 @@
     font-size: 20px;
   }
 
-  /* One sentence per line while the column is wide enough for the first */
-  .hero__lead span {
-    display: block;
+  .hero__drone {
+    grid-area: drone;
+    height: var(--drone-h);
+    max-height: none;
   }
 
-  .hero__stage {
-    --orbit-d: min(46vw, 590px);
+  /* The camera hangs right over the screen, the legs stand beside it */
+  .phone {
+    --k: .66;
+    grid-area: phone;
+    margin-top: calc(var(--drone-h) * -.2);
   }
+}
+
+@media (min-width: 1280px) {
+  .hero__drone {
+    margin: 0 -60px;
+  }
+}
+
+@media (min-width: 960px) and (min-height: 860px) {
+  .phone { --k: .78; }
 }
 
 /* ---- Facts strip ----------------------------------------------------------- */
@@ -381,7 +290,7 @@
 .facts {
   border-top: 1px solid var(--c-line);
   border-bottom: 1px solid var(--c-line);
-  background: rgba(10, 12, 16, .82);
+  background: rgba(0, 0, 0, .5);
 }
 
 .facts__grid {
@@ -429,6 +338,12 @@
   line-height: 1.2;
 }
 
+@media (max-width: 379px) {
+  .facts__cell dd {
+    font-size: 15px;
+  }
+}
+
 @media (min-width: 960px) {
   .facts__grid {
     grid-template-columns: repeat(5, auto);
@@ -469,39 +384,92 @@
   }
 }
 
-/* ---- How it works ---------------------------------------------------------- */
+/* ---- How it works: a route with three stops ---------------------------------- */
+
+/*
+ * The signs are those of the map in the app: dashes for the way ahead, a solid
+ * blue line for the way behind the drone, an open ring where it starts, a blue
+ * disc where it arrives. --p is the share flown, 0..1 (landing.js); without the
+ * script the drone has arrived.
+ */
+.route {
+  --p: 1;
+  --stop: 17px;          /* diameter of a stop; the track runs through their centres */
+  position: relative;
+  margin-top: var(--sp-12);
+}
+
+.route__track {
+  position: absolute;
+  top: 5px;
+  left: 20px;
+  width: 0;
+  height: var(--length, 0);      /* first to last stop, set by landing.js */
+  border-left: 1px dashed rgba(var(--rgb-white), .34);
+}
+
+.route__line {
+  position: absolute;
+  top: 0;
+  left: -1px;
+  width: 1.5px;
+  height: 100%;
+  background: var(--c-blue);
+  transform: scaleY(var(--p));
+  transform-origin: 0 0;
+  transition: transform .3s linear;
+}
+
+.route__fly {
+  position: absolute;
+  z-index: 1;            /* above the stops */
+  top: 0;
+  left: 0;
+  width: 0;
+  height: 100%;
+  transform: translateY(calc((var(--p) - 1) * (100% - 30px)));
+  transition: transform .3s linear;
+}
+
+/* It halts in front of the last stop, so that the disc stays in sight */
+.route__drone {
+  position: absolute;
+  bottom: 13px;
+  left: -21px;
+  width: 42px;
+  height: 34px;
+  transform: rotate(180deg);
+}
+
+.route__drone img {
+  width: 100%;
+  height: 100%;
+}
+
+/* Propeller discs over the motors of drone-top.webp; the arms carry the lights:
+   blue in front, red behind */
+.route__drone i {
+  --lamp: var(--rgb-blue);
+  position: absolute;
+  width: 19px;
+  height: 19px;
+  margin: -9.5px 0 0 -9.5px;
+  border: 1px solid rgba(214, 226, 240, .3);
+  border-radius: 50%;
+  background: radial-gradient(circle, rgb(var(--lamp)) 1px, rgba(var(--lamp), .5) 2px, rgba(var(--lamp), 0) 5px), rgba(200, 214, 230, .1);
+}
+
+.route__drone i:nth-child(1) { left: 10.6%; top: 11.75%; }
+.route__drone i:nth-child(2) { left: 89.4%; top: 11.75%; }
+.route__drone i:nth-child(3) { --lamp: var(--rgb-red); left: 10.6%; top: 88.4%; }
+.route__drone i:nth-child(4) { --lamp: var(--rgb-red); left: 89.4%; top: 88.4%; }
 
 /* `ol.steps`: base.css resets list padding with `ol[class]` */
 ol.steps {
-  position: relative;
   display: grid;
   gap: var(--sp-10);
-  margin: var(--sp-12) 0 0;
-  padding-left: 34px;
-}
-
-/* The route: a blue-to-red line with a beacon at every step and a light running along it */
-.steps::before {
-  content: "";
-  position: absolute;
-  left: 7px;
-  top: 8px;
-  bottom: 8px;
-  width: 2px;
-  background:
-    linear-gradient(180deg, rgba(var(--rgb-white), 0), var(--c-white-hot) 70%, rgba(var(--rgb-white), 0)) no-repeat 0 -120px / 100% 120px,
-    linear-gradient(180deg, var(--c-blue), rgba(var(--rgb-white), .55) 50%, var(--c-red));
-  animation: lp-route-v 5.4s var(--ease-in-out) infinite;
-}
-
-@keyframes lp-route-v {
-  0%, 12% { background-position: 0 -120px, 0 0; }
-  88%, 100% { background-position: 0 calc(100% + 120px), 0 0; }
-}
-
-@keyframes lp-route-h {
-  0%, 12% { background-position: -160px 0, 0 0; }
-  88%, 100% { background-position: calc(100% + 160px) 0, 0 0; }
+  margin: 0;
+  padding-left: 56px;
 }
 
 .steps__item {
@@ -509,7 +477,6 @@ ol.steps {
   display: grid;
   align-content: start;
   gap: var(--sp-3);
-  justify-items: start;
 }
 
 .steps__item p {
@@ -517,106 +484,194 @@ ol.steps {
   color: var(--c-muted);
 }
 
-.steps__beacon {
-  position: absolute;
-  left: -34px;
-  top: 0;
-  width: 16px;
-  height: 16px;
-  border: 2px solid #000;
-  border-radius: 50%;
-  background: var(--beacon, var(--c-blue));
-  box-shadow: 0 0 0 1px var(--beacon, var(--c-blue)), 0 0 14px var(--beacon, var(--c-blue));
-}
-
-.steps__beacon::after {
+.steps__item::before {
   content: "";
   position: absolute;
-  top: -3px;
-  right: -3px;
-  bottom: -3px;
-  left: -3px;
-  border: 1px solid var(--beacon, var(--c-blue));
+  top: 3px;
+  left: calc(-36px - var(--stop) / 2);
+  width: var(--stop);
+  height: var(--stop);
+  border: 1px solid var(--c-text);
   border-radius: 50%;
-  opacity: 0;
-  animation: lp-beacon 2.7s var(--ease-out) infinite;
-  animation-delay: var(--beacon-delay, 0s);
+  background: radial-gradient(circle, var(--c-text) 2px, #000 2.7px);
 }
 
-.steps__item:nth-child(2) { --beacon: var(--c-white-hot); --beacon-delay: .9s; }
-.steps__item:nth-child(3) { --beacon: var(--c-red); --beacon-delay: 1.8s; }
-
-@keyframes lp-beacon {
-  0% { transform: scale(1); opacity: .95; }
-  45%, 100% { transform: scale(2.6); opacity: 0; }
-}
-
-.steps__num {
-  font-family: var(--font-display);
-  font-size: 64px;
-  font-weight: 700;
-  letter-spacing: -.03em;
-  line-height: .9;
-  color: var(--beacon, var(--c-blue));
-  font-variant-numeric: tabular-nums;
-}
-
-/* Outlined numerals where the engine can stroke text */
-@supports (-webkit-text-stroke: 1px #000) {
-  .steps__num {
-    color: transparent;
-    -webkit-text-stroke: 1.5px var(--beacon, var(--c-blue));
-  }
+.steps__item:last-child::before {
+  border-color: var(--c-blue);
+  background: radial-gradient(circle, var(--c-blue) 4px, #000 4.7px);
 }
 
 .how__note {
-  max-width: 46em;
+  max-width: 60em;
   margin-top: var(--sp-10);
-  padding-top: var(--sp-5);
-  border-top: 1px solid var(--c-line-soft);
   color: var(--c-muted);
   font-size: var(--fs-small);
 }
 
 @media (min-width: 860px) {
+  .route {
+    --gap: var(--sp-12);
+  }
+
+  .route__track {
+    top: 8px;
+    left: 8px;
+    width: calc((100% + var(--gap)) * 2 / 3);
+    height: 0;
+    border-top: 1px dashed rgba(var(--rgb-white), .34);
+    border-left: 0;
+  }
+
+  .route__line {
+    top: -1px;
+    left: 0;
+    width: 100%;
+    height: 1.5px;
+    transform: scaleX(var(--p));
+    transition: transform 3.6s var(--ease-in-out);
+  }
+
+  .route__fly {
+    width: 100%;
+    height: 0;
+    transform: translateX(calc((var(--p) - 1) * (100% - 38px)));
+    transition: transform 3.6s var(--ease-in-out);
+  }
+
+  .route__drone {
+    top: -19.5px;
+    right: 14px;
+    bottom: auto;
+    left: auto;
+    width: 48px;
+    height: 39px;
+    transform: rotate(90deg);
+  }
+
+  .route__drone i {
+    width: 22px;
+    height: 22px;
+    margin: -11px 0 0 -11px;
+  }
+
   ol.steps {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--sp-10);
-    padding: 44px 0 0;
+    gap: var(--gap);
+    padding: 52px 0 0;
   }
 
-  .steps::before {
-    left: 8px;
-    right: 8px;
-    top: 7px;
-    bottom: auto;
-    width: auto;
-    height: 2px;
-    background:
-      linear-gradient(90deg, rgba(var(--rgb-white), 0), var(--c-white-hot) 70%, rgba(var(--rgb-white), 0)) no-repeat -160px 0 / 160px 100%,
-      linear-gradient(90deg, var(--c-blue), rgba(var(--rgb-white), .55) 50%, var(--c-red));
-    animation-name: lp-route-h;
-  }
-
-  .steps__beacon {
+  .steps__item::before {
+    top: -52px;
     left: 0;
-    top: -44px;
+  }
+}
+
+/* ---- What the app does ------------------------------------------------------- */
+
+.features {
+  padding-bottom: 0;
+  border-top: 1px solid var(--c-line-soft);
+}
+
+.features__grid {
+  display: grid;
+  gap: var(--sp-10);
+}
+
+.features__list {
+  display: grid;
+}
+
+.features__item {
+  display: grid;
+  gap: var(--sp-2);
+  padding: var(--sp-5) 0;
+  border-top: 1px solid var(--c-line);
+}
+
+.features__item p {
+  max-width: 38em;
+  color: var(--c-muted);
+}
+
+/* The lower edge of the section cuts the phone */
+.shot {
+  display: grid;
+  gap: var(--sp-5);
+  justify-items: center;
+  margin: 0;
+}
+
+.shot__caption {
+  color: var(--c-muted);
+  font-size: var(--fs-small);
+  text-align: center;
+}
+
+.shot__crop {
+  width: 306px;
+  height: 442px;
+  padding: 8px 8px 0;
+  overflow: hidden;
+}
+
+.shot__screen {
+  width: 290px;
+  height: auto;
+  border-radius: 36px 36px 0 0;
+  box-shadow:
+    0 0 0 1px rgba(var(--rgb-white), .16),
+    0 0 0 7px #07090c,
+    0 0 0 8px rgba(var(--rgb-white), .26);
+}
+
+@media (min-width: 720px) {
+  .features__item {
+    grid-template-columns: 210px minmax(0, 1fr);
+    gap: var(--sp-6);
+    padding: var(--sp-6) 0;
+  }
+}
+
+@media (min-width: 960px) {
+  .features__grid {
+    grid-template-columns: minmax(0, 1fr) 320px;
+    grid-template-rows: auto 1fr;
+    column-gap: var(--sp-16);
   }
 
-  .steps__num {
-    font-size: 88px;
+  .features__list {
+    grid-column: 1;
+    padding-bottom: 64px;
+  }
+
+  .shot {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    align-self: end;
+  }
+
+  .shot__crop {
+    width: 320px;
+    height: 463px;
+  }
+
+  .shot__screen {
+    width: 304px;
   }
 }
 
 /* ---- Download hangar -------------------------------------------------------- */
 
 .download {
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0), rgba(0, 0, 0, .6) 30%, rgba(0, 0, 0, .6) 70%, rgba(0, 0, 0, 0));
+  border-top: 1px solid var(--c-line);
+  background: rgba(0, 0, 0, .5);
 }
 
 .download__notice {
   max-width: 760px;
   margin-top: var(--sp-8);
+  border-left: 1px solid var(--c-line);
 }
 
 .hangar {
@@ -638,38 +693,26 @@ ol.steps {
   border-top: 0;
 }
 
-/* The visitor's own platform */
-.hangar__row.is-yours {
-  background: linear-gradient(90deg, rgba(var(--rgb-blue), .1), rgba(var(--rgb-blue), 0) 70%);
-}
-
+/* The visitor's own platform: outlined like the chosen route in the app */
 .hangar__row.is-yours::before {
   content: "";
   position: absolute;
+  top: -1px;
+  right: -1px;
+  bottom: -1px;
   left: -1px;
-  top: 14px;
-  bottom: 14px;
-  width: 3px;
-  border-radius: 0 3px 3px 0;
-  background: var(--c-blue);
-  box-shadow: 0 0 14px var(--c-blue);
+  border: 1px solid var(--c-blue);
+  border-radius: var(--r-panel);
+  pointer-events: none;
 }
 
 .hangar__icon {
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  border: 1px solid rgba(var(--rgb-blue), .4);
-  border-radius: 12px;
-  background: rgba(var(--rgb-blue), .1);
-  color: var(--c-blue);
+  padding-top: 1px;
+  color: var(--c-muted);
 }
 
-.hangar__icon--red {
-  border-color: rgba(var(--rgb-red), .4);
-  background: rgba(var(--rgb-red), .1);
-  color: var(--c-red);
+.is-yours .hangar__icon {
+  color: var(--c-blue);
 }
 
 .hangar__info {
@@ -719,6 +762,10 @@ ol.steps {
     align-items: center;
     gap: var(--sp-6);
     padding: var(--sp-6);
+  }
+
+  .hangar__icon {
+    align-self: start;
   }
 
   .hangar__actions {
@@ -773,6 +820,10 @@ ol.steps {
 
 /* ---- Privacy ledger --------------------------------------------------------- */
 
+.privacy {
+  border-top: 1px solid var(--c-line);
+}
+
 .privacy__grid {
   display: grid;
   gap: var(--sp-10);
@@ -785,32 +836,20 @@ ol.steps {
 
 .ledger {
   display: grid;
-  border-top: 1px solid var(--c-line);
 }
 
 .ledger__col {
   --mark: var(--c-red);
   padding: var(--sp-6) 0;
+  border-top: 1px solid var(--c-line);
 }
 
 .ledger__col--blind {
   --mark: var(--c-blue);
-  border-top: 1px solid var(--c-line);
 }
 
 .ledger__title {
-  display: flex;
-  align-items: center;
-  gap: 10px;
   color: var(--c-text);
-}
-
-.ledger__title::before {
-  content: "";
-  width: 18px;
-  height: 2px;
-  background: var(--mark);
-  box-shadow: 0 0 10px var(--mark);
 }
 
 .ledger__list {
@@ -833,12 +872,28 @@ ol.steps {
 .ledger__list li::before {
   content: "";
   position: absolute;
-  left: 2px;
-  top: 20px;
-  width: 7px;
-  height: 7px;
-  border-radius: 2px;
+  left: 0;
+  top: 22px;
+  width: 10px;
+  height: 2px;
   background: var(--mark);
+}
+
+.ledger__asks {
+  display: grid;
+  gap: var(--sp-5);
+  margin: var(--sp-4) 0 0;
+}
+
+.ledger__asks dt {
+  font-weight: 600;
+}
+
+.ledger__asks dd {
+  max-width: 44em;
+  margin-top: 4px;
+  color: var(--c-muted);
+  line-height: 1.45;
 }
 
 @media (min-width: 720px) {
@@ -847,13 +902,23 @@ ol.steps {
   }
 
   .ledger__col {
-    padding: var(--sp-6) var(--sp-8) 0 0;
+    padding: var(--sp-6) var(--sp-8) var(--sp-8) 0;
   }
 
   .ledger__col--blind {
-    padding: var(--sp-6) 0 0 var(--sp-8);
-    border-top: 0;
+    padding: var(--sp-6) 0 var(--sp-8) var(--sp-8);
     border-left: 1px solid var(--c-line);
+  }
+
+  .ledger__col--ask {
+    grid-column: 1 / -1;
+    padding-right: 0;
+    padding-bottom: 0;
+  }
+
+  .ledger__asks {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--sp-16);
   }
 }
 
@@ -862,15 +927,5 @@ ol.steps {
     grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
     align-items: start;
     gap: var(--sp-16);
-  }
-}
-
-/* ---- Reduced motion --------------------------------------------------------- */
-
-@media (prefers-reduced-motion: reduce) {
-  .orbit__ring,
-  .steps::before,
-  .steps__beacon::after {
-    animation: none;
   }
 }

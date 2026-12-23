@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  "Российские сервисы" in "Приложения мимо VPN": applications that often refuse to work, ask for
+  extra confirmations or hide their content when they see a foreign address. The list only suggests;
+  nothing is excluded before the user says so. The order here is the order on screen.
+
+  No browsers: one tap on "Выбрать все" would take every web page out of the VPN. Whoever wants that
+  finds the browser among the other applications.
+
+  Package names were checked against the RuStore catalogue (https://www.rustore.ru/catalog/app/<id>)
+  in December 2026.
+-->
+<resources>
+    <string-array name="recommended_bypass_apps" translatable="false">
+        <!-- State services -->
+        <item>ru.rostel</item> <!-- Госуслуги -->
+        <item>ru.gosuslugi.goskey</item> <!-- Госключ -->
+        <item>ru.gosuslugi.auto</item> <!-- Госуслуги Авто -->
+        <item>ru.gosuslugi.pos</item> <!-- Госуслуги Решаем вместе -->
+        <item>ru.altarix.mos.pgu</item> <!-- Госуслуги Москвы -->
+        <item>ru.mos.app</item> <!-- Моя Москва -->
+        <item>com.programmisty.emiasapp</item> <!-- ЕМИАС.ИНФО -->
+        <item>ru.fns.lkfl</item> <!-- Налоги ФЛ -->
+        <item>com.gnivts.selfemployed</item> <!-- Мой налог -->
+        <item>com.octopod.russianpost.client.android</item> <!-- Почта России -->
+        <!-- Banks and payments -->
+        <item>ru.sberbankmobile</item> <!-- СберБанк Онлайн -->
+        <item>com.idamob.tinkoff.android</item> <!-- Т-Банк -->
+        <item>ru.vtb24.mobilebanking.android</item> <!-- ВТБ Онлайн -->
+        <item>ru.alfabank.mobile.android</item> <!-- Альфа-Банк -->
+        <item>ru.gazprombank.android.mobilebank.app</item> <!-- Газпромбанк -->
+        <item>ru.raiffeisennews</item> <!-- Райффайзен Онлайн -->
+        <item>logo.com.mbanking</item> <!-- ПСБ -->
+        <item>ru.sovcomcard.halva.v1</item> <!-- Халва, Совкомбанк -->
+        <item>ru.rshb.dbo</item> <!-- Россельхозбанк -->
+        <item>ru.letobank.Prometheus</item> <!-- Почта Банк -->
+        <item>ru.ozon.fintech.finance</item> <!-- Ozon Банк -->
+        <item>com.yandex.bank</item> <!-- Яндекс Пэй -->
+        <item>ru.lewis.dbo</item> <!-- МТС Деньги -->
+        <item>ru.mkb.mobile</item> <!-- МКБ Онлайн -->
+        <item>ru.bankuralsib.mb.android</item> <!-- Уралсиб Онлайн -->
+        <item>ru.akbars.mobile</item> <!-- Ак Барс Онлайн -->
+        <item>ru.bspb</item> <!-- Банк Санкт-Петербург -->
+        <item>com.openbank</item> <!-- БМ-Банк (Открытие) -->
+        <item>ru.yoo.money</item> <!-- ЮMoney -->
+        <item>ru.nspk.sbpay</item> <!-- СБПэй -->
+        <item>ru.nspk.mirpay</item> <!-- Mir Pay -->
+        <!-- Marketplaces and shops -->
+        <item>ru.ozon.app.android</item> <!-- Ozon -->
+        <item>com.wildberries.ru</item> <!-- Wildberries -->
+        <item>ru.beru.android</item> <!-- Яндекс Маркет -->
+        <item>com.avito.android</item> <!-- Авито -->
+        <item>ru.megamarket.marketplace</item> <!-- Мегамаркет -->
+        <item>ru.dns.shop.android</item> <!-- DNS -->
+        <item>ru.filit.mvideo.b2c</item> <!-- М.Видео -->
+        <item>ru.citilink</item> <!-- Ситилинк -->
+        <item>com.lamoda.lite</item> <!-- Lamoda -->
+        <item>ru.leroymerlin.mobile</item> <!-- Лемана ПРО -->
+        <item>ru.sbcs.store</item> <!-- Самокат -->
+        <item>com.yandex.lavka</item> <!-- Яндекс Лавка -->
+        <item>ru.instamart</item> <!-- Купер -->
+        <item>ru.vkusvill</item> <!-- ВкусВилл -->
+        <item>ru.pyaterochka.app.browser</item> <!-- Пятёрочка -->
+        <item>ru.perekrestok.app</item> <!-- Перекрёсток -->
+        <item>ru.tander.magnit</item> <!-- Магнит -->
+        <item>com.icemobile.lenta.prod</item> <!-- Лента -->
+        <item>ru.apteka</item> <!-- Apteka.RU -->
+        <!-- Mobile operators -->
+        <item>ru.mts.mymts</item> <!-- Мой МТС -->
+        <item>ru.beeline.services</item> <!-- билайн -->
+        <item>ru.megafon.mlk</item> <!-- МегаФон -->
+        <item>ru.tele2.mytele2</item> <!-- t2 -->
+        <item>ru.yota.android</item> <!-- Yota -->
+        <item>com.dartit.RTcabinet</item> <!-- Мой Ростелеком -->
+        <!-- Transport -->
+        <item>ru.rzd.pass</item> <!-- РЖД Пассажирам -->
+        <item>ru.aeroflot</item> <!-- Аэрофлот -->
+        <item>ru.yandex.taxi</item> <!-- Яндекс Go -->
+        <item>ru.yandex.yandexmaps</item> <!-- Яндекс Карты -->
+        <item>ru.dublgis.dgismobile</item> <!-- 2ГИС -->
+        <item>ru.mosparking.appnew</item> <!-- Парковки России -->
+        <item>ru.gibdd_pay.app</item> <!-- Штрафы ГИБДД -->
+        <!-- Films and music licensed for Russia only -->
+        <item>ru.kinopoisk</item> <!-- Кинопоиск -->
+        <item>ru.more.play</item> <!-- Okko -->
+        <item>ru.ivi.client</item> <!-- Иви -->
+        <item>ru.rt.video.app.mobile</item> <!-- Wink -->
+        <item>ru.rutube.app</item> <!-- RUTUBE -->
+        <item>com.vk.vkvideo</item> <!-- VK Видео -->
+        <item>ru.yandex.music</item> <!-- Яндекс Музыка -->
+        <!-- Social networks and the rest -->
+        <item>com.vkontakte.android</item> <!-- ВКонтакте -->
+        <item>ru.ok.android</item> <!-- Одноклассники -->
+        <item>ru.oneme.app</item> <!-- МАКС -->
+        <item>ru.vk.store</item> <!-- RuStore -->
+    </string-array>
+</resources>

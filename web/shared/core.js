@@ -13,12 +13,25 @@
  *
  * window.Strekoza.toast(message, { tone: 'info' | 'error', duration: ms })
  *   Shows a transient message (needs components.css).
+ *
+ * window.Strekoza.asset(path)   URL of a file in web/shared, relative to the page
+ *   ('art/night.webp' -> '../shared/art/night.webp'), wherever the page lives.
  */
 (function (global) {
   'use strict';
 
   var Strekoza = global.Strekoza = global.Strekoza || {};
   var doc = global.document;
+
+  /* ---- Files of this directory ------------------------------------------- */
+
+  // Taken from the src this script was linked with, so it stays relative
+  var script = doc.currentScript;
+  var base = script ? (script.getAttribute('src') || '').replace(/[^/]*$/, '') : '';
+
+  Strekoza.asset = function (path) {
+    return base + path;
+  };
 
   /* ---- Shared frame loop ------------------------------------------------ */
 

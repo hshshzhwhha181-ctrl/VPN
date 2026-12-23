@@ -1,6 +1,7 @@
 package app.strekoza.vpn
 
 import android.webkit.JavascriptInterface
+import app.strekoza.vpn.core.BypassApps
 import app.strekoza.vpn.core.VpnEngine
 
 /**
@@ -49,6 +50,36 @@ class WebBridge(private val activity: MainActivity, private val vpn: VpnEngine) 
         vpn.refreshServers()
     }
 
+    /** Measures every server, in any state; the results arrive with State.servers[]. */
+    @JavascriptInterface
+    fun testServers() {
+        vpn.testServers()
+    }
+
+    @JavascriptInterface
+    fun setAdblock(enabled: Boolean) {
+        vpn.setAdblock(enabled)
+    }
+
+    /** Answered with `window.__strekozaOnApps([{ id, label, recommended, selected }])`. */
+    @JavascriptInterface
+    fun requestApps() {
+        activity.runOnUiThread { activity.sendApps() }
+    }
+
+    /** @param packages JSON array of the ids to let past the VPN; anything else changes nothing. */
+    @JavascriptInterface
+    fun setBypassApps(enabled: Boolean, packages: String?) {
+        val chosen = BypassApps.parse(packages.orEmpty().take(MAX_APPS_INPUT), activity.packageName) ?: return
+        vpn.setBypassApps(enabled, chosen)
+    }
+
+    /** Offers the quick settings tile; only where State.features names "tile". */
+    @JavascriptInterface
+    fun addTile() {
+        activity.runOnUiThread { activity.addTile() }
+    }
+
     @JavascriptInterface
     fun openExternal(url: String?) {
         val target = url?.takeIf { it.length <= MAX_INPUT } ?: return
@@ -58,5 +89,6 @@ class WebBridge(private val activity: MainActivity, private val vpn: VpnEngine) 
     companion object {
         const val NAME = "StrekozaAndroid"
         private const val MAX_INPUT = 4096
+        private const val MAX_APPS_INPUT = 256 * 1024
     }
 }

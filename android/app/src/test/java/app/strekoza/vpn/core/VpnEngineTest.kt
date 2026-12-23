@@ -31,7 +31,7 @@ class VpnEngineTest {
     private fun TestScope.world() = FakeWorld(testScheduler).also { worlds += it }
 
     private fun TestScope.engine(world: FakeWorld, server: ServerRef? = baked, pin: String? = null) =
-        VpnEngine(backgroundScope, world, world, world, listOfNotNull(server), setOfNotNull(pin)).also { runCurrent() }
+        VpnEngine(backgroundScope, world, world, world, listOfNotNull(server), setOfNotNull(pin), world).also { runCurrent() }
 
     /** Whatever a test was about: nothing was ever sent into a tunnel, and no tunnel was started over another. */
     @After
@@ -95,7 +95,7 @@ class VpnEngineTest {
 
         // A build with one server still describes it as a (one-entry) server list.
         assertEquals(ServerMode.AUTO, state.serverMode)
-        assertEquals(listOf(ServerEntry(Fixtures.SERVER_URL, "Стрекоза", "Амстердам", 20, ServerStatus.ACTIVE)), state.servers)
+        assertEquals(listOf(ServerEntry(Fixtures.SERVER_URL, "Стрекоза", "Амстердам", 20, ServerStatus.ACTIVE)), state.servers.map { it.copy(latencyAt = null) })
     }
 
     @Test
@@ -387,7 +387,7 @@ class VpnEngineTest {
         engine.autoStart()
         settle(30_500)
         assertEquals(Status.ERROR, engine.status)
-        assertEquals("network", engine.state.value.error?.code)
+        assertEquals("offline", engine.state.value.error?.code)
         val attempts = world.requests.size
 
         world.enrollFailure = null
@@ -641,7 +641,7 @@ class VpnEngineTest {
 
     @Test
     fun trafficTotalsAreReportedAndSurviveARestart() = runTest {
-        val world = world()
+        val world = world().apply { pingsCount = false }
         val engine = connectedEngine(world)
         engine.setUiVisible(true)
         settle(2_100)

@@ -41,7 +41,7 @@ object ServerRanking {
     /**
      * One known server after a probe round.
      *
-     * @param latencyMs time to a valid answer to the probe; null when there was none
+     * @param latencyMs round trip to a server that answered the probe; null when it did not
      * @param hasEnrollment the device already holds tunnel parameters for this server
      * @param coolingDown the server was in a cooldown when the round started
      */

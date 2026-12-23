@@ -3,6 +3,7 @@ package app.strekoza.vpn
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -12,6 +13,9 @@ import android.os.IBinder
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
+import app.strekoza.vpn.core.VpnEngine
+import app.strekoza.vpn.core.WaitReason
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -19,8 +23,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Brings the tunnel back when the process that carried it is gone: after a boot, an app update,
- * or after Android (or a phone maker's "battery saver") killed the process.
+ * Keeps this process able to start the VPN while no tunnel does that, and brings the tunnel back
+ * when the process that carried it is gone: after a boot, an app update, or after Android (or a
+ * phone maker's "battery saver") killed the process.
  *
  * After a kill: while the tunnel is up or being set up, this service stays started, doing nothing
  * (see [keep]), so that Android restarts it - with a null intent - and with it the process. GoBackend's
@@ -28,7 +33,15 @@ import kotlinx.coroutines.launch
  * tun interface disappears too, and if the VPN framework notices that first, it unbinds the dead
  * service in a way that also drops its restart. The VPN would then silently stay off.
  *
- * After boot: a short-lived foreground service that keeps the process eligible to start the VPN.
+ * After boot, and after a tap on the quick settings tile (see [connecting]): a short-lived
+ * foreground service that keeps the process eligible to start the VPN.
+ *
+ * While the client waits for a network that lets it through and the app is not on screen (see
+ * [app.strekoza.vpn.core.VpnEngine.waiting]): a foreground service for as long as that takes. An
+ * operator's white list lasts for hours, and the app promises to connect by itself when it is over.
+ * There is no time limit, because giving up in silence would break that promise. The notification
+ * says what is being waited for and has a button that ends it. No wake lock is held: a sleeping
+ * phone goes on sleeping, and the next attempt is made when it wakes up.
  *
  * Why a foreground service: since Android 8 a process started by a broadcast may not start
  * ordinary services, and GoBackend starts its VpnService with a plain startService(). Right after
@@ -40,7 +53,7 @@ import kotlinx.coroutines.launch
  *
  * Why this is allowed: starting a foreground service from BOOT_COMPLETED / MY_PACKAGE_REPLACED
  * is an explicit exemption from the Android 12+ background-start restriction (so is the user's
- * VPN consent, which covers the restart after a kill), and Android 15's
+ * VPN consent, which covers the restart after a kill and the waiting), and Android 15's
  * list of types that may not be started at boot does not include "systemExempted". That type is
  * the one Android 14+ reserves for, among others, VPN apps the user has authorised, which is
  * checked below before going to the foreground. WorkManager was considered and rejected: an
@@ -48,12 +61,35 @@ import kotlinx.coroutines.launch
  * a dependency for a single call site.
  */
 class RestoreService : Service() {
+    private val vpn: VpnEngine get() = (application as StrekozaApp).vpn
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private var restoring = false
+
+    /** How many times the tunnel is being brought back right now, and why the client has to wait, if it has to. */
+    private var restoring = 0
+    private var waiting: WaitReason? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        // While the client is trying, this service is running already (see [keep]): it can enter the
+        // foreground by itself, at the very moment the app leaves the screen.
+        scope.launch {
+            vpn.waiting.collect { reason ->
+                val before = waiting
+                waiting = reason
+                if (reason != null) enterForeground() else if (before != null) leaveForeground()
+            }
+        }
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            vpn.disconnect()
+            // With nothing to disconnect there will be no change of state to end this service.
+            if (!vpn.state.value.tunnelWanted) stopSelf()
+            return START_NOT_STICKY
+        }
         // Android hands over a request the killed process did not get to: that one means "restore".
         val afterKill = intent == null || (intent.action == ACTION_KEEP && !keptByThisProcess)
         if (intent?.action == ACTION_KEEP && !afterKill) return START_STICKY
@@ -61,17 +97,20 @@ class RestoreService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (!restoring) {
-            restoring = true
-            val vpn = (application as StrekozaApp).vpn
-            scope.launch {
-                vpn.restoreAfterBoot(RESTORE_TIMEOUT_MS, afterKill)
-                ServiceCompat.stopForeground(this@RestoreService, ServiceCompat.STOP_FOREGROUND_REMOVE)
-                restoring = false
-                if (!vpn.state.value.tunnelWanted) stopSelf()
-            }
+        restoring++
+        scope.launch {
+            vpn.restoreAfterBoot(RESTORE_TIMEOUT_MS, afterKill)
+            restoring--
+            leaveForeground()
         }
         return START_STICKY
+    }
+
+    /** Unless there still is a reason to stay. */
+    private fun leaveForeground() {
+        if (restoring > 0 || waiting != null) return
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        if (!vpn.state.value.tunnelWanted) stopSelf()
     }
 
     override fun onDestroy() {
@@ -81,8 +120,9 @@ class RestoreService : Service() {
 
     /**
      * A service started with startForegroundService() must enter the foreground promptly, whatever
-     * happens next. [BootReceiver] has already checked the VPN consent that the "systemExempted"
-     * type requires on Android 14+.
+     * happens next. The VPN consent that the "systemExempted" type requires on Android 14+ has been
+     * checked by then: by [BootReceiver], or by the session that is waiting. Calling this again
+     * only brings the notification up to date.
      */
     private fun enterForeground(): Boolean = try {
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
@@ -104,15 +144,28 @@ class RestoreService : Service() {
                 NotificationChannel(CHANNEL_ID, getString(R.string.notif_channel_restore), NotificationManager.IMPORTANCE_LOW)
             )
         }
-        return NotificationCompat.Builder(this, CHANNEL_ID)
+        val (title, text) = when (waiting) {
+            WaitReason.WHITELIST -> R.string.notif_whitelist_title to R.string.notif_whitelist_text
+            WaitReason.OFFLINE -> R.string.notif_offline_title to R.string.notif_offline_text
+            WaitReason.SERVERS -> R.string.notif_servers_title to R.string.notif_servers_text
+            null -> R.string.app_name to R.string.notif_restore_text
+        }
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_drone)
-            .setContentTitle(getString(R.string.app_name))
-            .setContentText(getString(R.string.notif_restore_text))
+            .setContentTitle(getString(title))
+            .setContentText(getString(text))
+            .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setShowWhen(false)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .build()
+        if (waiting != null) {
+            val stop = PendingIntent.getService(this, 0, Intent(this, RestoreService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
+            // Like the tile: switching the VPN off is not for anybody who picks up the locked phone.
+            builder.addAction(NotificationCompat.Action.Builder(0, getString(R.string.notif_stop), stop).setAuthenticationRequired(true).build())
+        }
+        return builder.build()
     }
 
     companion object {
@@ -123,6 +176,25 @@ class RestoreService : Service() {
 
         /** Only be started, so that Android starts a killed process again. */
         private const val ACTION_KEEP = "app.strekoza.vpn.action.KEEP"
+
+        /** The button of the notification: stop waiting. */
+        private const val ACTION_STOP = "app.strekoza.vpn.action.STOP"
+
+        /**
+         * The user has switched the VPN on without opening the app, so nothing but the open quick
+         * settings panel keeps this process from being treated as a background one. That is over as
+         * soon as the panel closes, and then the VPN service could not be started any more: the
+         * connection is carried through here, exactly like the one after a boot.
+         */
+        fun connecting(context: Context) {
+            try {
+                ContextCompat.startForegroundService(context, Intent(context, RestoreService::class.java))
+            } catch (e: RuntimeException) {
+                // Allowed to an app with VPN consent, but see BootReceiver. Connecting usually takes
+                // less time than closing the panel, so it is worth the try without this service.
+                Log.w(TAG, "Could not start the restore service", e)
+            }
+        }
 
         /** Main thread only, like everything here. */
         private var keptByThisProcess = false

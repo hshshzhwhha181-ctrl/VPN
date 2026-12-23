@@ -24,7 +24,11 @@ enum class ErrorCode(val code: String) {
     /** The server speaks a newer generation of the tunnel parameters than this build knows. */
     UPDATE_REQUIRED("update_required"),
     /** Automatic server selection ran out of servers to try. */
-    ALL_SERVERS_DOWN("all_servers_down");
+    ALL_SERVERS_DOWN("all_servers_down"),
+    /** No server answers because the network lets only chosen sites through (see [SiteCheck]). */
+    WHITELIST("whitelist"),
+    /** No server answers, and neither does anybody else. */
+    OFFLINE("offline");
 
     /**
      * Whether a failure with this code says something about the server it happened with. Such a
@@ -33,9 +37,26 @@ enum class ErrorCode(val code: String) {
      */
     val blamesServer: Boolean
         get() = when (this) {
-            TUNNEL, BACKGROUND_START, INVALID_SERVER, VPN_UNAVAILABLE, ALL_SERVERS_DOWN -> false
+            TUNNEL, BACKGROUND_START, INVALID_SERVER, VPN_UNAVAILABLE, ALL_SERVERS_DOWN, WHITELIST, OFFLINE -> false
             else -> true
         }
+}
+
+/** Why the client is waiting for a connection, as told outside of the app. */
+enum class WaitReason {
+    OFFLINE,
+    WHITELIST,
+
+    /** Every other one: no server takes this device at the moment. */
+    SERVERS;
+
+    companion object {
+        fun of(code: ErrorCode): WaitReason = when (code) {
+            ErrorCode.OFFLINE -> OFFLINE
+            ErrorCode.WHITELIST -> WHITELIST
+            else -> SERVERS
+        }
+    }
 }
 
 /**

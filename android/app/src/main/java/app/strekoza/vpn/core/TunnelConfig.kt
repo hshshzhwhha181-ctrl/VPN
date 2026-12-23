@@ -13,19 +13,22 @@ object TunnelConfig {
     const val TUNNEL_NAME = "strekoza"
 
     /**
-     * All of the device's traffic follows the server's allowedIPs; no application is excluded.
-     * The enrollment has already been validated, so a failure here means a bug or tampering.
+     * The device's traffic follows the server's allowedIPs, except for the applications the user
+     * excluded in [options]: those behave as if there were no VPN. The enrollment has already been
+     * validated, so a failure here means a bug or tampering.
      *
      * The obfuscation parameters come from [AwgParams], which only exists in validated form:
      * the library copies the header and special-packet strings verbatim into the engine's
      * line-based configuration, so nothing unchecked may ever be handed to these setters.
      */
     @Throws(BadConfigException::class, KeyFormatException::class)
-    fun build(identity: KeyPair, enrollment: Enrollment): Config {
+    fun build(identity: KeyPair, enrollment: Enrollment, options: TunnelOptions = TunnelOptions()): Config {
+        val dns = if (options.adblock) AdBlockDns.SERVERS else enrollment.dns
         val iface = Interface.Builder()
             .setKeyPair(identity)
             .parseAddresses(listOfNotNull(enrollment.address, enrollment.address6).joinToString(", "))
-            .parseDnsServers(enrollment.dns.joinToString(", "))
+            .parseDnsServers(dns.joinToString(", "))
+            .excludeApplications(options.excludedApps)
             .setMtu(enrollment.mtu)
             .applyAwg(enrollment.awg)
             .build()

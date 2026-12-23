@@ -14,6 +14,8 @@
   <link rel="stylesheet" href="shared/components.css">
   <link rel="stylesheet" href="assets/site.css">
   <link rel="stylesheet" href="assets/landing.css">
+  <link rel="preload" as="image" href="shared/art/drone-front.webp">
+  <link rel="preload" as="image" href="shared/art/night.webp">
 </head>
 <body class="site">
   <div class="site__backdrop" id="backdrop"></div>
@@ -27,10 +29,11 @@
       </a>
       <nav class="masthead__nav" aria-label="Разделы">
         <a class="masthead__link" href="#how">Как это работает</a>
+        <a class="masthead__link" href="#features">Возможности</a>
         <a class="masthead__link" href="#privacy">Приватность</a>
         <a class="masthead__link" href="./setup/" data-setup-link>Ручная настройка</a>
       </nav>
-      <a class="btn btn--primary btn--sm" href="#download">
+      <a class="btn btn--ghost btn--sm" id="masthead-cta" href="#download">
         <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-download"></use></svg>
         Скачать
       </a>
@@ -39,58 +42,38 @@
 
   <main id="main">
     <section class="hero" id="hero" aria-labelledby="hero-title">
-      <div class="hero__flight" id="flight" aria-hidden="true"></div>
-
       <div class="container hero__grid">
-        <div class="hero__copy" id="hero-copy">
-          <span class="chip chip--duo"><span class="chip__dot"></span>Подключается само</span>
+        <div class="hero__drone" aria-hidden="true">
+          <div class="hero__craft" id="drone">
+            <noscript><img src="shared/art/drone-front.webp" alt="" width="900" height="322"></noscript>
+          </div>
+        </div>
+
+        <div class="hero__copy">
           <h1 class="display hero__title" id="hero-title">
             <span>Скачали.</span>
             <span class="hero__title-b">Защищены<i>.</i></span>
           </h1>
           <p class="lead hero__lead"><span>Скачайте приложение — оно подключится само.</span> <span>Без регистрации и настроек.</span></p>
           <div class="hero__actions">
-            <a class="btn btn--primary btn--lg btn--sweep" id="hero-cta" href="#download">
+            <a class="btn btn--primary btn--lg" id="hero-cta" href="#download">
               <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-download" id="hero-cta-icon"></use></svg>
               <span id="hero-cta-label">Скачать приложение</span>
             </a>
-            <a class="btn btn--tint-blue btn--lg" href="#download">Другие устройства</a>
+            <a class="btn btn--ghost btn--lg" href="#download">Другие устройства</a>
           </div>
           <p class="hero__meta" id="hero-meta">Android, Windows и Linux. iPhone и Mac — через приложение AmneziaWG.</p>
         </div>
 
-        <div class="hero__stage" id="stage">
-          <div class="orbit orbit--back" id="orbit" aria-hidden="true">
-            <span class="orbit__ring orbit__ring--blue"></span>
-            <span class="orbit__ring orbit__ring--red"></span>
+        <figure class="phone" id="phone">
+          <div class="phone__screen">
+            <!-- The first picture of the demo itself (app/index.html?autoplay=0, 375x760, 2x) -->
+            <img class="phone__still" src="assets/screen-start.webp" alt="" width="750" height="1520" decoding="async" loading="lazy">
+            <iframe class="phone__frame" id="demo" title="Демо приложения Стрекоза VPN" width="375" height="760"></iframe>
           </div>
-
-          <figure class="phone" id="phone">
-            <div class="phone__screen">
-              <div class="mock" aria-hidden="true">
-                <div class="mock__top">
-                  <svg class="icon brand__glyph" focusable="false"><use href="#sz-brand"></use></svg>
-                  <span class="brand__name">Стрекоза <span class="brand__vpn">VPN</span></span>
-                </div>
-                <span class="chip chip--blue"><span class="chip__dot"></span>Защищено</span>
-                <p class="mock__headline">Защищён.<span>Летим.</span></p>
-                <div class="mock__dial">
-                  <svg class="icon" focusable="false"><use href="#sz-power"></use></svg>
-                </div>
-                <div class="mock__rows">
-                  <span></span><span></span><span></span>
-                </div>
-              </div>
-              <iframe class="phone__frame" id="demo" title="Демо приложения Стрекоза VPN" src="./app/index.html?autoplay=1" loading="lazy" width="375" height="760"></iframe>
-            </div>
-            <figcaption class="phone__caption">Живое демо. Кнопка на экране работает.</figcaption>
-          </figure>
-
-          <div class="orbit orbit--front" aria-hidden="true">
-            <span class="orbit__ring orbit__ring--blue"></span>
-            <span class="orbit__ring orbit__ring--red"></span>
-          </div>
-        </div>
+          <figcaption class="phone__caption" id="demo-caption">Экран приложения.</figcaption>
+          <button class="btn btn--ghost" id="demo-start" type="button" hidden>Запустить демо</button>
+        </figure>
       </div>
     </section>
 
@@ -126,28 +109,73 @@
           <h2 class="h2" id="how-title"><span>Три шага.</span> <span>Ни одной формы.</span></h2>
         </header>
 
-        <ol class="steps">
-          <li class="steps__item">
-            <span class="steps__beacon" aria-hidden="true"></span>
-            <span class="steps__num" aria-hidden="true">01</span>
-            <h3 class="h3">Скачайте</h3>
-            <p>Установщик для Android, Windows или Linux. Если адрес сервера не вшит в сборку, приложение один раз спросит ссылку.</p>
-          </li>
-          <li class="steps__item">
-            <span class="steps__beacon" aria-hidden="true"></span>
-            <span class="steps__num" aria-hidden="true">02</span>
-            <h3 class="h3">Откройте</h3>
-            <p>Система один раз спросит разрешение на VPN, на компьютере — права администратора.</p>
-          </li>
-          <li class="steps__item">
-            <span class="steps__beacon" aria-hidden="true"></span>
-            <span class="steps__num" aria-hidden="true">03</span>
-            <h3 class="h3">Готово</h3>
-            <p>Приложение само создаёт ключ, получает адрес у сервера и поднимает туннель. Дальше подключается при каждом запуске и после смены сети. Если серверов несколько, берёт самый быстрый и само переходит на другой, когда тот перестаёт отвечать.</p>
-          </li>
-        </ol>
+        <div class="route" id="route">
+          <div class="route__track" aria-hidden="true">
+            <span class="route__line"></span>
+            <span class="route__fly">
+              <span class="route__drone">
+                <i></i><i></i><i></i><i></i>
+                <img src="shared/art/drone-top.webp" alt="" width="420" height="339" decoding="async" loading="lazy">
+              </span>
+            </span>
+          </div>
+          <ol class="steps">
+            <li class="steps__item">
+              <h3 class="h3">Скачайте</h3>
+              <p>Установщик для Android, Windows или Linux. Если адрес сервера не вшит в сборку, приложение один раз спросит ссылку.</p>
+            </li>
+            <li class="steps__item">
+              <h3 class="h3">Откройте</h3>
+              <p>Система один раз спросит разрешение на VPN, на компьютере — права администратора.</p>
+            </li>
+            <li class="steps__item">
+              <h3 class="h3">Готово</h3>
+              <p>Приложение само создаёт ключ, получает адрес у сервера и поднимает туннель. Дальше подключается при каждом запуске и после смены сети.</p>
+            </li>
+          </ol>
+        </div>
 
         <p class="how__note">Отключиться можно в любой момент — одной кнопкой. Автоподключение выключается в настройках.</p>
+      </div>
+    </section>
+
+    <section class="band features" id="features" aria-labelledby="features-title">
+      <div class="container features__grid">
+        <header class="section-head">
+          <p class="eyebrow">Возможности</p>
+          <h2 class="h2" id="features-title"><span>Показывает путь.</span> <span>Объясняет сбои.</span></h2>
+        </header>
+
+        <ul class="features__list">
+          <li class="features__item">
+            <h3 class="h3">Маршрут на карте</h3>
+            <p>Карта показывает, в каком городе сервер, и прямую линию до него. Рядом живой пинг: пока экран открыт, приложение измеряет его каждые две секунды. Точка вылета — город вашего часового пояса, геолокация не нужна.</p>
+          </li>
+          <li class="features__item">
+            <h3 class="h3">Выбор сервера</h3>
+            <p>Если серверов несколько, приложение берёт самый быстрый. Когда он перестаёт отвечать, переходит на другой. Выбрать сервер можно и самому.</p>
+          </li>
+          <li class="features__item">
+            <h3 class="h3">Блокировка рекламы</h3>
+            <p>Включается в настройках, работает через DNS AdGuard. Часть рекламы внутри приложений останется.</p>
+          </li>
+          <li class="features__item">
+            <h3 class="h3">Приложения мимо VPN</h3>
+            <p>На Android банки, Госуслуги и другие российские приложения можно пустить напрямую. Некоторые всё равно замечают включённый VPN.</p>
+          </li>
+          <li class="features__item">
+            <h3 class="h3">Белый список</h3>
+            <p>Бывает, что мобильный оператор пропускает только избранные российские сайты. VPN в это время не подключится, и обойти запрет приложение не может. Оно скажет об этом прямо, будет проверять связь и подключится, когда ограничение снимут.</p>
+          </li>
+        </ul>
+
+        <figure class="shot">
+          <figcaption class="shot__caption">Так выглядит белый список в приложении.</figcaption>
+          <div class="shot__crop">
+            <!-- app/index.html?state=error&error=whitelist&network=cellular, 375x760, 2x, upper 576 px -->
+            <img class="shot__screen" src="assets/screen-whitelist.webp" alt="Экран приложения: «Белый список. Оператор закрыл путь. Мобильный оператор сейчас пропускает только избранные российские сайты. Наши серверы недоступны.»" width="750" height="1152" decoding="async" loading="lazy">
+          </div>
+        </figure>
       </div>
     </section>
 
@@ -157,7 +185,7 @@
           <p class="eyebrow">Скачать</p>
           <h2 class="h2" id="download-title"><span>Выберите устройство.</span> <span>Остальное сделает приложение.</span></h2>
           <p id="server-chip" hidden>
-            <span class="chip chip--blue chip--live"><span class="chip__dot"></span><span id="server-chip-text"></span></span>
+            <span class="chip chip--blue"><span class="chip__dot"></span><span id="server-chip-text"></span></span>
           </p>
         </header>
 
@@ -167,7 +195,7 @@
             <span class="notice__text" id="download-notice-text"></span></span>
         </p>
 
-        <ul class="hangar panel panel--edge" id="hangar">
+        <ul class="hangar panel" id="hangar">
           <li class="hangar__row" id="download-android" data-platform="android">
             <span class="hangar__icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#sz-phone"></use></svg></span>
             <div class="hangar__info">
@@ -199,13 +227,13 @@
             </div>
           </li>
           <li class="hangar__row" id="download-amneziawg" data-platform="amneziawg">
-            <span class="hangar__icon hangar__icon--red" aria-hidden="true"><svg class="icon" focusable="false"><use href="#sz-qr"></use></svg></span>
+            <span class="hangar__icon" aria-hidden="true"><svg class="icon" focusable="false"><use href="#sz-qr"></use></svg></span>
             <div class="hangar__info">
               <h3 class="h3 hangar__name">iPhone, iPad, Mac, роутер <span class="chip chip--blue hangar__yours" hidden><span class="chip__dot"></span>Ваше устройство</span></h3>
-              <p class="hangar__note">Через приложение AmneziaWG: обычный WireGuard не подойдёт. Страница создаст конфигурацию и QR-код прямо в браузере.</p>
+              <p class="hangar__note">Через приложение AmneziaWG: обычный WireGuard не подойдёт. Страница создаст конфигурацию и <span class="nobr">QR-код</span> прямо в браузере.</p>
             </div>
             <div class="hangar__actions">
-              <a class="btn btn--tint-red" href="./setup/" data-setup-link>
+              <a class="btn btn--ghost" href="./setup/" data-setup-link>
                 Настроить
                 <svg class="icon" aria-hidden="true" focusable="false"><use href="#sz-arrow-right"></use></svg>
               </a>
@@ -240,16 +268,29 @@
             <ul class="ledger__list">
               <li>Публичный ключ устройства и адрес, выданный ему в туннеле.</li>
               <li>Название устройства и платформу, которые сообщило приложение, и время, когда оно выходило на связь.</li>
-              <li>Ваш текущий IP-адрес и объём трафика: это счётчики туннеля, без истории.</li>
+              <li>Ваш текущий <span class="nobr">IP-адрес</span> и объём трафика: это счётчики туннеля, без истории.</li>
             </ul>
           </div>
           <div class="ledger__col ledger__col--blind">
             <h3 class="eyebrow ledger__title">Не знает и не хранит</h3>
             <ul class="ledger__list">
               <li>Приватный ключ: он создаётся на устройстве и не покидает его.</li>
-              <li>Какие сайты вы открываете: журнал соединений и DNS-запросов не ведётся.</li>
+              <li>Какие сайты вы открываете: журнал соединений и <span class="nobr">DNS-запросов</span> не ведётся.</li>
               <li>Имя, почту и телефон: регистрации нет.</li>
             </ul>
+          </div>
+          <div class="ledger__col ledger__col--ask">
+            <h3 class="eyebrow ledger__title">Куда ещё обращается приложение</h3>
+            <dl class="ledger__asks">
+              <div>
+                <dt>ya.ru, vk.com, www.cloudflare.com</dt>
+                <dd>Когда не отвечает ни один сервер, приложение проверяет, открываются ли эти сайты: по одному короткому запросу мимо туннеля, не чаще раза в минуту. Так оно отличает белый список от пропавшего интернета. Сайты видят ваш обычный IP.</dd>
+              </div>
+              <div>
+                <dt>DNS AdGuard</dt>
+                <dd>Только с включённой блокировкой рекламы. Имена сайтов тогда узнаёт он: запросы идут к нему через туннель, с адреса сервера. Без блокировки имена спрашивают у DNS, который указал владелец сервера.</dd>
+              </div>
+            </dl>
           </div>
         </div>
       </div>
@@ -271,8 +312,8 @@
 
   <script src="shared/core.js"></script>
   <script src="shared/icons.js"></script>
-  <script src="shared/drone.js"></script>
-  <script src="shared/backdrop.js"></script>
+  <script src="shared/hero.js"></script>
+  <script src="shared/flight.js"></script>
   <script src="assets/site.js"></script>
   <script src="assets/landing.js"></script>
 </body>

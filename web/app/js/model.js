@@ -1,0 +1,466 @@
+/*
+ * Strekoza VPN - what the app screen says and in which order. Pure functions
+ * from the State of bridge.js to texts and lists, without the DOM, so that they
+ * can be tested in Node. Plain script, ES2017 max; load before app.js.
+ *
+ * window.Strekoza.Model = {
+ *   formatBytes(bytes), formatDuration(ms), formatAgo(ms), formatSince(ms, now)
+ *   place(server, geo) -> { cc, title, sub, line, lat, lon }
+ *   arrange(servers, placeOf) -> [{ country, cc, items: [{ server, place, sub }] }]
+ *   signalLevel(ms) -> 0...4
+ *   answered(server, before, since), freshFrom(servers, testedAt) -> ms | null,
+ *   isOld(server, from), fastest(servers, from) -> url | null,
+ *   testOutcome(servers, before, since) -> 'done' | 'silent' | 'failed' | ''
+ *   say(state, options) -> { chip, tone, a, b, sub, label, help, update, look }
+ *   whitelistAdvice(networkType) -> { who, way }, each [sentence, explanation]
+ *   createAttempts() -> { ask(bypass), show(state) -> state }
+ *   createPingLog(limit) -> { values, push(state) -> boolean }
+ *   sparkline(values, width, height, limit) -> { path, base, x, y }
+ * }
+ * In Node the file exports the same object.
+ */
+(function (global) {
+  'use strict';
+
+  var DASH = '—';
+
+  /* ---- Figures ------------------------------------------------------------- */
+
+  var BYTE_UNITS = ['Б', 'КБ', 'МБ', 'ГБ', 'ТБ'];
+
+  // The space before a unit does not break
+  function formatBytes(bytes) {
+    var value = bytes;
+    var unit = 0;
+    while (value >= 1000 && unit < BYTE_UNITS.length - 1) {
+      value /= 1024;
+      unit++;
+    }
+    var digits = unit === 0 || value >= 100 ? 0 : 1;
+    return value.toFixed(digits).replace('.', ',') + '\u00a0' + BYTE_UNITS[unit];
+  }
+
+  function pad2(n) {
+    return n < 10 ? '0' + n : String(n);
+  }
+
+  function formatDuration(ms) {
+    var total = Math.max(0, Math.floor(ms / 1000));
+    return pad2(Math.floor(total / 3600)) + ':' + pad2(Math.floor(total / 60) % 60) + ':' + pad2(total % 60);
+  }
+
+  function formatAgo(ms) {
+    var seconds = Math.max(0, Math.round(ms / 1000));
+    if (seconds < 5) {
+      return 'только что';
+    }
+    if (seconds < 120) {
+      return seconds + ' с назад';
+    }
+    return Math.round(seconds / 60) + ' мин назад';
+  }
+
+  var MONTHS = ['янв.', 'февр.', 'марта', 'апр.', 'мая', 'июня', 'июля', 'авг.', 'сент.', 'окт.', 'нояб.', 'дек.'];
+
+  // When the session began: the time today, the date before that
+  function formatSince(ms, now) {
+    var from = new Date(ms);
+    if (from.toDateString() === new Date(now).toDateString()) {
+      return 'с ' + pad2(from.getHours()) + ':' + pad2(from.getMinutes());
+    }
+    return 'с ' + from.getDate() + ' ' + MONTHS[from.getMonth()];
+  }
+
+  /* ---- Servers -------------------------------------------------------------- */
+
+  function hostOf(url) {
+    return url ? url.replace(/^https?:\/\//, '') : null;
+  }
+
+  // Where a server is, in Russian. An unknown place keeps the words of its owner.
+  // geo: Strekoza.Geo or null.
+  function place(server, geo) {
+    var found = null;
+    if (geo && (server.location || server.name)) {
+      found = geo.locate(server.location, server.name);
+    }
+    if (found) {
+      // Гонконг, Сингапур: the country is the city
+      var city = found.city && found.city !== found.country ? found.city : '';
+      return {
+        cc: found.cc || null,
+        title: found.country,
+        sub: city,
+        line: found.country + (city ? ', ' + city : ''),
+        lat: typeof found.lat === 'number' ? found.lat : null,
+        lon: typeof found.lon === 'number' ? found.lon : null
+      };
+    }
+    var title = server.location || server.name || hostOf(server.url) || DASH;
+    return {
+      cc: null,
+      title: title,
+      sub: server.location && server.name ? server.name : '',
+      line: title,
+      lat: null,
+      lon: null
+    };
+  }
+
+  // Order of the list: as the native sends it, the silent ones last. A country
+  // with several cities is one block under its name; every other server is a
+  // block of its own. Two servers in one city are told apart by their names.
+  function arrange(servers, placeOf) {
+    var alive = servers.filter(function (server) { return server.status !== 'down'; });
+    var rows = alive.concat(servers.filter(function (server) { return server.status === 'down'; })).map(function (server) {
+      return { server: server, place: placeOf(server) };
+    });
+    var cities = {};             // cc -> the different cities of that country
+    var twins = {};              // cc + city -> number of servers there
+    rows.forEach(function (row) {
+      var cc = row.place.cc;
+      if (cc) {
+        cities[cc] = cities[cc] || [];
+        if (cities[cc].indexOf(row.place.sub) === -1) {
+          cities[cc].push(row.place.sub);
+        }
+        twins[cc + row.place.sub] = (twins[cc + row.place.sub] || 0) + 1;
+      }
+    });
+    var blocks = [];
+    var byCountry = {};
+    rows.forEach(function (row) {
+      var cc = row.place.cc;
+      var grouped = !!cc && cities[cc].length > 1;
+      var sub = row.place.sub;
+      if (cc && twins[cc + sub] > 1 && row.server.name) {
+        sub = sub ? sub + ' · ' + row.server.name : row.server.name;
+      }
+      var item = { server: row.server, place: row.place, sub: sub };
+      if (grouped && byCountry.hasOwnProperty(cc)) {
+        byCountry[cc].items.push(item);
+        return;
+      }
+      var block = { country: grouped ? row.place.title : null, cc: cc, items: [item] };
+      if (grouped) {
+        byCountry[cc] = block;
+      }
+      blocks.push(block);
+    });
+    return blocks;
+  }
+
+  /* ---- Age of the figures ------------------------------------------------------
+     A native keeps the last figure of a server that it cannot reach just now, for
+     example past a full tunnel. latencyAt says when it was measured; a native that
+     does not report it leaves null, and then only a change proves a measurement.   */
+
+  var CLOCK_SLACK_MS = 2000;     // a test may have begun just before the page heard of it
+  var ONE_ROUND_MS = 600000;     // figures further apart than this are not compared
+
+  function reading(server) {
+    return server.status === 'down' ? 'down' : String(server.latencyMs);
+  }
+
+  // Has the test that began at `since` said anything about this server yet?
+  // before: url -> reading(server) at that moment
+  function answered(server, before, since) {
+    return reading(server) !== before[server.url] ||
+      (server.latencyAt !== null && server.latencyAt >= since - CLOCK_SLACK_MS);
+  }
+
+  // Figures measured before this moment are old ones: older than the last test, or
+  // left behind by the newest. testedAt: when the last test began, 0 without one.
+  function freshFrom(servers, testedAt) {
+    var newest = servers.reduce(function (latest, server) { return Math.max(latest, server.latencyAt || 0); }, 0);
+    return newest ? Math.max(testedAt - CLOCK_SLACK_MS, newest - ONE_ROUND_MS) : null;
+  }
+
+  function isOld(server, from) {
+    return server.latencyMs !== null && server.latencyAt !== null && from !== null && server.latencyAt < from;
+  }
+
+  // What a finished test may claim. silent: nobody answers; failed: every figure is
+  // still the old one; '': the native does not say, so the screen does not either
+  function testOutcome(servers, before, since) {
+    if (servers.length && servers.every(function (server) { return server.status === 'down'; })) {
+      return 'silent';
+    }
+    if (servers.some(function (server) { return answered(server, before, since); })) {
+      return 'done';
+    }
+    return servers.some(function (server) { return server.latencyAt !== null; }) ? 'failed' : '';
+  }
+
+  // Only among several servers measured in one round does the word "fastest" mean
+  // anything. from: see freshFrom, null when the ages are not known
+  function fastest(servers, from) {
+    var measured = servers.filter(function (server) {
+      return server.latencyMs !== null && server.status !== 'down' && !isOld(server, from === undefined ? null : from);
+    });
+    if (measured.length < 2) {
+      return null;
+    }
+    return measured.reduce(function (best, server) {
+      return server.latencyMs < best.latencyMs ? server : best;
+    }).url;
+  }
+
+  function signalLevel(ms) {
+    return ms === null ? 0 : ms <= 60 ? 4 : ms <= 120 ? 3 : ms <= 200 ? 2 : 1;
+  }
+
+  /* ---- Headline ---------------------------------------------------------------- */
+
+  var COPY = {
+    setup: { chip: 'Нет сервера', tone: '', a: 'Укажите сервер.', b: 'Вставьте ссылку.', sub: 'Дальше приложение подключается само.', label: '' },
+    editing: { chip: 'Смена сервера', tone: '', a: 'Новый сервер.', b: 'Вставьте ссылку.', sub: 'Текущее подключение заменится новым.', label: '' },
+    permission: { chip: 'Ждёт разрешения', tone: '', a: 'Нужно разрешение.', b: 'Один раз.', sub: '', label: '' },
+    disconnected: { chip: 'Отключено', tone: '', a: 'Не защищён.', b: 'Один тап.', sub: 'Трафик идёт напрямую.', label: 'Старт' },
+    connecting: { chip: 'Подключение', tone: 'busy', a: 'Взлетаю.', b: 'Секунду.', sub: 'Соединяюсь с сервером.', label: 'Отмена' },
+    connected: { chip: 'Защищено', tone: 'blue', a: 'Защищён.', b: 'Летим.', sub: 'Туннель работает.', label: 'Стоп' },
+    disconnecting: { chip: 'Отключение', tone: 'busy', a: 'Сажусь.', b: 'Отключаю.', sub: 'Закрываю туннель.', label: 'Секунду' },
+    error: { chip: 'Нет связи', tone: 'red', a: 'Сбой связи.', b: 'Повторите.', sub: '', label: 'Повтор' }
+  };
+
+  // Shown only when the native reports the step
+  var STEP_TEXT = { servers: 'Проверяю серверы.', key: 'Получаю ключ.', handshake: 'Жду ответа сервера.' };
+
+  // "Пробую снова." and the like only when the client says it retries
+  function sayError(state) {
+    var error = state.error || {};
+    switch (error.code) {
+      case 'update_required':
+        // Nothing is broken and a repeat would not help: the picture is that of rest
+        return { chip: 'Нужно обновление', tone: '', a: 'Старая версия.', b: 'Обновите.', sub: error.message, label: COPY.disconnected.label, update: true, look: 'disconnected' };
+      case 'offline':
+        return {
+          a: 'Нет интернета.',
+          b: error.retrying ? 'Жду сеть.' : COPY.error.b,
+          sub: 'Проверьте Wi-Fi или мобильную сеть.'
+        };
+      case 'whitelist':
+        return {
+          a: 'Белый список.',
+          b: state.networkType === 'cellular' ? 'Оператор закрыл путь.' : 'Сеть закрыла путь.',
+          sub: error.message,
+          help: true
+        };
+      default:
+        return {
+          a: error.code === 'all_servers_down' ? 'Серверы молчат.' : COPY.error.a,
+          b: error.retrying ? 'Пробую снова.' : COPY.error.b,
+          sub: error.message || ''
+        };
+    }
+  }
+
+  // options: { editing, switching, restoring, mouse, line } - line is the place of
+  // the server in use ("Швеция, Стокгольм") or '' when nobody knows it.
+  // help: the white list is explained; update: the way to a new version is offered;
+  // look: the status whose picture and colours fit the words.
+  function say(state, options) {
+    var copy = COPY[options.editing && state.status !== 'setup' ? 'editing' : state.status];
+    var out = { chip: copy.chip, tone: copy.tone, a: copy.a, b: copy.b, sub: copy.sub, label: copy.label, help: false, update: false, look: state.status };
+    if (options.editing) {
+      return out;
+    }
+    if (state.status === 'error') {
+      var error = sayError(state);
+      Object.keys(error).forEach(function (key) {
+        out[key] = error[key];
+      });
+      if (state.checking) {
+        out.chip = 'Проверяю связь';
+        out.tone = 'busy';
+      }
+    } else if (state.status === 'connecting' && state.viaBypass) {
+      out.a = 'Иду в обход.';
+      out.sub = STEP_TEXT[state.step] || 'Пробую другой путь к серверу.';
+    } else if (state.status === 'connecting') {
+      out.sub = STEP_TEXT[state.step] ||
+        (options.switching ? 'Меняю сервер.' : options.restoring ? 'Восстанавливаю связь.' : copy.sub);
+    } else if (state.status === 'connected' && options.line) {
+      out.sub = 'Маршрут: ' + options.line + '.';
+    } else if (state.status === 'disconnected' && options.mouse) {
+      out.b = 'Один клик.';
+    }
+    return out;
+  }
+
+  // Who has switched the white list on and what helps, in the words of the headline:
+  // the operator is named on a mobile network only
+  function whitelistAdvice(networkType) {
+    switch (networkType) {
+      case 'cellular':
+        return {
+          who: ['Его включает оператор, а не приложение.', 'Обычно только в мобильной сети и на время.'],
+          way: ['Домашний Wi-Fi обычно работает.', 'Если он рядом, переключитесь на него.']
+        };
+      case 'wifi':
+        return {
+          who: ['Его включает сеть, а не приложение.', 'Ограничение стоит на этом Wi-Fi или у его провайдера.'],
+          way: ['Попробуйте другую сеть.', 'Подойдёт другой Wi-Fi или мобильный интернет.']
+        };
+      default:
+        return {
+          who: ['Его включает сеть, а не приложение.', 'Ограничение стоит в этой сети или у её провайдера.'],
+          way: ['Попробуйте другую сеть.', 'Подойдёт домашний Wi-Fi или мобильный интернет.']
+        };
+    }
+  }
+
+  /* ---- Attempts ---------------------------------------------------------------------
+     A client that cannot get through tries again by itself: error, connecting, error
+     and so on every few seconds. While the network is known to be the reason, the
+     explanation and its buttons stay on screen during these attempts; only an attempt
+     the user has asked for looks like a connection.                                    */
+
+  var LASTING = ['whitelist', 'offline'];
+  var ASK_LASTS_MS = 5000;       // a tap that starts nothing is forgotten
+
+  function createAttempts() {
+    var kept = null;             // { error, networkType } of the last lasting error
+    var asked = null;            // { bypass, running, until } the attempt of the last tap
+
+    function withFields(state, fields) {
+      return Object.assign({}, state, fields);
+    }
+
+    return {
+      ask: function (bypass) {
+        asked = { bypass: !!bypass, running: false, until: Date.now() + ASK_LASTS_MS };
+      },
+      // The state to put on screen. checking: an automatic attempt behind a lasting
+      // error; viaBypass: the attempt goes around the white list.
+      show: function (state) {
+        if (asked && !asked.running && Date.now() > asked.until) {
+          asked = null;
+        }
+        if (state.status === 'error') {
+          if (asked && asked.running) {
+            asked = null;
+          }
+          kept = state.error && state.error.retrying && LASTING.indexOf(state.error.code) !== -1 ?
+            { error: state.error, networkType: state.networkType } : null;
+          return state;
+        }
+        if (state.status === 'connecting') {
+          if (asked) {
+            asked.running = true;
+            return asked.bypass ? withFields(state, { viaBypass: true }) : state;
+          }
+          // On another network the reason is another one
+          if (kept && kept.networkType === state.networkType) {
+            return withFields(state, { status: 'error', error: kept.error, checking: true });
+          }
+        } else {
+          asked = null;
+        }
+        kept = null;
+        return state;
+      }
+    };
+  }
+
+  /* ---- Live ping ------------------------------------------------------------------ */
+
+  // The last samples of the tunnel in use, null for one without an answer.
+  // push() returns true when the state brought a new sample.
+  function createPingLog(limit) {
+    var lastAt = null;
+    var url = null;
+    var log = {
+      values: [],
+      push: function (state) {
+        if (state.status !== 'connected' || state.server.url !== url) {
+          log.values = [];
+          lastAt = null;
+          url = state.status === 'connected' ? state.server.url : null;
+        }
+        if (state.status !== 'connected' || state.pingAt === null || state.pingAt === lastAt) {
+          return false;
+        }
+        lastAt = state.pingAt;
+        log.values.push(state.pingMs);
+        if (log.values.length > limit) {
+          log.values.shift();
+        }
+        return true;
+      }
+    };
+    return log;
+  }
+
+  var SPARK_SPAN = 16;           // ms: smaller changes stay small on the chart
+  var SPARK_EDGE = 2;            // px of air for the line and the end dot
+  var SPARK_FROM = 6;            // samples
+
+  // The newest sample is at the right edge; a missing answer is a gap. x and y
+  // are the place of the newest sample, null when it is missing. base is a plain
+  // line where there are no samples yet; with fewer than SPARK_FROM of them it is all
+  // there is besides the dot, for a stroke of a few px would look like dirt.
+  function sparkline(values, width, height, limit) {
+    var known = values.filter(function (value) { return value !== null; });
+    var middle = height / 2;
+    if (values.length < SPARK_FROM) {
+      var last = values.length && values[values.length - 1] !== null;
+      return { path: '', base: 'M0 ' + middle + 'H' + width, x: last ? width - SPARK_EDGE : null, y: last ? middle : null };
+    }
+    if (!known.length) {
+      return { path: '', base: 'M0 ' + middle + 'H' + width, x: null, y: null };
+    }
+    var low = Math.min.apply(null, known);
+    var high = Math.max.apply(null, known);
+    var spare = Math.max(0, SPARK_SPAN - (high - low)) / 2;
+    low -= spare;
+    high += spare;
+    var step = (width - 2 * SPARK_EDGE) / (limit - 1);
+    var path = '';
+    var drawing = false;
+    var x = null;
+    var y = null;
+    values.forEach(function (value, index) {
+      x = null;
+      y = null;
+      if (value !== null) {
+        x = Math.round((width - SPARK_EDGE - (values.length - 1 - index) * step) * 10) / 10;
+        y = Math.round((height - SPARK_EDGE - (value - low) / (high - low) * (height - 2 * SPARK_EDGE)) * 10) / 10;
+        // h0: a lone sample between two gaps is still a dot
+        path += (drawing ? 'L' : 'M') + x + ' ' + y + (drawing ? '' : 'h0');
+      }
+      drawing = value !== null;
+    });
+    var start = Math.round(width - SPARK_EDGE - (values.length - 1) * step) - 4;
+    return { path: path, base: start > 4 ? 'M0 ' + middle + 'H' + start : '', x: x, y: y };
+  }
+
+  var Model = {
+    formatBytes: formatBytes,
+    formatDuration: formatDuration,
+    formatAgo: formatAgo,
+    formatSince: formatSince,
+    place: place,
+    arrange: arrange,
+    signalLevel: signalLevel,
+    reading: reading,
+    answered: answered,
+    freshFrom: freshFrom,
+    isOld: isOld,
+    fastest: fastest,
+    testOutcome: testOutcome,
+    say: say,
+    whitelistAdvice: whitelistAdvice,
+    createAttempts: createAttempts,
+    createPingLog: createPingLog,
+    sparkline: sparkline
+  };
+
+  if (typeof module === 'object' && module.exports) {
+    module.exports = Model;
+  }
+  if (global) {
+    global.Strekoza = global.Strekoza || {};
+    global.Strekoza.Model = Model;
+  }
+})(typeof window !== 'undefined' ? window : null);

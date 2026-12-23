@@ -6,6 +6,7 @@
 
 const crypto = require('node:crypto');
 const dgram = require('node:dgram');
+const fs = require('node:fs');
 const net = require('node:net');
 const os = require('node:os');
 
@@ -14,6 +15,12 @@ const DNS_PORT = 53;
 // The socket stays open this long to take the answer; closed earlier, the
 // system would report the answer to the resolver as undeliverable.
 const LINGER_MS = 5000;
+// What Windows calls its adapters unless the user renamed them.
+const WINDOWS_ADAPTERS = [
+  [/^(wi-?fi|беспроводная)/i, 'wifi'],
+  [/^(cellular|сотовая)/i, 'cellular'],
+  [/^(ethernet|подключение по локальной сети)/i, 'other'],
+];
 
 /** An address that reaches beyond the local link. */
 function isUsable({ address, internal }) {
@@ -36,6 +43,46 @@ function hasNetwork({ read = os.networkInterfaces } = {}) {
     return true;
   }
   return Object.entries(interfaces).some(([name, addresses]) => name !== TUNNEL_INTERFACE && (addresses ?? []).some(isUsable));
+}
+
+/** The interface of the main default route on Linux, or null. The tunnel's own default route is in another table. */
+function defaultInterface(table) {
+  const routes = table.split('\n').slice(1).map((line) => line.split('\t'))
+    .filter(([name, destination, , , , , , mask]) => name !== TUNNEL_INTERFACE && destination === '00000000' && mask === '00000000')
+    .sort((a, b) => Number(a[6]) - Number(b[6]));
+  return routes[0]?.[0] ?? null;
+}
+
+/**
+ * What kind of network this machine is on, below the tunnel. Null when that
+ * cannot be told for certain, which for a computer is quite common.
+ *
+ * @param {object} [options]
+ * @param {string} [options.platform]
+ * @param {() => object} [options.read]  os.networkInterfaces stand-in (tests)
+ * @param {string} [options.root]        filesystem prefix (tests)
+ * @returns {'wifi'|'cellular'|'other'|null}
+ */
+function networkType({ platform = process.platform, read = os.networkInterfaces, root = '' } = {}) {
+  try {
+    if (platform === 'linux') {
+      const name = defaultInterface(fs.readFileSync(`${root}/proc/net/route`, 'utf8'));
+      if (name === null) return null;
+      const device = `${root}/sys/class/net/${name}`;
+      const kind = /^DEVTYPE=(.*)$/m.exec(fs.readFileSync(`${device}/uevent`, 'utf8'))?.[1];
+      if (kind === 'wlan') return 'wifi';
+      if (kind === 'wwan') return 'cellular';
+      // Real hardware that is neither; what is behind a virtual interface is anybody's guess.
+      return fs.existsSync(`${device}/device`) ? 'other' : null;
+    }
+    // Windows has no simple way to ask for the default route, so only a single candidate is judged.
+    const names = Object.entries(read())
+      .filter(([name, addresses]) => name !== TUNNEL_INTERFACE && (addresses ?? []).some(isUsable))
+      .map(([name]) => name);
+    return names.length === 1 ? WINDOWS_ADAPTERS.find(([pattern]) => pattern.test(names[0]))?.[1] ?? null : null;
+  } catch {
+    return null;
+  }
 }
 
 /** A minimal DNS query: "SOA of the root". It names no site and any resolver can answer it. */
@@ -120,4 +167,4 @@ async function pokeTunnel({ targets, tunnelAddresses, onAnswer = () => {}, port 
   return false;
 }
 
-module.exports = { hasNetwork, isOneOf, isUsable, pokeTunnel, TUNNEL_INTERFACE };
+module.exports = { hasNetwork, isOneOf, isUsable, networkType, pokeTunnel, DNS_PORT, TUNNEL_INTERFACE };

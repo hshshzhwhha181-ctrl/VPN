@@ -4,6 +4,7 @@ import org.amnezia.awg.backend.Tunnel
 import org.amnezia.awg.config.Config
 import org.amnezia.awg.config.InetNetwork
 import org.amnezia.awg.crypto.KeyPair
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -48,6 +49,32 @@ class TunnelConfigTest {
         assertFalse(peer.persistentKeepalive.isPresent)
         assertFalse(peer.preSharedKey.isPresent)
         assertEquals(51820, peer.endpoint.get().port)
+    }
+
+    @Test
+    fun adBlockingReplacesEveryNameServer() {
+        val body = Fixtures.response(peer = { put("dns", JSONArray(listOf("10.66.0.1", "2606:4700:4700::1111"))) })
+        val plain = TunnelConfig.build(identity, Fixtures.enrollment(body))
+        assertEquals(2, plain.`interface`.dnsServers.size)
+
+        val filtered = TunnelConfig.build(identity, Fixtures.enrollment(body), TunnelOptions(adblock = true))
+        // An IPv6 name server left in place would resolve what the filter refuses.
+        assertEquals(listOf("94.140.14.14", "94.140.15.15"), filtered.`interface`.dnsServers.map { it.hostAddress })
+        assertTrue(filtered.`interface`.dnsSearchDomains.isEmpty())
+        // Nothing else changes, least of all what the engine is configured with.
+        assertEquals(plain.`interface`.toAwgUserspaceString(), filtered.`interface`.toAwgUserspaceString())
+        assertEquals(plain.`interface`.addresses, filtered.`interface`.addresses)
+        assertEquals(plain.peers, filtered.peers)
+    }
+
+    @Test
+    fun excludedApplicationsStayOutsideAndNothingElseDoes() {
+        val apps = setOf("ru.example.bank", "ru.example.shop")
+        val config = TunnelConfig.build(identity, Fixtures.enrollment(), TunnelOptions(excludedApps = apps))
+        assertEquals(apps, config.`interface`.excludedApplications)
+        // Both lists at once would make the system refuse the tunnel.
+        assertTrue(config.`interface`.includedApplications.isEmpty())
+        assertEquals(listOf("1.1.1.1", "1.0.0.1"), config.`interface`.dnsServers.map { it.hostAddress })
     }
 
     @Test

@@ -52,7 +52,27 @@ data class ServerEntry(
     val location: String? = null,
     val latencyMs: Long? = null,
     val status: ServerStatus = ServerStatus.UNKNOWN,
+    /**
+     * When [latencyMs] was measured, or when the server last failed to answer; epoch milliseconds.
+     * A figure that is kept because the server cannot be measured now keeps its old time.
+     */
+    val latencyAt: Long? = null,
 )
+
+/** What the client is doing at this very moment to get connected. */
+enum class Step(val wire: String) {
+    /** Asking the servers who is there and how far away. */
+    SERVERS("servers"),
+
+    /** Asking a server for this device's tunnel parameters. */
+    KEY("key"),
+
+    /** The tunnel is up and waits for the server's first answer. */
+    HANDSHAKE("handshake"),
+}
+
+/** The applications that bypass the tunnel, as the settings show them. */
+data class BypassInfo(val enabled: Boolean, val count: Int)
 
 /** The state the UI renders; mirrors the `State` object of the UI <-> native contract. */
 data class VpnState(
@@ -69,6 +89,20 @@ data class VpnState(
     /** Every known server; empty in the setup state. */
     val servers: List<ServerEntry> = emptyList(),
     val serverMode: ServerMode = ServerMode.AUTO,
+    /** Round trip through the tunnel; null while not connected, and for a sample that got no answer. */
+    val pingMs: Long? = null,
+    /** When [pingMs] was measured, epoch milliseconds: a new value is a new sample. */
+    val pingAt: Long? = null,
+    /** A test of all servers, asked for by the user, is running. */
+    val testing: Boolean = false,
+    /** Optional abilities of this build on this device; the UI hides the settings of the others. */
+    val features: List<String> = emptyList(),
+    val adblock: Boolean = false,
+    val bypassApps: BypassInfo? = null,
+    /** What the device is connected through, below the tunnel. */
+    val networkType: NetworkType? = null,
+    /** Only while [status] is connecting, and null even then while none of the steps is running. */
+    val step: Step? = null,
 ) {
     val tunnelActive: Boolean get() = status == Status.CONNECTING || status == Status.CONNECTED
 
@@ -106,11 +140,22 @@ data class VpnState(
                         .put("name", it.name ?: JSONObject.NULL)
                         .put("location", it.location ?: JSONObject.NULL)
                         .put("latencyMs", it.latencyMs ?: JSONObject.NULL)
+                        .put("latencyAt", it.latencyAt ?: JSONObject.NULL)
                         .put("status", it.status.wire)
                 }
             ),
         )
         .put("serverMode", serverMode.wire)
+        .put("pingMs", pingMs ?: JSONObject.NULL)
+        .put("pingAt", pingAt ?: JSONObject.NULL)
+        .put("testing", testing)
+        .put("features", JSONArray(features))
+        .put("adblock", adblock)
+        .put("bypassApps", bypassApps?.let { JSONObject().put("enabled", it.enabled).put("count", it.count) } ?: JSONObject.NULL)
+        // No version of this client knows a way around a white list yet.
+        .put("bypassRoute", false)
+        .put("networkType", networkType?.wire ?: JSONObject.NULL)
+        .put("step", step?.wire ?: JSONObject.NULL)
         .put("appVersion", appVersion)
         .put("platform", "android")
 }
@@ -134,7 +179,15 @@ sealed interface Event {
     data class Connected(val atMs: Long) : Event
     /** The tunnel lost its peer, or a failed attempt is being retried. */
     data object Reconnecting : Event
+    /** One of the steps to a connection begins, or (null) the one that was running is over. */
+    data class StepChanged(val step: Step?) : Event
     data class Traffic(val rxBytes: Long, val txBytes: Long, val lastHandshake: Long?) : Event
+    /** One sample of the round trip through the tunnel; [ms] is null when there was no answer. */
+    data class Pinged(val ms: Long?, val atMs: Long) : Event
+    data class Testing(val running: Boolean) : Event
+    data class AdblockChanged(val enabled: Boolean) : Event
+    data class BypassChanged(val apps: BypassInfo) : Event
+    data class NetworkDescribed(val type: NetworkType?) : Event
     data object Disconnecting : Event
     data object Disconnected : Event
     data class Failed(val error: VpnError) : Event
@@ -146,6 +199,11 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
         status = if (event.url == null) Status.SETUP else Status.DISCONNECTED,
         autoConnect = state.autoConnect,
         server = ServerInfo(url = event.url),
+        // These belong to the device, not to the server.
+        features = state.features,
+        adblock = state.adblock,
+        bypassApps = state.bypassApps,
+        networkType = state.networkType,
     )
 
     is Event.ActiveServer ->
@@ -179,21 +237,39 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
             assignedIp = event.enrollment.assignedIp,
         )
 
+    // An attempt may go on behind an error that has been explained already.
     is Event.Connected ->
-        if (state.status != Status.CONNECTING) state
-        else state.copy(status = Status.CONNECTED, error = null, connectedSince = event.atMs)
+        if (state.status == Status.CONNECTED || !state.tunnelWanted) state
+        else state.copy(status = Status.CONNECTED, error = null, connectedSince = event.atMs, step = null)
 
     Event.Reconnecting ->
         if (state.status != Status.CONNECTED && state.status != Status.ERROR) state
-        else state.copy(status = Status.CONNECTING, error = null, connectedSince = null)
+        else state.copy(status = Status.CONNECTING, error = null, connectedSince = null, pingMs = null, pingAt = null)
+
+    is Event.StepChanged ->
+        if (state.status != Status.CONNECTING) state else state.copy(step = event.step)
 
     is Event.Traffic ->
-        if (!state.tunnelActive) state
+        if (!state.tunnelWanted) state
         else state.copy(rxBytes = event.rxBytes, txBytes = event.txBytes, lastHandshake = event.lastHandshake)
 
+    is Event.Pinged ->
+        if (state.status != Status.CONNECTED) state else state.copy(pingMs = event.ms, pingAt = event.atMs)
+
+    is Event.Testing -> state.copy(testing = event.running)
+
+    is Event.AdblockChanged -> state.copy(adblock = event.enabled)
+
+    is Event.BypassChanged -> state.copy(bypassApps = event.apps)
+
+    is Event.NetworkDescribed -> state.copy(networkType = event.type)
+
     Event.Disconnecting ->
-        if (state.tunnelActive || state.status == Status.ERROR) state.copy(status = Status.DISCONNECTING, error = null)
-        else state
+        if (state.tunnelActive || state.status == Status.ERROR) {
+            state.copy(status = Status.DISCONNECTING, error = null, pingMs = null, pingAt = null, step = null)
+        } else {
+            state
+        }
 
     Event.Disconnected ->
         if (state.status == Status.SETUP) state else state.idle(Status.DISCONNECTED)
@@ -205,4 +281,4 @@ fun reduce(state: VpnState, event: Event): VpnState = when (event) {
 
 /** A state with no live tunnel: session timestamps are cleared, the last totals stay visible. */
 private fun VpnState.idle(status: Status): VpnState =
-    copy(status = status, error = null, connectedSince = null, lastHandshake = null)
+    copy(status = status, error = null, connectedSince = null, lastHandshake = null, pingMs = null, pingAt = null, step = null)

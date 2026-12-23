@@ -12,7 +12,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { renderConfig } = require('../src/core/config');
+const { renderConfig, AD_BLOCK_DNS } = require('../src/core/config');
 const { generateKeyPair } = require('../src/core/keys');
 const { awgProfile, enrollmentBody, tempDir } = require('./helpers/fixtures');
 
@@ -115,6 +115,14 @@ test('install: writes config, engine, unit, policy and the installed helper, ena
     `systemctl --quiet enable ${UNIT}`,
     `systemctl restart ${UNIT}`,
   ]);
+});
+
+test('install: accepts the DNS servers of the ad filter', { skip }, (t) => {
+  const box = sandbox(t);
+  const filtered = renderConfig({ privateKey, enrollment: enrollmentBody(), dns: AD_BLOCK_DNS });
+  const result = box.run(['install', 'on'], { input: filtered });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(fs.readFileSync(box.conf, 'utf8'), filtered);
 });
 
 test('install off: does not enable start at boot', { skip }, (t) => {

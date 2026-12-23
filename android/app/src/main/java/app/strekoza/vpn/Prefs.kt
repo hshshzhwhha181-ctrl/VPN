@@ -2,6 +2,7 @@ package app.strekoza.vpn
 
 import android.content.Context
 import androidx.core.content.edit
+import app.strekoza.vpn.core.BypassApps
 import app.strekoza.vpn.core.ServerRef
 
 /** Non-secret settings. Secrets (identity key, enrollments) live in [SecretStore]. */
@@ -45,6 +46,22 @@ class Prefs(context: Context) {
         get() = prefs.getString(KEY_LAST_SERVER, null)
         set(value) = prefs.edit { putString(KEY_LAST_SERVER, value) }
 
+    /** Names are resolved by [AdBlockDns][app.strekoza.vpn.core.AdBlockDns]. */
+    var adblock: Boolean
+        get() = prefs.getBoolean(KEY_ADBLOCK, false)
+        set(value) = prefs.edit { putBoolean(KEY_ADBLOCK, value) }
+
+    /** Off by default, but the selection is kept while it is off. */
+    var bypassApps: BypassApps
+        get() = BypassApps(
+            enabled = prefs.getBoolean(KEY_BYPASS_ENABLED, false),
+            packages = prefs.getString(KEY_BYPASS_APPS, null).orEmpty().lines().filterTo(LinkedHashSet()) { it.isNotBlank() },
+        )
+        set(value) = prefs.edit {
+            putBoolean(KEY_BYPASS_ENABLED, value.enabled)
+            putString(KEY_BYPASS_APPS, value.packages.joinToString("\n"))
+        }
+
     companion object {
         const val FILE = "strekoza"
         private const val KEY_AUTO_CONNECT = "auto_connect"
@@ -55,5 +72,8 @@ class Prefs(context: Context) {
         private const val KEY_LEARNED_SERVERS = "learned_servers"
         private const val KEY_PINNED_SERVER = "pinned_server"
         private const val KEY_LAST_SERVER = "last_server"
+        private const val KEY_ADBLOCK = "adblock"
+        private const val KEY_BYPASS_ENABLED = "bypass_enabled"
+        private const val KEY_BYPASS_APPS = "bypass_apps"
     }
 }

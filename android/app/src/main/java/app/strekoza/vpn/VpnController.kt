@@ -2,20 +2,27 @@ package app.strekoza.vpn
 
 import android.app.ActivityManager
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 import app.strekoza.vpn.core.BakedConfig
+import app.strekoza.vpn.core.BypassApps
 import app.strekoza.vpn.core.ConsentRequiredException
 import app.strekoza.vpn.core.EnrollClient
 import app.strekoza.vpn.core.Enrollment
 import app.strekoza.vpn.core.ErrorCode
 import app.strekoza.vpn.core.EventLog
 import app.strekoza.vpn.core.InfoClient
+import app.strekoza.vpn.core.NetworkType
+import app.strekoza.vpn.core.Ping
 import app.strekoza.vpn.core.ServerRef
+import app.strekoza.vpn.core.SiteClient
+import app.strekoza.vpn.core.TcpPing
 import app.strekoza.vpn.core.TunnelConfig
+import app.strekoza.vpn.core.TunnelOptions
 import app.strekoza.vpn.core.TunnelStats
 import app.strekoza.vpn.core.VpnEngine
 import app.strekoza.vpn.core.VpnError
@@ -43,6 +50,7 @@ import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.util.concurrent.TimeoutException
 import kotlin.random.Random
 
@@ -59,8 +67,16 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
     private val context = context.applicationContext
     private val prefs = Prefs(this.context)
     private val secrets = SecretStore(this.context)
-    private val network = NetworkWatcher(this.context) { engine.onNetworkChanged() }
+    private val network = NetworkWatcher(this.context, onChange = { engine.onNetworkChanged() }, onDescribed = { engine.onNetworkDescribed() })
     private val backend = lazy { GoBackend(this.context) }
+
+    /** From before a tunnel comes up until after it is gone. */
+    @Volatile
+    private var tunnelRunning = false
+    private val outside: OutsideTunnel = OutsideTunnel(::tunnelRunning, network::current)
+
+    /** The applications of this device, for the settings. */
+    val apps = InstalledApps(this.context)
     private val background = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val enrollClient = EnrollClient()
     private val infoClient = InfoClient()
@@ -86,6 +102,7 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
         prober = infoClient,
         bakedServers = baked.servers(),
         pinnedServerKeys = baked.pinnedKeys(),
+        sites = SiteClient(open = outside::open),
     )
 
     init {
@@ -101,6 +118,14 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
     override var learnedServers: List<String> by prefs::learnedServers
     override var pinnedServer: String? by prefs::pinnedServer
     override var lastServer: String? by prefs::lastServer
+    override var adblock: Boolean by prefs::adblock
+    override var bypassApps: BypassApps by prefs::bypassApps
+
+    override val features: List<String>
+        // Before Android 13 an app cannot offer its tile; the user finds it in the panel's own editor.
+        get() = listOfNotNull("adblock", "bypassApps", "tile".takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU })
+
+    override fun installed(packages: Set<String>): Set<String> = apps.installed(packages)
 
     override fun readSecret(name: String): String? = secrets.read(name)
 
@@ -114,6 +139,8 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
 
     override val online: Boolean get() = network.online
 
+    override val networkType: NetworkType? get() = network.type
+
     override fun uptimeMs(): Long = SystemClock.uptimeMillis()
 
     override fun wallMs(): Long = System.currentTimeMillis()
@@ -126,7 +153,7 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
             return name.filterNot { it.isISOControl() }.trim().take(64).ifEmpty { "Android" }
         }
 
-    override fun errorText(code: ErrorCode): VpnError = ErrorText.of(context, code)
+    override fun errorText(code: ErrorCode): VpnError = ErrorText.of(context, code, network.type)
 
     /** What happened lately, for the diagnostic report. */
     val events = EventLog()
@@ -147,18 +174,21 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
         false
     }
 
+    override fun ownsVpnSlot(): Boolean = outside.allowed()
+
     // ---- AmneziaWG backend --------------------------------------------------------------------
 
-    override suspend fun tunnelUp(identity: KeyPair, enrollment: Enrollment) {
+    override suspend fun tunnelUp(identity: KeyPair, enrollment: Enrollment, options: TunnelOptions) {
         // Parameters the library refuses are reported as a final BAD_RESPONSE; the engine then
         // forgets the stored enrollment they came from.
         val config = try {
-            TunnelConfig.build(identity, enrollment)
+            TunnelConfig.build(identity, enrollment, options)
         } catch (e: BadConfigException) {
             throw VpnFailure(ErrorCode.BAD_RESPONSE, retryable = false, cause = e)
         } catch (e: KeyFormatException) {
             throw VpnFailure(ErrorCode.BAD_RESPONSE, retryable = false, cause = e)
         }
+        tunnelRunning = true
         try {
             withContext(Dispatchers.IO) { startTunnel(config) }
         } catch (e: BackendException) {
@@ -176,6 +206,9 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
             throw VpnFailure(ErrorCode.BACKGROUND_START, retryable = false, cause = e)
         } catch (e: SecurityException) {
             throw VpnFailure(ErrorCode.BACKGROUND_START, retryable = false, cause = e)
+        } catch (e: PackageManager.NameNotFoundException) {
+            // An excluded application was removed this very moment. The next attempt leaves it out.
+            throw VpnFailure(ErrorCode.TUNNEL, retryable = true, cause = e)
         } catch (e: LinkageError) {
             // The native AmneziaWG library could not be loaded on this device.
             throw VpnFailure(ErrorCode.TUNNEL, retryable = false, cause = e)
@@ -207,7 +240,10 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
      * the old service to be gone, up", and the waiting is part of going down.
      */
     override suspend fun tunnelDown() {
-        if (!backend.isInitialized()) return
+        if (!backend.isInitialized()) {
+            tunnelRunning = false
+            return
+        }
         withContext(NonCancellable) {
             val wasUp = withContext(Dispatchers.IO) {
                 try {
@@ -220,6 +256,7 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
                 }
             }
             if (wasUp) awaitVpnServiceStopped()
+            tunnelRunning = false
         }
     }
 
@@ -274,6 +311,12 @@ class VpnController(context: Context, private val baked: BakedConfig) : VpnPlatf
             }
         }
     }
+
+    override suspend fun pingServer(url: String, timeoutMs: Int): Ping = outside.ping(url, timeoutMs)
+
+    /** The socket is not protected: like any other app's it goes into the tunnel, as in [poke]. */
+    override suspend fun pingThroughTunnel(address: String, timeoutMs: Int): Ping =
+        TcpPing.measure(InetSocketAddress(address, DNS_PORT), timeoutMs)
 
     private companion object {
         const val DNS_PORT = 53

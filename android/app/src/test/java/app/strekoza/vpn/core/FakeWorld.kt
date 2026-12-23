@@ -23,7 +23,7 @@ import org.junit.Assert.assertEquals
  * never sends anything, and nobody answers the bare keepalives of an idle tunnel.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
-internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPlatform, Enroller, ServerProber {
+internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPlatform, Enroller, ServerProber, SiteProber {
     /** One server of the fleet. */
     class FakeServer(val url: String) {
         val keys: KeyPair = if (url == Fixtures.SERVER_URL) Fixtures.serverKeys else KeyPair()
@@ -35,7 +35,12 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
 
         /** Answers on its HTTPS API at all; false makes requests hang until the client gives up. */
         var apiUp = true
+
+        /** How long a request takes and, for simplicity, what a ping reports. */
         var latencyMs = 20L
+
+        /** The results of the next pings, where they are not all [latencyMs]. */
+        val nextPings = ArrayDeque<Ping>()
         var probeFailure: VpnFailure? = null
         var enrollFailure: VpnFailure? = null
         var advertised: List<String> = emptyList()
@@ -51,7 +56,11 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
     override var learnedServers: List<String> = emptyList()
     override var pinnedServer: String? = null
     override var lastServer: String? = null
+    override var adblock = false
+    override var bypassApps = BypassApps()
+    override val features = listOf("adblock", "bypassApps")
     override var online = true
+    override var networkType: NetworkType? = NetworkType.WIFI
     override val deviceName = "Test Phone"
 
     val secrets = HashMap<String, String>()
@@ -70,6 +79,10 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
 
     /** How often the engine asked the system about the consent, which claims the VPN slot. */
     var consentChecks = 0
+
+    /** False once another VPN app has taken over; [knowsSlot] is false on a system that cannot tell. */
+    var ownsSlot = false
+    var knowsSlot = true
     var tunnelIsUp = false
     var upServer: String? = null
     var upFailure: Exception? = null
@@ -100,6 +113,31 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
 
     /** The path swallows everything after the first handshake, like a filter that drops a flow it dislikes. */
     var muteAfterHandshake = false
+
+    /** The settings each tunnel was started with, the latest last. */
+    val options = ArrayList<TunnelOptions>()
+    val installedApps = HashSet<String>()
+
+    /** The well-known sites that answer from here, and when each was asked. */
+    var sitesUp = (SiteCheck.RUSSIAN + SiteCheck.FOREIGN).toSet()
+    val siteRequests = ArrayList<Pair<Long, String>>()
+
+    /** So many of the next requests to the sites are refused quickly, as while the system changes tunnels. */
+    var siteRefusals = 0
+
+    /** False when the servers cannot be pinged past the tunnel. */
+    var canPingOutside = true
+    val serverPings = ArrayList<String>()
+
+    /** Round trip through the tunnel. */
+    var tunnelPingMs = 34L
+
+    /**
+     * Whether the packets of these pings show in the byte counters, as they do on a phone. They keep
+     * a visible tunnel busy, so a test of what happens in an idle one has to leave them out.
+     */
+    var pingsCount = true
+    val livePings = ArrayList<Pair<Long, String>>()
 
     /** Milliseconds the device has spent in deep sleep: wall time that the uptime clock did not see. */
     var sleptMs = 0L
@@ -135,8 +173,11 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
     override fun removeSecret(name: String) { secrets.remove(name) }
     override fun hasVpnConsent(): Boolean {
         consentChecks++
+        ownsSlot = consent
         return consent
     }
+
+    override fun ownsVpnSlot(): Boolean = knowsSlot && ownsSlot
 
     override fun uptimeMs(): Long = scheduler.currentTime
     override fun wallMs(): Long = WALL_EPOCH + scheduler.currentTime + sleptMs
@@ -145,13 +186,16 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         logged += message
     }
 
-    override suspend fun tunnelUp(identity: KeyPair, enrollment: Enrollment) {
+    override fun installed(packages: Set<String>): Set<String> = packages.filterTo(LinkedHashSet()) { it in installedApps }
+
+    override suspend fun tunnelUp(identity: KeyPair, enrollment: Enrollment, options: TunnelOptions) {
         ops += "up"
         note("up ${server(enrollment.serverUrl).label}")
         if (tunnelIsUp) violations += "tunnel for ${enrollment.serverUrl} brought up over a tunnel that was still up"
         upFailure?.let { throw it }
         if (!consent) throw ConsentRequiredException()
-        TunnelConfig.build(identity, enrollment)
+        TunnelConfig.build(identity, enrollment, options)
+        this.options += options
         tunnelIsUp = true
         upServer = enrollment.serverUrl
         upAt = uptimeMs()
@@ -224,6 +268,58 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         }
         // Without a DNS answer the server still confirms the data, with a keepalive after 10 s.
         arriving += if (dnsAnswers) uptimeMs() + 40 to 120L else uptimeMs() + 10_000 to KEEPALIVE_BYTES
+    }
+
+    /** Three of these take a little less time than one request, as on a real network. */
+    override suspend fun pingServer(url: String, timeoutMs: Int): Ping {
+        val server = server(url)
+        serverPings += url
+        if (!canPingOutside) return Ping.Unmeasured
+        if (!online) return Ping.Silent
+        if (!server.apiUp) {
+            delay(timeoutMs.toLong())
+            return Ping.Silent
+        }
+        delay(server.latencyMs / 4)
+        return server.nextPings.removeFirstOrNull() ?: Ping.Answered(server.latencyMs)
+    }
+
+    override suspend fun pingThroughTunnel(address: String, timeoutMs: Int): Ping {
+        livePings += uptimeMs() to address
+        if (!tunnelIsUp) violations += "pinged $address outside of a tunnel"
+        if (pingsCount && online) tx += TCP_BYTES
+        if (!reachable || dataBlocked || uplinkBlocked) {
+            if (pingsCount && online && unansweredSince == null) unansweredSince = uptimeMs()
+            delay(timeoutMs.toLong())
+            return Ping.Silent
+        }
+        if (!dnsAnswers) {
+            // Without an answer to carry back the server still confirms the data after 10 s.
+            if (pingsCount) arriving += uptimeMs() + 10_000 to KEEPALIVE_BYTES
+            delay(timeoutMs.toLong())
+            return Ping.Silent
+        }
+        delay(tunnelPingMs)
+        // Whatever cuts the path also catches the answer that is on its way.
+        if (!reachable || dataBlocked) {
+            delay(timeoutMs - tunnelPingMs)
+            return Ping.Silent
+        }
+        if (pingsCount) rx += TCP_BYTES
+        return Ping.Answered(tunnelPingMs)
+    }
+
+    override suspend fun answers(url: String): Boolean {
+        siteRequests += uptimeMs() to url
+        if (!online) return false
+        if (siteRefusals > 0) {
+            siteRefusals--
+            delay(SITE_REFUSAL_MS)
+            return false
+        }
+        if (url !in sitesUp) awaitCancellation()
+        delay(SITE_MS)
+        return true
     }
 
     override suspend fun enroll(request: EnrollClient.Request): Enrollment {
@@ -299,6 +395,9 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         probes.clear()
         pokes.clear()
         logged.clear()
+        siteRequests.clear()
+        serverPings.clear()
+        livePings.clear()
     }
 
     fun assertNoViolations() = assertEquals(emptyList<String>(), violations)
@@ -310,6 +409,9 @@ internal class FakeWorld(private val scheduler: TestCoroutineScheduler) : VpnPla
         const val KEEPALIVE_BYTES = 44L
         const val KEEPALIVE_EVERY_MS = 25_000L
         const val POKE_BYTES = 92L
+        const val TCP_BYTES = 108L
+        const val SITE_MS = 40L
+        const val SITE_REFUSAL_MS = 900L
         const val ENROLL_GIVE_UP_MS = 26_000L
         const val HANDSHAKE_BYTES = 180L
         const val SERVER_HANDSHAKE_BYTES = 148L

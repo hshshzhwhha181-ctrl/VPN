@@ -2,8 +2,30 @@
 <resources>
     <string name="app_name">Стрекоза VPN</string>
 
-    <string name="notif_channel_restore">Восстановление подключения</string>
-    <string name="notif_restore_text">Восстанавливаем защищённое подключение…</string>
+    <string name="notif_channel_restore">Подключение</string>
+    <string name="notif_restore_text">Подключаем VPN…</string>
+    <string name="notif_whitelist_title">Белый список</string>
+    <string name="notif_whitelist_text">VPN подключится сам, когда ограничение снимут.</string>
+    <string name="notif_offline_title">Нет интернета</string>
+    <string name="notif_offline_text">VPN подключится сам, когда он появится.</string>
+    <string name="notif_servers_title">Нет связи с сервером</string>
+    <string name="notif_servers_text">Пробуем подключиться снова.</string>
+    <string name="notif_stop">Не ждать</string>
+
+    <!-- Quick settings tile. The hints below its name have room for about 18 characters. -->
+    <string name="tile_label">Стрекоза VPN</string>
+    <string name="tile_off">Выключено</string>
+    <string name="tile_setup">Нужен сервер</string>
+    <string name="tile_permission">Нужно разрешение</string>
+    <string name="tile_connecting">Подключаемся…</string>
+    <string name="tile_connected">Подключено</string>
+    <string name="tile_disconnecting">Отключаемся…</string>
+    <string name="tile_no_connection">Нет связи</string>
+    <string name="tile_offline">Нет интернета</string>
+    <string name="tile_whitelist">Белый список</string>
+    <string name="tile_added">Кнопка добавлена в шторку</string>
+    <string name="tile_already_added">Кнопка уже есть в шторке</string>
+    <string name="tile_add_failed">Не получилось. Откройте шторку, нажмите на карандаш и перетащите кнопку «Стрекоза VPN».</string>
 
     <string name="invite_title">Подключить сервер?</string>
     <string name="invite_message">Весь интернет-трафик устройства пойдёт через сервер %1$s. Подключайтесь только к серверам, которым доверяете.</string>
@@ -39,4 +61,7 @@
     <string name="err_vpn_unavailable">На этом устройстве недоступен системный VPN.</string>
     <string name="err_update_required">Эта версия приложения устарела. Обновите приложение, чтобы подключиться.</string>
     <string name="err_all_servers_down">Сейчас ни один сервер не отвечает.</string>
+    <string name="err_whitelist_cellular">Мобильный оператор сейчас пропускает только избранные российские сайты. Наши серверы недоступны.</string>
+    <string name="err_whitelist">Сеть пропускает только избранные сайты. Наши серверы недоступны.</string>
+    <string name="err_offline">Нет интернета. Проверьте Wi-Fi или мобильную сеть.</string>
 </resources>

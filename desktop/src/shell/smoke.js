@@ -4,6 +4,7 @@
 // unpackaged run drives the real UI through the bridge and then quits:
 //
 //   wait for "connected" -> VPN.disconnect() -> VPN.connect() -> "connected"
+//   -> measure the servers -> switch ad blocking on -> "connected"
 //
 // It saves <prefix>.png (the window) and <prefix>.json (native state, what the
 // page saw and shows, and proof that remote content and unknown IPC methods are
@@ -26,6 +27,7 @@ const PAGE_SCRIPT = `(async () => {
     const unsubscribe = window.VPN.subscribe(check);
     window.VPN.getState().then(check);
   });
+  const native = window.strekozaNative;
   const refused = (promise) => promise.then(() => false, () => true);
   const result = { bridgePlatform: window.VPN.platform, steps: [] };
   try {
@@ -37,12 +39,20 @@ const PAGE_SCRIPT = `(async () => {
     await window.VPN.connect();
     await reached('connected');
     result.steps.push('reconnected on request');
+    await native.invoke('testServers');
+    const tested = await native.invoke('getState');
+    if (tested.testing || tested.servers.some((server) => server.status === 'unknown')) throw new Error('the servers were not tested');
+    result.steps.push('servers tested');
+    await native.invoke('setAdblock', { enabled: true });
+    await reached('connected');
+    if ((await native.invoke('getState')).adblock !== true) throw new Error('ad blocking is not on');
+    result.steps.push('connected again with ad blocking');
   } catch (err) {
     result.failure = String(err);
   }
   result.remoteFetchRefused = await refused(fetch('https://example.com/'));
-  result.unknownMethodRefused = await refused(window.strekozaNative.invoke('remove'));
-  result.badOpenExternalRefused = await refused(window.strekozaNative.invoke('openExternal', { url: 'file:///etc/passwd' }));
+  result.unknownMethodRefused = await refused(native.invoke('remove'));
+  result.badOpenExternalRefused = await refused(native.invoke('openExternal', { url: 'file:///etc/passwd' }));
   result.nodeUnreachable = typeof require === 'undefined' && typeof process === 'undefined';
   result.statusesSeen = seen;
   await new Promise((resolve) => setTimeout(resolve, ${SETTLE_MS}));
@@ -61,7 +71,7 @@ function runSmoke({ app, win, controller, outPrefix }) {
     }
     fs.writeFileSync(`${outPrefix}.json`, JSON.stringify({ native: controller.getState(), page }, null, 2));
     fs.writeFileSync(`${outPrefix}.png`, (await win.webContents.capturePage()).toPNG());
-    const ok = !page.failure && page.steps.length === 3 && page.remoteFetchRefused && page.unknownMethodRefused
+    const ok = !page.failure && page.steps.length === 5 && page.remoteFetchRefused && page.unknownMethodRefused
       && page.badOpenExternalRefused && page.nodeUnreachable && controller.getState().status === 'connected';
     app.exit(ok ? 0 : 1);
   });

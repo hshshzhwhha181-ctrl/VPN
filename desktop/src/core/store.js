@@ -24,6 +24,7 @@ const SCHEMA_VERSION = 2;
 function defaults() {
   return {
     autoConnect: true,
+    adblock: false, // resolve names through a filter that leaves out advertising hosts
     server: null, // { url }: the server the user entered; null = the list baked in at build time
     serverMode: 'auto', // 'auto' | 'manual'
     selectedServer: null, // manual mode: the URL the user pinned
@@ -116,6 +117,7 @@ function createStore({ dir, encrypt = null, decrypt = null, legacyServerUrl = nu
   /** Wrong types (a hand-edited or damaged file) fall back to the defaults. */
   function sanitize() {
     if (typeof state.autoConnect !== 'boolean') state.autoConnect = true;
+    if (typeof state.adblock !== 'boolean') state.adblock = false;
     if (!isPlainObject(state.server) || typeof state.server.url !== 'string') state.server = null;
     if (state.serverMode !== 'manual') state.serverMode = 'auto';
     state.selectedServer = stringOrNull(state.selectedServer);

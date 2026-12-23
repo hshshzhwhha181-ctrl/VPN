@@ -1,0 +1,289 @@
+// Unit tests for web/app/js/model.js. Run: node --test "tests/web/**/*.test.js"
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const Model = require(path.join(__dirname, '../../../web/app/js/model.js'));
+const { normalizeState } = require(path.join(__dirname, '../../../web/app/js/bridge.js'));
+
+// A small stand-in for Strekoza.Geo: tests of the real one live next to web/shared
+const PLACES = {
+  Stockholm: ['SE', 'Швеция', 'Стокгольм', 59.3, 18.1],
+  Frankfurt: ['DE', 'Германия', 'Франкфурт', 50.1, 8.7],
+  Berlin: ['DE', 'Германия', 'Берлин', 52.5, 13.4],
+  Amsterdam: ['NL', 'Нидерланды', 'Амстердам', 52.4, 4.9],
+  Singapore: ['SG', 'Сингапур', 'Сингапур', 1.3, 103.8],
+  SE: ['SE', 'Швеция', null, 59.3, 18.1]
+};
+const GEO = {
+  locate(location, name) {
+    const row = PLACES[location] || PLACES[name];
+    return row ? { cc: row[0], country: row[1], city: row[2], lat: row[3], lon: row[4] } : null;
+  }
+};
+const placeOf = (server) => Model.place(server, GEO);
+const server = (location, latencyMs, more) => Object.assign({ url: 'https://' + location + '.example.com', name: null, location, latencyMs, status: 'available' }, more);
+const state = (raw) => normalizeState(raw, 'android');
+const say = (raw, options) => Model.say(state(raw), Object.assign({ editing: false, switching: false, restoring: false, mouse: false, line: '' }, options));
+
+test('figures: bytes, duration, time ago', () => {
+  assert.equal(Model.formatBytes(0), '0\u00a0Б');
+  assert.equal(Model.formatBytes(1536), '1,5\u00a0КБ');
+  assert.equal(Model.formatBytes(148.3 * 1048576), '148\u00a0МБ');
+  assert.equal(Model.formatBytes(1.5e15), '1364\u00a0ТБ');
+  assert.equal(Model.formatDuration(27 * 60000 + 14999), '00:27:14');
+  assert.equal(Model.formatDuration(100 * 3600000), '100:00:00');
+  assert.equal(Model.formatDuration(-5), '00:00:00');
+  assert.equal(Model.formatAgo(4000), 'только что');
+  assert.equal(Model.formatAgo(43000), '43 с назад');
+  assert.equal(Model.formatAgo(5 * 60000), '5 мин назад');
+});
+
+test('formatSince: the time today, the date for an older session', () => {
+  const now = new Date(2026, 11, 23, 14, 0, 0).getTime();
+  assert.equal(Model.formatSince(new Date(2026, 11, 23, 9, 5, 0).getTime(), now), 'с 09:05');
+  assert.equal(Model.formatSince(new Date(2026, 11, 22, 23, 59, 0).getTime(), now), 'с 22 дек.');
+});
+
+test('place: Russian names, a city state once, unknown places in the words of their owner', () => {
+  assert.deepEqual(placeOf(server('Stockholm')), { cc: 'SE', title: 'Швеция', sub: 'Стокгольм', line: 'Швеция, Стокгольм', lat: 59.3, lon: 18.1 });
+  assert.equal(placeOf(server('Singapore')).line, 'Сингапур');
+  assert.equal(placeOf(server('SE')).line, 'Швеция');
+  assert.deepEqual(placeOf({ url: 'https://a.example.com', name: 'Домашний', location: 'Гараж' }), { cc: null, title: 'Гараж', sub: 'Домашний', line: 'Гараж', lat: null, lon: null });
+  assert.equal(placeOf({ url: 'https://a.example.com', name: null, location: null }).title, 'a.example.com');
+  assert.equal(placeOf({ url: null, name: null, location: null }).title, '—');
+  // without the dictionary the label stays as it is
+  assert.equal(Model.place(server('Stockholm'), undefined).title, 'Stockholm');
+});
+
+test('arrange: a country is a group only when it has several cities', () => {
+  const blocks = Model.arrange([server('Frankfurt', 41), server('Stockholm', 34), server('Berlin', 58)], placeOf);
+  assert.deepEqual(blocks.map((block) => [block.country, block.items.map((item) => item.sub)]), [
+    ['Германия', ['Франкфурт', 'Берлин']],
+    [null, ['Стокгольм']]
+  ]);
+  const flat = Model.arrange([server('Frankfurt', 41), server('Stockholm', 34)], placeOf);
+  assert.deepEqual(flat.map((block) => block.country), [null, null]);
+});
+
+test('arrange: silent servers go last, the rest keep their order', () => {
+  const list = [server('Stockholm', null, { status: 'down' }), server('Amsterdam', 47), server('Frankfurt', 41, { status: 'active' })];
+  assert.deepEqual(Model.arrange(list, placeOf).map((block) => block.items[0].place.sub), ['Амстердам', 'Франкфурт', 'Стокгольм']);
+  assert.deepEqual(list.map((item) => item.location), ['Stockholm', 'Amsterdam', 'Frankfurt']);   // the state is not touched
+  assert.deepEqual(Model.arrange([], placeOf), []);
+});
+
+test('arrange: two servers in one city are told apart by name', () => {
+  const twins = [server('Frankfurt', 41, { url: 'https://1.example.com', name: 'fra-1' }), server('Frankfurt', 44, { url: 'https://2.example.com', name: 'fra-2' })];
+  assert.deepEqual(Model.arrange(twins, placeOf).map((block) => [block.country, block.items[0].sub]), [[null, 'Франкфурт · fra-1'], [null, 'Франкфурт · fra-2']]);
+});
+
+test('fastest: measured, answering and not alone', () => {
+  assert.equal(Model.fastest([server('Stockholm', 34), server('Amsterdam', 47)]), 'https://Stockholm.example.com');
+  assert.equal(Model.fastest([server('Stockholm', 34, { status: 'down' }), server('Amsterdam', 47), server('Berlin', 58)]), 'https://Amsterdam.example.com');
+  assert.equal(Model.fastest([server('Stockholm', 34)]), null);
+  assert.equal(Model.fastest([server('Stockholm', 34), server('Amsterdam', null)]), null);
+  assert.equal(Model.fastest([]), null);
+});
+
+test('ages: a figure from another round is old and takes no part in "fastest"', () => {
+  const now = 1.8e12;
+  const own = server('Stockholm', 34, { latencyAt: now });
+  const other = server('Amsterdam', 20, { latencyAt: now - 5 * 60000 });
+  const silent = server('Berlin', null, { latencyAt: null, status: 'down' });
+  const list = [own, other, silent];
+  // measured minutes apart, and nobody has asked for a test: comparable
+  let from = Model.freshFrom(list, 0);
+  assert.deepEqual(list.map((item) => Model.isOld(item, from)), [false, false, false]);
+  assert.equal(Model.fastest(list, from), other.url);
+  // the user has just tested, and only one of them could be measured
+  from = Model.freshFrom(list, now - 1000);
+  assert.deepEqual(list.map((item) => Model.isOld(item, from)), [false, true, false]);
+  assert.equal(Model.fastest(list, from), null);
+  // hours apart: old even without a test
+  other.latencyAt = now - 3 * 3600000;
+  assert.equal(Model.isOld(other, Model.freshFrom(list, 0)), true);
+  // a native that does not report the time: nothing is called old
+  const plain = [server('Stockholm', 34, { latencyAt: null }), server('Amsterdam', 47, { latencyAt: null })];
+  assert.equal(Model.freshFrom(plain, now), null);
+  assert.equal(Model.fastest(plain, null), plain[0].url);
+});
+
+test('testOutcome: "checked" only when something was measured', () => {
+  const since = 1.8e12;
+  const before = (list) => Object.fromEntries(list.map((item) => [item.url, Model.reading(item)]));
+  const old = [server('Stockholm', 34, { latencyAt: since - 60000 }), server('Amsterdam', 47, { latencyAt: since - 60000 })];
+  assert.equal(Model.testOutcome(old, before(old), since), 'failed');
+  // the same figure again, but measured now
+  const again = [Object.assign({}, old[0], { latencyAt: since + 300 }), old[1]];
+  assert.equal(Model.testOutcome(again, before(old), since), 'done');
+  assert.deepEqual(again.map((item) => Model.answered(item, before(old), since)), [true, false]);
+  const down = old.map((item) => Object.assign({}, item, { latencyMs: null, status: 'down' }));
+  assert.equal(Model.testOutcome(down, before(down), since), 'silent');
+  // without times only a change proves anything, and nothing is claimed otherwise
+  const plain = [server('Stockholm', 34, { latencyAt: null }), server('Amsterdam', 47, { latencyAt: null })];
+  assert.equal(Model.testOutcome(plain, before(plain), since), '');
+  assert.equal(Model.testOutcome([Object.assign({}, plain[0], { latencyMs: 36 }), plain[1]], before(plain), since), 'done');
+  assert.equal(Model.testOutcome([], {}, since), '');
+});
+
+test('signalLevel: four bars', () => {
+  assert.deepEqual([null, 0, 60, 61, 120, 121, 200, 201, 4000].map(Model.signalLevel), [0, 4, 4, 3, 3, 2, 2, 1, 1]);
+});
+
+test('say: every status has its words', () => {
+  for (const status of ['setup', 'permission', 'disconnected', 'connecting', 'connected', 'disconnecting', 'error']) {
+    const words = say({ status });
+    assert.ok(words.a && words.b && words.chip, status);
+  }
+  assert.equal(say({ status: 'disconnected' }).b, 'Один тап.');
+  assert.equal(say({ status: 'disconnected' }, { mouse: true }).b, 'Один клик.');
+  assert.equal(say({ status: 'connected' }, { editing: true }).a, 'Новый сервер.');
+  assert.equal(say({ status: 'setup' }, { editing: true }).a, 'Укажите сервер.');
+});
+
+test('say: the route when it is known, the step only when the native reports one', () => {
+  assert.equal(say({ status: 'connected' }, { line: 'Швеция, Стокгольм' }).sub, 'Маршрут: Швеция, Стокгольм.');
+  assert.equal(say({ status: 'connected' }).sub, 'Туннель работает.');
+  assert.equal(say({ status: 'connecting' }).sub, 'Соединяюсь с сервером.');
+  assert.equal(say({ status: 'connecting' }, { switching: true }).sub, 'Меняю сервер.');
+  assert.equal(say({ status: 'connecting' }, { restoring: true }).sub, 'Восстанавливаю связь.');
+  assert.equal(say({ status: 'connecting', step: 'servers' }).sub, 'Проверяю серверы.');
+});
+
+test('say: errors promise a retry only when there is one', () => {
+  const error = (code, more) => say(Object.assign({ status: 'error', error: Object.assign({ code, message: 'Текст.' }, more) }, more));
+  assert.equal(error('no_handshake').b, 'Повторите.');
+  assert.equal(error('no_handshake', { retrying: true }).b, 'Пробую снова.');
+  assert.equal(error('all_servers_down', { retrying: true }).a, 'Серверы молчат.');
+  assert.equal(error('no_handshake').look, 'error');
+  assert.equal(error('offline', { retrying: true }).b, 'Жду сеть.');
+  assert.equal(error('offline').b, 'Повторите.');
+  // the headline has said "Нет интернета" already
+  assert.equal(error('offline').sub, 'Проверьте Wi-Fi или мобильную сеть.');
+});
+
+test('say: an old version offers the way to a new one, not a repeat', () => {
+  const words = say({ status: 'error', error: { code: 'update_required', retrying: false } });
+  assert.deepEqual([words.b, words.label, words.look, words.tone, words.update], ['Обновите.', 'Старт', 'disconnected', '', true]);
+  assert.equal(say({ status: 'error', error: { code: 'whitelist' } }).update, false);
+});
+
+test('say: going around the white list has its own words', () => {
+  const words = Model.say(Object.assign(state({ status: 'connecting' }), { viaBypass: true }), { line: '' });
+  assert.deepEqual([words.a, words.sub], ['Иду в обход.', 'Пробую другой путь к серверу.']);
+  const step = Model.say(Object.assign(state({ status: 'connecting', step: 'handshake' }), { viaBypass: true }), { line: '' });
+  assert.equal(step.sub, 'Жду ответа сервера.');
+});
+
+test('whitelistAdvice: as the headline, the operator on mobile only; no Wi-Fi to those who are on it', () => {
+  assert.match(Model.whitelistAdvice('cellular').who[0], /оператор/);
+  for (const networkType of ['wifi', 'other', null]) {
+    assert.match(Model.whitelistAdvice(networkType).who[0], /сеть/, String(networkType));
+  }
+  assert.match(Model.whitelistAdvice('wifi').way[1], /другой Wi-Fi/);
+});
+
+test('attempts: automatic ones leave the explanation of a white list on screen', () => {
+  const attempts = Model.createAttempts();
+  const error = state({ status: 'error', error: { code: 'whitelist', retrying: true }, networkType: 'cellular' });
+  const connecting = state({ status: 'connecting', networkType: 'cellular' });
+  const words = (shown) => Model.say(shown, { line: '' });
+  assert.equal(attempts.show(connecting), connecting);           // the first attempt of all
+  assert.equal(attempts.show(error), error);
+  for (let round = 0; round < 3; round++) {
+    const shown = attempts.show(connecting);
+    assert.deepEqual([shown.status, shown.error, shown.checking], ['error', error.error, true]);
+    assert.deepEqual([words(shown).a, words(shown).chip, words(shown).label, words(shown).help], ['Белый список.', 'Проверяю связь', 'Повтор', true]);
+    assert.equal(attempts.show(error).checking, undefined);
+    assert.equal(words(attempts.show(error)).chip, 'Нет связи');
+  }
+  // the way is open, and later the tunnel is restored: an ordinary attempt again
+  attempts.show(state({ status: 'connected' }));
+  assert.equal(attempts.show(connecting), connecting);
+});
+
+test('attempts: one that the user asked for looks like one', () => {
+  const attempts = Model.createAttempts();
+  const error = state({ status: 'error', error: { code: 'whitelist', retrying: true }, networkType: 'cellular' });
+  const connecting = state({ status: 'connecting', networkType: 'cellular' });
+  attempts.show(error);
+  attempts.ask();
+  attempts.show(error);                                           // a push that was on its way
+  assert.equal(attempts.show(connecting), connecting);
+  assert.equal(attempts.show(connecting), connecting);
+  attempts.show(error);
+  assert.equal(attempts.show(connecting).checking, true);         // that attempt is over
+  // a tap in the middle of an automatic attempt
+  attempts.ask(true);
+  assert.equal(attempts.show(connecting).viaBypass, true);
+  assert.equal(attempts.show(connecting).status, 'connecting');
+  attempts.show(error);
+  assert.equal(attempts.show(connecting).viaBypass, undefined);
+});
+
+test('attempts: only what lasts is kept, and only on the same network', () => {
+  const connecting = (networkType) => state({ status: 'connecting', networkType });
+  const after = (error, networkType, then) => {
+    const attempts = Model.createAttempts();
+    attempts.show(state({ status: 'error', error, networkType }));
+    return attempts.show(connecting(then)).status;
+  };
+  assert.equal(after({ code: 'offline', retrying: true }, null, null), 'error');
+  assert.equal(after({ code: 'offline', retrying: true }, null, 'wifi'), 'connecting');
+  assert.equal(after({ code: 'whitelist', retrying: true }, 'cellular', 'wifi'), 'connecting');
+  assert.equal(after({ code: 'whitelist', retrying: false }, 'cellular', 'cellular'), 'connecting');
+  assert.equal(after({ code: 'all_servers_down', retrying: true }, 'wifi', 'wifi'), 'connecting');
+});
+
+test('say: the white list names the operator on mobile only, the network everywhere else', () => {
+  const mobile = say({ status: 'error', error: { code: 'whitelist', retrying: true }, networkType: 'cellular' });
+  assert.deepEqual([mobile.a, mobile.b, mobile.help], ['Белый список.', 'Оператор закрыл путь.', true]);
+  for (const networkType of ['wifi', 'other', null]) {
+    assert.equal(say({ status: 'error', error: { code: 'whitelist', retrying: true }, networkType }).b, 'Сеть закрыла путь.', String(networkType));
+  }
+  assert.equal(say({ status: 'error', error: { code: 'offline' } }).help, false);
+});
+
+test('ping log: one entry per sample, gaps included, empty again on another server', () => {
+  const log = Model.createPingLog(3);
+  const push = (pingMs, pingAt, more) => log.push(state(Object.assign({ status: 'connected', server: { url: 'https://a.example.com' }, pingMs, pingAt }, more)));
+  assert.equal(push(null, null), false);
+  assert.equal(push(34, 1), true);
+  assert.equal(push(34, 1), false);        // the same sample in the next state
+  assert.equal(push(34, 2), true);         // the same figure, a new sample
+  assert.equal(push(null, 3), true);
+  assert.equal(push(36, 4), true);
+  assert.deepEqual(log.values, [34, null, 36]);
+  assert.equal(push(50, 5, { server: { url: 'https://b.example.com' } }), true);
+  assert.deepEqual(log.values, [50]);
+  assert.equal(push(50, 6, { status: 'connecting' }), false);
+  assert.deepEqual(log.values, []);
+});
+
+test('sparkline: a dot on a plain line first, then the newest at the right edge', () => {
+  assert.deepEqual(Model.sparkline([], 64, 18, 30), { path: '', base: 'M0 9H64', x: null, y: null });
+  assert.deepEqual(Model.sparkline([34, 90, 34, 34, 30], 64, 18, 30), { path: '', base: 'M0 9H64', x: 62, y: 9 });
+  assert.equal(Model.sparkline([34, null], 64, 18, 30).x, null);
+  // six samples of 30: the plain line goes on to the left of them
+  const six = Model.sparkline([34, 34, 34, 34, 34, 34], 64, 18, 30);
+  assert.deepEqual([six.x, six.y, six.base], [62, 9, 'M0 9H48']);
+  assert.match(six.path, /^M51\.7 9h0L/);
+  assert.equal(Model.sparkline(new Array(30).fill(34), 64, 18, 30).base, '');
+});
+
+test('sparkline: gaps for lost samples, small changes stay small', () => {
+  const nothing = new Array(6).fill(null);
+  assert.equal(Model.sparkline(nothing, 64, 18, 6).path, '');
+  const gap = Model.sparkline([30, 32, null, 34, 34, 34], 64, 18, 6);
+  assert.equal((gap.path.match(/M/g) || []).length, 2);
+  assert.equal(Model.sparkline([30, 30, 30, 30, 30, null], 64, 18, 6).x, null);
+  // 2 ms of difference use an eighth of the height, not all of it
+  const flat = Model.sparkline([34, 34, 34, 34, 34, 36], 64, 18, 6);
+  assert.match(flat.path, /^M2 9\.9h0L.*L62 8\.1$/);
+  // a real jump uses the full height and stays inside
+  const jump = Model.sparkline([30, 30, 30, 30, 30, 300], 64, 18, 6);
+  assert.match(jump.path, /^M2 16h0L.*L62 2$/);
+});

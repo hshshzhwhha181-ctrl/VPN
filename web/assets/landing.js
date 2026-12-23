@@ -1,13 +1,19 @@
 /*
  * Strekoza VPN - landing page behaviour. Plain script, ES2017 max.
- * Needs ../shared/{core,icons,drone,backdrop}.js and site.js.
+ * Needs ../shared/{core,icons,hero,flight}.js and site.js.
  *
  *   1. Platform detection: main call to action, "your device" row.
  *   2. Downloads: rows filled from ./api/v1/downloads and ./api/v1/info.
- *   3. Live demo in the phone frame (static mock until it has loaded).
- *   4. The hero flight: the drone circles the phone on the tilted ring
- *      (behind it on the far half, in front on the near half) and every
- *      few laps leaves for a pass along the free lane of the hero.
+ *   3. The night behind the page: a photo; on wide screens also the video, but
+ *      only after the page has loaded and while the hero is in view.
+ *   4. The drone of the hero and the live demo in the phone. The demo connects
+ *      when it comes into view, and the drone obeys it: a tap on its button
+ *      stops and starts the propellers.
+ *   5. The drone on the route of "how it works".
+ *
+ * Traffic: below 700 px and with the browser's data saver on, no video is
+ * requested, by this page or by the demo. With the data saver the demo waits
+ * for a tap.
  */
 (function (global) {
   'use strict';
@@ -16,7 +22,6 @@
   var Strekoza = global.Strekoza;
   var Site = Strekoza.Site;
   var Icons = Strekoza.Icons;
-  var TAU = Math.PI * 2;
 
   function byId(id) {
     return doc.getElementById(id);
@@ -155,7 +160,7 @@
       var several = files.length > 1;
       files.forEach(function (file, index) {
         var wrap = node('div', 'hangar__file');
-        var link = node('a', 'btn ' + (own && index === 0 ? 'btn--primary' : 'btn--tint-blue'));
+        var link = node('a', 'btn ' + (own && index === 0 ? 'btn--primary' : 'btn--ghost'));
         link.href = file.href;
         link.setAttribute('download', file.name);
         link.appendChild(Icons.create('download', 'icon'));
@@ -249,273 +254,211 @@
     });
   })();
 
-  /* ---- Live demo ---------------------------------------------------------------- */
+  /* ---- What this visitor's device and network allow ------------------------------ */
 
-  (function initDemo() {
+  var connection = global.navigator.connection;
+  var saveData = !!(connection && connection.saveData);
+
+  // A media query that is asked again by whoever needs it; false where there is none
+  function media(query) {
+    return global.matchMedia ? global.matchMedia(query) : { matches: false };
+  }
+
+  var roomy = media('(min-width: 700px)');
+  var sideBySide = media('(min-width: 860px)');   // the route runs from left to right, see landing.css
+
+  function videoAllowed() {
+    return roomy.matches && !saveData;
+  }
+
+  // Calls back with true or false as the element comes and goes. Without the
+  // observer (old browsers) everything counts as seen.
+  function watch(element, share, callback) {
+    if (!('IntersectionObserver' in global)) {
+      callback(true);
+      return;
+    }
+    new global.IntersectionObserver(function (entries) {
+      var entry = entries[entries.length - 1];
+      callback(entry.isIntersecting && entry.intersectionRatio >= share);
+    }, { threshold: [share] }).observe(element);
+  }
+
+  /* ---- The night behind the page --------------------------------------------------- */
+
+  var heroSeen = true;
+  var pageLoaded = false;
+  var night = Strekoza.Flight.create(byId('backdrop'));
+
+  function updateNight() {
+    night.setActive(pageLoaded && heroSeen && videoAllowed());
+  }
+
+  /* ---- The drone and the live demo ---------------------------------------------------- */
+
+  var drone = Strekoza.Hero.create(byId('drone'));
+
+  var demo = (function () {
     var frame = byId('demo');
+    var startButton = byId('demo-start');
+    var opaque = global.location.protocol === 'file:';   // the frame then is another origin to us
+    var requested = false;
+    var app = null;            // window of the demo once it runs
+    var seen = false;
+    var launched = false;
 
-    // Same-origin: make sure the app really booted (a 404 page also fires "load").
-    // From file:// the frame is opaque to us; trust the load event.
-    function booted() {
-      try {
-        return Boolean(frame.contentWindow.VPN);
-      } catch (error) {
-        return true;
+    function launch() {
+      if (app && seen && !launched) {
+        launched = true;
+        app.VPN.connect().catch(function () { /* the demo shows its own errors */ });
       }
+    }
+
+    // The app plays the same video while it is connected. Where this page may not
+    // load it, neither may the demo: its Flight then keeps the photo.
+    function withoutVideo(target) {
+      var asset = target.Strekoza.asset;
+      target.Strekoza.asset = function (path) {
+        return /\.(mp4|webm)$/.test(path) ? '' : asset(path);
+      };
     }
 
     function reveal() {
-      if (booted()) {
-        frame.classList.add('is-ready');
+      if (!requested) {
+        return;
       }
+      if (!opaque) {
+        // A 404 page also fires "load": make sure that the app has really started
+        var target = frame.contentWindow;
+        if (!target || !target.VPN || !target.Strekoza) {
+          return;
+        }
+        app = target;
+        if (!videoAllowed()) {
+          withoutVideo(app);
+        }
+        app.VPN.subscribe(function (state) {
+          if (launched) {
+            drone.setStatus(state.status);
+          }
+        });
+      }
+      frame.classList.add('is-ready');
+      byId('demo-caption').textContent = 'Живое демо. Кнопка на экране работает.';
+      launch();
+    }
+
+    function request() {
+      if (requested) {
+        return;
+      }
+      requested = true;
+      startButton.hidden = true;
+      frame.src = './app/index.html?autoplay=' + (opaque ? 1 : 0);
     }
 
     frame.addEventListener('load', reveal);
-    try {
-      var inner = frame.contentDocument;
-      if (inner && inner.readyState === 'complete' && inner.location.href !== 'about:blank') {
-        reveal();
+    startButton.addEventListener('click', request);
+
+    return {
+      offer: function () {
+        if (saveData) {
+          startButton.hidden = requested;
+        } else {
+          request();
+        }
+      },
+      see: function (value) {
+        seen = value;
+        launch();
+      },
+      // A frame that is not rendered gets no animation frames, so the demo rests
+      rest: function (value) {
+        frame.classList.toggle('is-paused', value);
       }
-    } catch (error) {
-      // Cross-origin (file://): wait for the load event.
-    }
+    };
   })();
 
-  /* ---- Backdrop ------------------------------------------------------------------ */
+  watch(byId('phone'), 0.4, demo.see);
 
-  var stage = byId('stage');
-  var copy = byId('hero-copy');
-  var title = byId('hero-title');
-  var flight = byId('flight');
-  var orbit = byId('orbit');
-  var phone = byId('phone');
-  var backdrop = Strekoza.Backdrop.create(byId('backdrop'), { mood: 'calm' });
+  watch(byId('hero'), 0, function (visible) {
+    heroSeen = visible;
+    byId('hero').classList.toggle('is-resting', !visible);
+    demo.rest(!visible);
+    updateNight();
+  });
 
-  /* ---- Hero flight --------------------------------------------------------------- */
+  // One blue button at a time: the one in the bar takes over from the one in the hero
+  watch(cta, 0, function (visible) {
+    var bar = byId('masthead-cta');
+    bar.classList.toggle('btn--primary', !visible);
+    bar.classList.toggle('btn--ghost', visible);
+  });
 
-  var LAP_SECONDS = 7.5;
-  var OMEGA = TAU / LAP_SECONDS;
-  var FAR_SCALE = 0.56;                 // craft scale at the far point of the ring
-  var SIDE_SCALE = (1 + FAR_SCALE) / 2; // and at its left and right ends
-  var POSE_ANGLE = 0.1 * Math.PI;       // where the craft sits at t = 0 (and under reduced motion)
-  var FOLLOW_LAG = 0.22;                // seconds the craft trails its target (spring follower)
-
-  var geometry = null;
-  var route = null;
-  var drone = Strekoza.Drone.create(flight, { size: 96 });
-  var airborne = false;
-  var inFront = null;
-
-  function ringPoint(theta) {
-    var g = geometry;
-    var lx = g.radius * Math.cos(theta);
-    var ly = g.radius * g.squash * Math.sin(theta);
-    var depth = Math.sin(theta);        // 1 = nearest to the viewer
-    return {
-      x: g.cx + lx * g.cos - ly * g.sin,
-      y: g.cy + lx * g.sin + ly * g.cos,
-      scale: FAR_SCALE + (1 - FAR_SCALE) * (depth + 1) / 2,
-      front: depth > 0
-    };
+  function onLoaded() {
+    // Leave the first moments to the text and the pictures
+    global.setTimeout(function () {
+      pageLoaded = true;
+      updateNight();
+      demo.offer();
+    }, 300);
   }
 
-  // Catmull-Rom through timed waypoints; first and last entries only shape the tangents.
-  function splineAt(points, time) {
-    var i = 1;
-    while (i < points.length - 3 && time > points[i + 1].at) {
-      i++;
-    }
-    var p0 = points[i - 1];
-    var p1 = points[i];
-    var p2 = points[i + 1];
-    var p3 = points[i + 2];
-    var u = Math.min(1, Math.max(0, (time - p1.at) / (p2.at - p1.at)));
-    var u2 = u * u;
-    var u3 = u2 * u;
-    function blend(key) {
-      return 0.5 * (2 * p1[key] + (p2[key] - p0[key]) * u +
-        (2 * p0[key] - 5 * p1[key] + 4 * p2[key] - p3[key]) * u2 +
-        (3 * p1[key] - p0[key] - 3 * p2[key] + p3[key]) * u3);
-    }
-    return { x: blend('x'), y: blend('y'), scale: blend('scale'), front: false };
+  if (doc.readyState === 'complete') {
+    onLoaded();
+  } else {
+    global.addEventListener('load', onLoaded);
   }
 
-  /*
-   * One cycle = laps on the ring from `joinAngle` to `leaveAngle` (the left end,
-   * where the craft is heading away from the viewer), then the excursion back
-   * to `joinAngle`. The excursion keeps clear of the copy:
-   *   side by side - along the free band above the headline and back;
-   *   stacked      - over the top of the phone through the gap under the copy.
-   */
-  function buildRoute() {
-    var g = geometry;
-    var leaveAngle;
-    var joinAngle;
-    var legs;
-    var cruise = g.wide ? 0.8 : 0.9;
-    if (g.wide) {
-      joinAngle = 1.32 * Math.PI;
-      leaveAngle = 5 * Math.PI;
-      legs = [
-        { x: g.laneRight, y: g.laneY + 26, scale: cruise, after: 1.5 },
-        { x: (g.laneLeft + g.laneRight) / 2, y: g.laneY, scale: cruise, after: 1.5 },
-        { x: g.laneLeft, y: g.laneY, scale: cruise, after: 1.5 },
-        { x: g.laneLeft - 6, y: g.laneY - 4, scale: cruise, after: 0.9 },
-        { x: (g.laneLeft + g.laneRight) / 2, y: g.laneY + 4, scale: cruise, after: 1.5 },
-        { x: g.laneRight, y: g.laneY + 10, scale: cruise * 0.9, after: 1.4 }
-      ];
-    } else {
-      joinAngle = 0;
-      leaveAngle = 3 * Math.PI;
-      legs = [
-        { x: g.laneLeft, y: g.laneY + 14, scale: cruise, after: 1.1 },
-        { x: (g.laneLeft + g.laneRight) / 2, y: g.laneY, scale: cruise, after: 1.2 },
-        { x: g.laneRight, y: g.laneY + 14, scale: cruise, after: 1.2 }
-      ];
-    }
-    var ringTime = (leaveAngle - joinAngle) / OMEGA;
-    var returnTime = g.wide ? 1.3 : 1.1;
-    var lead = 0.4; // seconds of ring on each side of the excursion, for the tangents
+  /* ---- The route of the three steps ------------------------------------------------------ */
 
-    var points = [];
-    function push(point, at) {
-      points.push({ x: point.x, y: point.y, scale: point.scale, at: at });
-    }
-    push(ringPoint(leaveAngle - OMEGA * lead), -lead);
-    push(ringPoint(leaveAngle), 0);
-    var clock = 0;
-    legs.forEach(function (leg) {
-      clock += leg.after;
-      push(leg, clock);
-    });
-    clock += returnTime;
-    push(ringPoint(joinAngle), clock);
-    push(ringPoint(joinAngle + OMEGA * lead), clock + lead);
+  (function initRoute() {
+    var route = byId('route');
+    var stops = route.querySelectorAll('.steps__item');
+    var READING_LINE = 0.62;   // the drone keeps to this share of the height of the window
+    var queued = false;
+    var reached = false;       // side by side: the flight has begun
 
-    return {
-      joinAngle: joinAngle,
-      ringTime: ringTime,
-      total: ringTime + clock,
-      points: points,
-      // Start the clock where the craft looks best standing still.
-      offset: ((POSE_ANGLE - joinAngle) % TAU + TAU) % TAU / OMEGA
-    };
-  }
-
-  function poseAt(time) {
-    var t = ((time + route.offset) % route.total + route.total) % route.total;
-    if (t <= route.ringTime) {
-      return ringPoint(route.joinAngle + OMEGA * t);
-    }
-    return splineAt(route.points, t - route.ringTime);
-  }
-
-  function setFront(front) {
-    if (front !== inFront) {
-      inFront = front;
-      flight.classList.toggle('is-front', front);
-    }
-  }
-
-  function measure() {
-    var box = flight.getBoundingClientRect();
-    var ring = orbit.getBoundingClientRect();      // box of the tilted ring; same centre
-    var copyBox = copy.getBoundingClientRect();
-    var stageBox = stage.getBoundingClientRect();
-    var phoneBox = phone.getBoundingClientRect();
-    var style = global.getComputedStyle(stage);
-    var tilt = (parseFloat(style.getPropertyValue('--orbit-tilt')) || 0) * Math.PI / 180;
-    var wide = stageBox.left >= copyBox.right - 1;
-    var size = Math.round(Math.min(150, Math.max(78, box.width * 0.105 + 34)));
-
-    var cx = ring.left + ring.width / 2 - box.left;
-    var reach = size * SIDE_SCALE / 2;             // half of the craft at the ends of the ring
-    // Between the two rings, pulled in where that would carry the craft out of
-    // the hero or, side by side, into the headline.
-    var radius = Math.min(orbit.offsetWidth / 2 * 0.915, Math.min(cx, box.width - cx) - reach - 4);
-    if (wide) {
-      var text = doc.createRange();
-      text.selectNodeContents(title);
-      radius = Math.min(radius, cx - (text.getBoundingClientRect().right - box.left) - reach - 20);
-    }
-    geometry = {
-      wide: wide,
-      cx: cx,
-      cy: ring.top + ring.height / 2 - box.top,
-      radius: radius,
-      squash: parseFloat(style.getPropertyValue('--orbit-squash')) || 0.3,
-      cos: Math.cos(tilt),
-      sin: Math.sin(tilt)
-    };
-    if (wide) {
-      // The band between the top of the hero and the first line of the copy
-      geometry.laneY = Math.max(size * 0.36, (copyBox.top - box.top) * 0.42);
-      geometry.laneLeft = copyBox.left - box.left + size * 0.62;
-      geometry.laneRight = stageBox.left - box.left - size * 0.2;
-    } else {
-      // The gap between the copy and the phone; a large craft keeps to its lower part
-      geometry.laneY = Math.max((copyBox.bottom + phoneBox.top) / 2 - 4, copyBox.bottom + size * 0.42 + 8) - box.top;
-      geometry.laneLeft = Math.max(size * 0.6, geometry.cx - geometry.radius * 0.8);
-      geometry.laneRight = Math.min(box.width - size * 0.6, geometry.cx + geometry.radius * 0.8);
-    }
-    route = buildRoute();
-    drone.setSize(size);
-    backdrop.setFocus(phoneBox.left + phoneBox.width / 2, Math.min(global.innerHeight * 0.62, phoneBox.top + phoneBox.height * 0.4 + global.pageYOffset));
-  }
-
-  function takeOff() {
-    airborne = true;
-    drone.set({ lights: 'blink', trail: 1, cone: 0.55, brightness: 1 });
-    drone.jumpTo(poseAt(0));
-    setFront(poseAt(0).front);
-    drone.patrol(function (t) {
-      setFront(poseAt(t - FOLLOW_LAG).front);
-      return poseAt(t);
-    }, { stiffness: 26, speed: 1200 });
-  }
-
-  // Out of sight: land where it is, which also frees the frame loop.
-  function land() {
-    airborne = false;
-    drone.park(drone.position());
-  }
-
-  var relayoutQueued = false;
-  function queueRelayout() {
-    if (relayoutQueued) {
-      return;
-    }
-    relayoutQueued = true;
-    global.requestAnimationFrame(function () {
-      relayoutQueued = false;
-      measure();
-      if (Strekoza.Motion.reduced) {
-        takeOff(); // re-pose the static frame
+    function update() {
+      queued = false;
+      var length = stops[stops.length - 1].offsetTop - stops[0].offsetTop;
+      var share = 1;
+      if (!Strekoza.Motion.reduced) {
+        if (sideBySide.matches) {
+          share = reached ? 1 : 0;
+        } else if (length > 0) {
+          var ahead = global.innerHeight * READING_LINE - route.getBoundingClientRect().top;
+          share = Math.min(1, Math.max(0, ahead / length));
+        }
       }
-    });
-  }
+      route.style.setProperty('--length', length + 'px');
+      route.style.setProperty('--p', share.toFixed(3));
+    }
 
-  measure();
-  takeOff();
-
-  global.addEventListener('resize', queueRelayout);
-  Strekoza.Motion.onChange(queueRelayout);
-  if (doc.fonts && doc.fonts.ready) {
-    doc.fonts.ready.then(queueRelayout);
-  }
-
-  if ('IntersectionObserver' in global) {
-    new global.IntersectionObserver(function (entries) {
-      var visible = entries[entries.length - 1].isIntersecting;
-      // Out of sight nothing in the hero animates; a frame that is not rendered
-      // gets no animation frames, so the demo rests too.
-      byId('hero').classList.toggle('is-resting', !visible);
-      byId('demo').classList.toggle('is-paused', !visible);
-      if (visible && !airborne) {
-        takeOff();
-      } else if (!visible && airborne) {
-        land();
+    function queue() {
+      if (!queued) {
+        queued = true;
+        global.requestAnimationFrame(update);
       }
-    }).observe(byId('hero'));
-  }
+    }
+
+    update();
+    global.addEventListener('scroll', function () {
+      if (!sideBySide.matches) {
+        queue();
+      }
+    }, { passive: true });
+    global.addEventListener('resize', function () {
+      updateNight();
+      queue();
+    });
+    if (doc.fonts && doc.fonts.ready) {
+      doc.fonts.ready.then(queue);
+    }
+    Strekoza.Motion.onChange(queue);
+    watch(route, 0.6, function (visible) {
+      reached = reached || visible;
+      queue();
+    });
+  })();
 })(window);

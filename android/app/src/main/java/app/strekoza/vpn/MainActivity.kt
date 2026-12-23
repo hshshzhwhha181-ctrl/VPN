@@ -2,9 +2,12 @@ package app.strekoza.vpn
 
 import android.annotation.SuppressLint
 import android.app.AlertDialog
+import android.app.StatusBarManager
 import android.content.ActivityNotFoundException
+import android.content.ComponentName
 import android.content.Intent
 import android.graphics.Color
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -41,8 +44,11 @@ import app.strekoza.vpn.core.Invite
 import app.strekoza.vpn.core.ServerRef
 import app.strekoza.vpn.core.VpnEngine
 import app.strekoza.vpn.core.VpnState
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 
 /**
@@ -204,6 +210,8 @@ class MainActivity : ComponentActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             setSupportMultipleWindows(false)
             setGeolocationEnabled(false)
+            // The page plays one muted loop behind its content, and nothing else.
+            mediaPlaybackRequiresUserGesture = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) safeBrowsingEnabled = false
         }
         web.setOnTouchListener { view, event ->
@@ -219,6 +227,7 @@ class MainActivity : ComponentActivity() {
     private inner class AppWebViewClient : WebViewClient() {
         private val assets = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this@MainActivity))
+            .addPathHandler("/appicon/", (application as StrekozaApp).controller.apps.iconHandler)
             .build()
 
         /**
@@ -261,13 +270,56 @@ class MainActivity : ComponentActivity() {
     /** Pushes the state to the page as the contract prescribes. */
     private fun pushState(state: VpnState) {
         if (!pageReady) return
-        // org.json escapes all text; U+2028/2029 are the only characters valid in JSON strings
-        // that older JavaScript engines reject inside a literal.
-        val json = state.toJson(BuildConfig.VERSION_NAME).toString()
-            .replace("\u2028", "\\u2028")
-            .replace("\u2029", "\\u2029")
+        val json = literal(state.toJson(BuildConfig.VERSION_NAME).toString())
         webView?.evaluateJavascript("window.__strekozaOnState && window.__strekozaOnState($json)", null)
     }
+
+    /**
+     * JSON as it can be put into a script. org.json escapes all text; U+2028/2029 are the only
+     * characters valid in JSON strings that older JavaScript engines reject inside a literal.
+     */
+    private fun literal(json: String): String = json.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
+
+    // ---- Applications past the VPN, quick settings tile -----------------------------------------
+
+    /** Hands the page the list of applications it asked for; see [WebBridge.requestApps]. */
+    fun sendApps() {
+        val controller = (application as StrekozaApp).controller
+        lifecycleScope.launch {
+            val json = try {
+                withContext(Dispatchers.IO) { controller.apps.list(controller.bypassApps.packages).toString() }
+            } catch (e: RuntimeException) {
+                // The system service is in trouble. An empty list would be a lie, and saving it would
+                // wipe the selection: the page says by itself that no answer has come.
+                if (e is CancellationException) throw e
+                Log.w(TAG, "The applications could not be listed", e)
+                return@launch
+            }
+            webView?.evaluateJavascript("window.__strekozaOnApps && window.__strekozaOnApps(${literal(json)})", null)
+        }
+    }
+
+    /** Opens the system's own question whether to add the tile to the quick settings panel. */
+    fun addTile() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val tile = ComponentName(this, VpnTileService::class.java)
+        val icon = Icon.createWithResource(this, R.drawable.ic_stat_drone)
+        try {
+            getSystemService(StatusBarManager::class.java).requestAddTileService(tile, getString(R.string.tile_label), icon, mainExecutor) { result ->
+                when (result) {
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_NOT_ADDED -> Unit // The user said no.
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED -> toast(R.string.tile_added)
+                    StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED -> toast(R.string.tile_already_added)
+                    else -> toast(R.string.tile_add_failed)
+                }
+            }
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "The system does not take the tile", e)
+            toast(R.string.tile_add_failed)
+        }
+    }
+
+    private fun toast(message: Int) = Toast.makeText(this, message, Toast.LENGTH_LONG).show()
 
     private fun showWebViewMissing(root: FrameLayout) {
         val padding = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 32f, resources.displayMetrics).toInt()

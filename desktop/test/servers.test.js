@@ -14,33 +14,65 @@ const B = 'https://b.example.com';
 const C = 'https://c.example.com';
 const D = 'https://d.example.com';
 
-/** A hand-driven clock plus a fetch whose answers are released by the test. */
+const settle = () => new Promise((resolve) => { setImmediate(resolve); });
+
+/** Requests and pings whose answers are released by the test. */
 function probeBench() {
-  const bench = { time: 1000, pending: new Map() };
-  bench.now = () => bench.time;
-  bench.fetchInfo = (url) => new Promise((resolve, reject) => { bench.pending.set(url, { resolve, reject }); });
-  bench.answer = async (url, afterMs, info = { name: url }) => {
-    bench.time = 1000 + afterMs;
-    bench.pending.get(url).resolve(info);
-    await new Promise((resolve) => { setImmediate(resolve); });
+  const bench = { requests: new Map(), pings: new Map(), seen: [] };
+  bench.options = {
+    fetchInfo: (url) => new Promise((resolve, reject) => { bench.requests.set(url, { resolve, reject }); }),
+    ping: (url, onSample) => new Promise((resolve) => { bench.pings.set(url, { onSample, resolve }); }),
+    onResult: (result) => bench.seen.push(result),
+  };
+  bench.answer = async (url) => {
+    bench.requests.get(url).resolve({ name: url });
+    await settle();
+  };
+  bench.measure = async (url, ...samples) => {
+    samples.forEach(bench.pings.get(url).onSample);
+    bench.pings.get(url).resolve();
+    await settle();
   };
   return bench;
 }
 
-test('probe: asks every server at once; latency is the time until the valid answer', async () => {
+test('probe: asks and pings every server at once; the latency is the ping, not the time of the answer', async () => {
   const bench = probeBench();
-  const running = probeServers({ urls: [A, B, C], fetchInfo: bench.fetchInfo, now: bench.now });
-  await Promise.resolve();
-  assert.deepEqual([...bench.pending.keys()], [A, B, C], 'all requests are out before any answer');
-  await bench.answer(B, 40);
-  await bench.answer(C, 95);
-  await bench.answer(A, 310);
+  const running = probeServers({ urls: [A, B, C], ...bench.options });
+  await settle();
+  assert.deepEqual([[...bench.requests.keys()], [...bench.pings.keys()]], [[A, B, C], [A, B, C]], 'all of it is out before any answer');
+  await bench.measure(B, 55, 40);
+  assert.deepEqual(bench.seen, [], 'a ping alone does not make a server usable');
+  await bench.answer(B);
+  assert.deepEqual(bench.seen, [{ url: B, ok: true, latencyMs: 40, info: { name: B }, error: null }], 'reported at once');
+  await bench.measure(A, 310);
+  await bench.answer(A);
+  await bench.measure(C, 95);
+  await bench.answer(C);
   const results = await running;
   assert.deepEqual(results.map(({ url, ok, latencyMs, error }) => [url, ok, latencyMs, error]), [
     [A, true, 310, null], [B, true, 40, null], [C, true, 95, null],
   ]);
-  assert.deepEqual(results[1].info, { name: B });
+  assert.deepEqual(bench.seen.map((result) => result.url), [B, A, C]);
   assert.deepEqual(rankByLatency(results).map((result) => result.url), [B, C, A]);
+});
+
+test('probe: an answer waits for the ping for a moment only, and then takes what is measured so far', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const bench = probeBench();
+  const running = probeServers({ urls: [A, B, C], ...bench.options, ping: (url, onSample) => {
+    if (url === C) throw new Error('sync failure');
+    return bench.options.ping(url, onSample);
+  } });
+  await settle();
+  bench.pings.get(A).onSample(120);
+  for (const url of [A, B, C]) await bench.answer(url);
+  assert.deepEqual(bench.seen.map((result) => [result.url, result.latencyMs]), [[C, null]]);
+  t.mock.timers.tick(300);
+  const results = await running;
+  assert.deepEqual(results.map((result) => [result.ok, result.latencyMs]), [[true, 120], [true, null], [true, null]]);
+  bench.pings.get(A).onSample(60);
+  assert.equal(results[0].latencyMs, 120, 'later samples change nothing');
 });
 
 test('probe: a failed, throwing or silent server is unreachable; the deadline is 4 s', async (t) => {
@@ -54,13 +86,14 @@ test('probe: a failed, throwing or silent server is unreachable; the deadline is
     return Promise.resolve({ name: 'ok' });
   };
   let settled = false;
-  const running = probeServers({ urls: [A, B, C, D], fetchInfo, now: () => 0 }).then((results) => {
+  const ping = async (_url, onSample) => onSample(20);
+  const running = probeServers({ urls: [A, B, C, D], fetchInfo, ping }).then((results) => {
     settled = true;
     return results;
   });
-  await new Promise((resolve) => { setImmediate(resolve); });
+  await settle();
   t.mock.timers.tick(3999);
-  await new Promise((resolve) => { setImmediate(resolve); });
+  await settle();
   assert.equal(settled, false, 'waits for the silent server until the deadline');
   t.mock.timers.tick(1);
   const results = await running;
@@ -68,26 +101,27 @@ test('probe: a failed, throwing or silent server is unreachable; the deadline is
   assert.equal(results[0].error, refused);
   assert.equal(results[1].error.message, 'sync failure');
   assert.equal(results[2].error.code, 'timeout');
-  assert.deepEqual(results.slice(0, 3).map((result) => [result.latencyMs, result.info]), [[null, null], [null, null], [null, null]]);
+  assert.deepEqual(results.slice(0, 3).map((result) => [result.latencyMs, result.info]), [[null, null], [null, null], [null, null]], 'whatever the ping said');
   assert.deepEqual(rankByLatency(results).map((result) => result.url), [D]);
 });
 
 test('probe: an answer after the deadline does not count', async (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let release;
-  const fetchInfo = () => new Promise((resolve) => { release = resolve; });
-  const running = probeServers({ urls: [A], fetchInfo, now: () => 0, timeoutMs: 100 });
-  await new Promise((resolve) => { setImmediate(resolve); });
+  const bench = probeBench();
+  const running = probeServers({ urls: [A], ...bench.options, timeoutMs: 100 });
+  await settle();
   t.mock.timers.tick(100);
-  release({ name: 'late' });
+  await bench.answer(A);
   const [result] = await running;
   assert.deepEqual([result.ok, result.error.code], [false, 'timeout']);
+  assert.equal(bench.seen.length, 1);
 });
 
-test('ranking: fastest first, ties in the order given, unreachable ones left out', () => {
-  const result = (url, latencyMs) => ({ url, ok: latencyMs !== null, latencyMs });
+test('ranking: nearest first, ties in the order given, unmeasured ones last, unreachable ones left out', () => {
+  const result = (url, latencyMs, ok = latencyMs !== null) => ({ url, ok, latencyMs });
   assert.deepEqual(rankByLatency([result(A, 80), result(B, null), result(C, 20), result(D, 80)]).map((r) => r.url), [C, A, D]);
   assert.deepEqual(rankByLatency([result(A, 0), result(B, 0), result(C, 0)]).map((r) => r.url), [A, B, C]);
+  assert.deepEqual(rankByLatency([result(A, null, true), result(B, 900), result(C, null, true)]).map((r) => r.url), [B, A, C]);
   assert.deepEqual(rankByLatency([result(A, null)]), []);
   assert.deepEqual(rankByLatency([]), []);
 });

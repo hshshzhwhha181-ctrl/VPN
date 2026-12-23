@@ -89,6 +89,9 @@ function fakeServer(url, index) {
  *   dnsAnswers  does the DNS server the poke is addressed to answer
  *   pokeSent    is the poke routed into the tunnel
  *   apiInside   can the server's API be reached through its own tunnel
+ *   sites       what the sites say that are asked when no server answers
+ *   type        what kind of network it is
+ *   roundTrip   of the live ping, through the tunnel; null = no answer
  */
 function harness(t, { installed = true, handshakeKnown = true, servers = [SERVER_URL], buildConfig = { serverUrls: servers }, ...controllerOptions } = {}) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: START_TIME });
@@ -105,6 +108,11 @@ function harness(t, { installed = true, handshakeKnown = true, servers = [SERVER
     dnsAnswers: true,
     pokeSent: true,
     apiInside: true,
+    sites: 'internet',
+    siteChecks: [],
+    type: null,
+    roundTrip: 7,
+    pings: [],
     get works() { return net.up && net.reach; },
     /** The cable is pulled / the Wi-Fi is gone (or back). */
     plug(up) {
@@ -129,7 +137,7 @@ function harness(t, { installed = true, handshakeKnown = true, servers = [SERVER
   };
   const pokeTunnel = async ({ targets, tunnelAddresses, onAnswer }) => {
     const server = serverOf(driver.config);
-    assert.deepEqual([...targets].sort(), ['1.0.0.1', '1.1.1.1']);
+    assert.deepEqual([...targets].sort(), dnsOf(driver.config).sort());
     assert.deepEqual(tunnelAddresses, [server.address.split('/')[0], 'fd66:6666:6666::7']);
     if (!net.pokeSent || !driver.running) return false;
     server.pokes.push(Date.now());
@@ -141,6 +149,29 @@ function harness(t, { installed = true, handshakeKnown = true, servers = [SERVER
     // With no DNS answer, a living server acknowledges the data after 10 s with a keepalive.
     else setTimeout(() => { if (responds()) transfer('rx', 0, 44); }, 10000);
     return true;
+  };
+  /** The direct way to a server; the tunnel takes all traffic, so it is closed while that is up. */
+  const pingServer = async ({ url, avoid, onSample }) => {
+    assert.ok(Array.isArray(avoid));
+    const { latency } = fleet(url);
+    if (driver.running || !net.works || latency === null) return null;
+    onSample(latency);
+    return latency;
+  };
+  const pingTunnel = async ({ target, tunnelAddresses }) => {
+    assert.equal(target, dnsOf(driver.config)[0]);
+    assert.deepEqual(tunnelAddresses, [serverOf(driver.config).address.split('/')[0], 'fd66:6666:6666::7']);
+    net.pings.push(Date.now());
+    transfer('tx', 60, 108);
+    if (!responds()) await sleep(3000);
+    if (!responds() || net.roundTrip === null) return null;
+    transfer('rx', 60, 108);
+    return net.roundTrip;
+  };
+  const checkSites = async () => {
+    net.siteChecks.push(Date.now());
+    assert.equal(driver.running, false, 'outside the tunnel');
+    return net.works ? net.sites : 'offline';
   };
   /** Which server's config each "up" started. */
   const ups = [];
@@ -207,7 +238,11 @@ function harness(t, { installed = true, handshakeKnown = true, servers = [SERVER
       deviceName: 'test-pc',
       random: () => 1,
       hasNetwork: () => net.up,
+      networkType: () => net.type,
       pokeTunnel,
+      pingServer,
+      pingTunnel,
+      checkSites,
       ...controllerOptions,
       ...overrides,
     });
@@ -221,6 +256,8 @@ function harness(t, { installed = true, handshakeKnown = true, servers = [SERVER
   return { ...make(), driver, net, ups, clients, fleet, server: fleet(servers[0] ?? SERVER_URL), dir, restart: make, stored: () => createStore({ dir }).load() };
 }
 
+/** The resolvers in a rendered config. */
+const dnsOf = (config) => /^DNS = (.*)$/m.exec(config)[1].split(', ');
 const count = (calls, name) => calls.filter((call) => call === name).length;
 const serverStatuses = (controller) => Object.fromEntries(controller.getState().servers.map((server) => [server.url, server.status]));
 
@@ -250,10 +287,19 @@ test('first launch: enrolls, runs the one-time setup and connects by itself', as
     rxBytes: state.rxBytes,
     txBytes: state.txBytes,
     lastHandshake: START_TIME,
+    pingMs: null,
+    pingAt: null,
+    testing: false,
     server: { url: SERVER_URL, name: 'Стрекоза vpn', location: 'Амстердам', endpoint: 'vpn.example.com:51820' },
-    servers: [{ url: SERVER_URL, name: 'Стрекоза vpn', location: 'Амстердам', latencyMs: 0, status: 'active' }],
+    servers: [{ url: SERVER_URL, name: 'Стрекоза vpn', location: 'Амстердам', latencyMs: 0, status: 'active', latencyAt: START_TIME }],
     serverMode: 'auto',
+    step: null,
     assignedIp: '10.66.0.7',
+    networkType: null,
+    features: ['adblock'],
+    adblock: false,
+    bypassApps: null,
+    bypassRoute: false,
     appVersion: '1.0.0',
     platform: 'linux',
   });
@@ -519,7 +565,7 @@ test('a tunnel that is already up is adopted, even with auto-connect off', async
   // The probes a normal launch starts with still happen, for the server list.
   await flush();
   assert.equal(second.controller.getState().servers[0].status, 'active');
-  assert.equal(second.controller.getState().servers[0].latencyMs, 0);
+  assert.equal(second.controller.getState().servers[0].latencyMs, 7, 'by the way through its tunnel');
   assert.deepEqual(h.driver.calls, ['up']);
 });
 
@@ -776,9 +822,9 @@ test('auto: probes every server at once and connects to the fastest', async (t) 
   assert.deepEqual(state.server, { url: B, name: 'Стрекоза b', location: 'Амстердам', endpoint: 'b.example.com:51820' });
   assert.equal(state.assignedIp, '10.66.1.7');
   assert.deepEqual(state.servers, [
-    { url: A, name: 'Стрекоза a', location: 'Амстердам', latencyMs: 300, status: 'available' },
-    { url: B, name: 'Стрекоза b', location: 'Амстердам', latencyMs: 50, status: 'active' },
-    { url: C, name: 'Стрекоза c', location: 'Амстердам', latencyMs: 120, status: 'available' },
+    { url: A, name: 'Стрекоза a', location: 'Амстердам', latencyMs: 300, status: 'available', latencyAt: START_TIME + 300 },
+    { url: B, name: 'Стрекоза b', location: 'Амстердам', latencyMs: 50, status: 'active', latencyAt: START_TIME + 50 },
+    { url: C, name: 'Стрекоза c', location: 'Амстердам', latencyMs: 120, status: 'available', latencyAt: START_TIME + 120 },
   ]);
   assert.deepEqual(h.ups, [B]);
   assert.deepEqual([A, B, C].map((url) => h.fleet(url).enrolls.length), [0, 1, 0], 'only the chosen server is enrolled with');
@@ -1486,7 +1532,7 @@ test('nobody can be reached although there is an interface: nobody is blamed, th
   await advance(t, 31000 + 7000);
   let state = h.controller.getState();
   assert.equal(state.status, 'error');
-  assert.deepEqual([state.error.code, state.error.retrying], ['all_servers_down', true]);
+  assert.deepEqual([state.error.code, state.error.retrying], ['offline', true]);
   assert.equal(h.driver.running, false, 'not left up: this may also be a login page the user has to get to');
   assert.deepEqual(serverStatuses(h.controller), { [A]: 'down', [B]: 'down' });
 
@@ -1861,7 +1907,38 @@ test('learned servers: one that is no longer advertised is forgotten, unless it 
   assert.equal(h.controller.getState().server.url, C);
 });
 
-test('refreshServers: measures every server again for the list and never switches', async (t) => {
+// ---- pings --------------------------------------------------------------------------
+
+test('testServers: measures every server again, shows each result as it comes and never connects', async (t) => {
+  const h = harness(t, { servers: [A, B, C] });
+  await h.controller.setAutoConnect(false);
+  await h.controller.start();
+  assert.deepEqual(h.controller.getState().servers.map((server) => [server.latencyMs, server.status]), [[null, 'unknown'], [null, 'unknown'], [null, 'unknown']]);
+  h.fleet(A).latency = 200;
+  h.fleet(B).latency = 20;
+  h.fleet(C).infoError = new EnrollError('network');
+
+  const seen = [];
+  h.controller.onState((state) => seen.push([state.testing, ...state.servers.map((server) => server.latencyMs)]));
+  const test1 = h.controller.testServers();
+  assert.equal(h.controller.getState().testing, true);
+  assert.equal(h.controller.testServers(), test1, 'one round at a time');
+  assert.equal(h.controller.refreshServers(), test1, 'the old name does the same');
+  await until(t, test1, { step: 10 });
+  assert.deepEqual(seen, [
+    [true, null, null, null],
+    [true, null, null, null], // C is known to be down
+    [true, null, 20, null],
+    [true, 200, 20, null],
+    [false, 200, 20, null],
+  ]);
+  assert.deepEqual(serverStatuses(h.controller), { [A]: 'available', [B]: 'available', [C]: 'down' });
+  assert.deepEqual([h.fleet(A).infos.length, h.fleet(B).infos.length], [1, 1]);
+  assert.equal(h.controller.getState().status, 'disconnected');
+  assert.equal(count(h.driver.calls, 'up'), 0);
+});
+
+test('testServers while connected: the server in use by its live ping, the others keep their last figure', async (t) => {
   const h = harness(t, { servers: [A, B, C] });
   h.fleet(B).latency = 80;
   h.fleet(C).infoError = new EnrollError('network');
@@ -1870,20 +1947,476 @@ test('refreshServers: measures every server again for the list and never switche
   assert.deepEqual(h.controller.getState().servers.map((server) => [server.latencyMs, server.status]), [[0, 'active'], [80, 'available'], [null, 'down']]);
   h.driver.calls.length = 0;
 
-  h.fleet(A).latency = 200;
+  // Requests to the others go through the tunnel now, which tells whether they answer, but not how far they are.
   h.fleet(B).latency = 20;
   h.fleet(C).infoError = null;
   h.fleet(C).latency = 40;
-  const seen = [];
-  h.controller.onState((state) => seen.push(state.servers.map((server) => server.latencyMs)));
-  await until(t, h.controller.refreshServers(), { step: 10 });
+  h.net.roundTrip = 95;
+  await until(t, h.controller.testServers(), { step: 10 });
   const state = h.controller.getState();
-  assert.deepEqual(state.servers.map((server) => server.latencyMs), [200, 20, 40]);
-  assert.deepEqual(seen.at(-1), [200, 20, 40], 'the new list is pushed to the UI');
-  assert.deepEqual([state.status, state.server.url], ['connected', A], 'a faster server is no reason to leave a working one');
-  assert.deepEqual(h.driver.calls, []);
+  assert.deepEqual(state.servers.map((server) => server.latencyMs), [95, 80, null]);
+  assert.equal(h.net.pings.length, 3, 'the best of three');
   // C failed moments ago and has answered since: the list shows what the new check found.
   assert.deepEqual(state.servers.map((server) => server.status), ['active', 'available', 'available']);
+  assert.deepEqual([state.status, state.server.url], ['connected', A], 'a better figure elsewhere is no reason to leave a working server');
+  assert.deepEqual(h.driver.calls, []);
+  assert.deepEqual([state.pingMs, state.pingAt], [null, null], 'a test is not the live ping');
+
+  h.net.roundTrip = null;
+  await until(t, h.controller.testServers(), { step: 10 });
+  assert.equal(h.controller.getState().servers[0].latencyMs, 95, 'nothing measured, nothing changed');
+});
+
+test('testServers: an answer that never came because the tunnel was started meanwhile is not held against the server', async (t) => {
+  const h = harness(t, { servers: [A, B] });
+  await h.controller.setAutoConnect(false);
+  await h.controller.start();
+  await h.controller.testServers();
+  assert.deepEqual(serverStatuses(h.controller), { [A]: 'available', [B]: 'available' });
+
+  h.fleet(B).latency = null; // the next request to it is never answered
+  const round = h.controller.testServers();
+  await flush();
+  h.fleet(B).latency = 5;
+  await until(t, h.controller.connect(), { step: 5 });
+  assert.equal(h.controller.getState().status, 'connected');
+  await until(t, round);
+  assert.deepEqual(serverStatuses(h.controller), { [A]: 'active', [B]: 'available' });
+  assert.equal(h.controller.getState().testing, false);
+});
+
+test('testServers: nothing to do without a server; servers without a figure are tried last', async (t) => {
+  const empty = harness(t, { servers: [], buildConfig: {} });
+  await empty.controller.start();
+  await empty.controller.testServers();
+  assert.deepEqual([empty.controller.getState().status, empty.controller.getState().testing], ['setup', false]);
+  t.mock.timers.reset();
+
+  const pingServer = async ({ url, onSample }) => { if (url === B) onSample(300); };
+  const h = harness(t, { servers: [A, B], pingServer });
+  await until(t, h.controller.start());
+  assert.equal(h.controller.getState().server.url, B);
+  assert.deepEqual(h.controller.getState().servers.map((server) => server.latencyMs), [null, 300]);
+});
+
+test('live ping: a sample every 2 s while connected and on screen, none otherwise', async (t) => {
+  const h = harness(t);
+  const live = () => {
+    const { pingMs, pingAt } = h.controller.getState();
+    return [pingMs, pingAt === null ? null : pingAt - START_TIME];
+  };
+  await h.controller.start();
+  await advance(t, 10000);
+  assert.deepEqual(live(), [null, null]);
+  assert.equal(h.net.pings.length, 0, 'nobody is looking');
+
+  h.controller.setVisible(true);
+  h.controller.setVisible(true);
+  await flush();
+  assert.deepEqual(live(), [7, 10000], 'the first one comes at once');
+  h.net.roundTrip = 9;
+  await advance(t, 6000);
+  assert.deepEqual(live(), [9, 16000]);
+  assert.deepEqual(h.net.pings.map((at) => at - START_TIME), [10000, 12000, 14000, 16000]);
+
+  h.controller.setVisible(false);
+  assert.deepEqual(live(), [null, null], 'an old figure is not shown when the window comes back');
+  await advance(t, 10000);
+  assert.equal(h.net.pings.length, 4);
+
+  h.controller.setVisible(true);
+  await flush();
+  assert.equal(h.net.pings.length, 5);
+  await h.controller.disconnect();
+  assert.deepEqual(live(), [null, null]);
+  await advance(t, 10000);
+  assert.equal(h.net.pings.length, 5);
+
+  await h.controller.connect();
+  await flush();
+  assert.equal(h.net.pings.length, 6, 'and goes on with the next connection');
+  assert.equal(live()[0], 9);
+});
+
+test('live ping: no answer is a sample without a figure; the next one waits for it', async (t) => {
+  const h = await connectedPair(t);
+  h.controller.setVisible(true);
+  await advance(t, 2000);
+  assert.equal(h.controller.getState().pingMs, 7);
+  h.net.pings.length = 0;
+  const answered = h.controller.getState().pingAt;
+  h.a.peer = false;
+  await advance(t, 1750);
+  assert.equal(h.net.pings.length, 0);
+  await advance(t, 1250);
+  assert.equal(h.net.pings.length, 1, 'still waiting');
+  assert.equal(h.controller.getState().pingMs, 7);
+  await advance(t, 3000);
+  const { status, pingMs, pingAt } = h.controller.getState();
+  assert.deepEqual([status, pingMs], ['connected', null]);
+  assert.equal(pingAt - answered, 5000);
+  assert.equal(h.net.pings.length, 2);
+  h.a.peer = true;
+  await advance(t, 6000);
+  assert.equal(h.controller.getState().pingMs, 7);
+  assertUntouched(h);
+});
+
+test('live ping: it is traffic like any other, so a dead server is noticed as quickly as with a user at work', async (t) => {
+  const h = await connectedPair(t);
+  h.driver.traffic = false;
+  h.controller.setVisible(true);
+  await advance(t, 120000);
+  assertUntouched(h);
+  kill(h.a);
+  await advance(t, 40000);
+  assert.deepEqual([h.controller.getState().status, h.controller.getState().server.url], ['connected', B]);
+  assert.equal(h.controller.getState().pingMs, 7);
+});
+
+for (const dnsAnswers of [true, false]) {
+  test(`live ping: a DNS server that takes no TCP connections (${dnsAnswers ? 'but answers queries' : 'nor answers queries'}) is no reason to restart anything`, async (t) => {
+    const h = await connectedPair(t);
+    h.driver.traffic = false;
+    h.net.dnsAnswers = dnsAnswers;
+    h.net.roundTrip = null;
+    h.controller.setVisible(true);
+    await advance(t, 10 * 60000, 500);
+    assertUntouched(h);
+    assert.equal(h.controller.getState().pingMs, null);
+    assert.ok(h.net.pings.length >= 200);
+  });
+}
+
+// ---- ad blocking ----------------------------------------------------------------------
+
+const PLAIN_DNS = ['1.1.1.1', '1.0.0.1'];
+const FILTER_DNS = ['94.140.14.14', '94.140.15.15'];
+
+test('ad blocking: a running tunnel is restarted at once on the same server, with the same enrollment', async (t) => {
+  const h = await connectedPair(t);
+  assert.deepEqual([h.controller.getState().adblock, dnsOf(h.driver.config)], [false, PLAIN_DNS]);
+  const before = h.driver.config;
+  const probes = h.b.infos.length;
+
+  await h.controller.setAdblock(true);
+  let state = h.controller.getState();
+  assert.deepEqual([state.status, state.server.url, state.adblock], ['connected', A, true]);
+  assert.deepEqual(dnsOf(h.driver.config), FILTER_DNS);
+  assert.equal(h.driver.config.replace(/^DNS = .*$/m, ''), before.replace(/^DNS = .*$/m, ''), 'nothing else changed');
+  assert.deepEqual(h.statuses, ['connected', 'connecting', 'connected']);
+  assert.deepEqual(h.ups, [A]);
+  assert.deepEqual([h.a.enrolls.length, h.b.infos.length], [1, probes], 'nobody was asked for anything');
+  assert.equal(h.stored().adblock, true);
+
+  // The checks of the tunnel go to the resolvers it has now (asserted by the harness).
+  h.driver.traffic = false;
+  h.a.pokes.length = 0;
+  await advance(t, 130000);
+  assert.equal(h.a.pokes.length, 2);
+  h.controller.setVisible(true);
+  await flush();
+  assert.equal(h.controller.getState().pingMs, 7);
+
+  h.driver.calls.length = 0;
+  await h.controller.setAdblock(true);
+  assert.deepEqual(h.driver.calls, [], 'it is on already');
+  await h.controller.setAdblock(false);
+  state = h.controller.getState();
+  assert.deepEqual([state.status, state.adblock, h.driver.config], ['connected', false, before]);
+});
+
+test('ad blocking: chosen while disconnected it does not connect, and holds for every later connection', async (t) => {
+  const h = harness(t, { servers: [A, B] });
+  await h.controller.setAutoConnect(false);
+  await h.controller.start();
+  await h.controller.setAdblock(true);
+  assert.deepEqual(h.statuses, ['disconnected']);
+  assert.equal(count(h.driver.calls, 'up'), 0);
+  await h.controller.connect();
+  assert.deepEqual(dnsOf(h.driver.config), FILTER_DNS);
+  await h.controller.selectServer(B);
+  assert.deepEqual([h.controller.getState().server.url, dnsOf(h.driver.config)], [B, FILTER_DNS]);
+  h.controller.stop();
+
+  // The app is closed, the tunnel stays up: the next run takes it over as it is.
+  h.driver.calls.length = 0;
+  const second = h.restart();
+  await second.controller.start();
+  assert.deepEqual([second.controller.getState().status, second.controller.getState().adblock], ['connected', true]);
+  assert.equal(count(h.driver.calls, 'writeConfig'), 0);
+});
+
+test('ad blocking: chosen while the first handshake is awaited, the connection comes up with it', async (t) => {
+  const h = harness(t, { servers: [A, B] });
+  h.fleet(A).peer = false;
+  const connecting = h.controller.start();
+  await advance(t, 2000);
+  assert.deepEqual([h.controller.getState().status, h.ups], ['connecting', [A]]);
+  const toggled = h.controller.setAdblock(true);
+  h.fleet(A).peer = true;
+  await until(t, toggled);
+  await until(t, connecting);
+  assert.deepEqual([h.controller.getState().status, h.controller.getState().server.url], ['connected', A]);
+  assert.deepEqual(dnsOf(h.driver.config), FILTER_DNS);
+  assert.deepEqual(h.ups, [A, A]);
+  assert.equal(h.fleet(A).enrolls.length, 1);
+});
+
+test('ad blocking: a server that does not come back after the restart is handled like any other failure', async (t) => {
+  const h = await connectedPair(t);
+  kill(h.a);
+  await until(t, h.controller.setAdblock(true));
+  assert.deepEqual([h.controller.getState().status, h.controller.getState().server.url], ['connected', B]);
+  assert.deepEqual(dnsOf(h.driver.config), FILTER_DNS);
+});
+
+// ---- why does no server answer --------------------------------------------------------
+
+/** A client that cannot reach any of its servers, on a machine whose network is up. */
+function shutOut(t, options = {}) {
+  const h = harness(t, { servers: [A, B], ...options });
+  for (const url of options.servers ?? [A, B]) h.fleet(url).infoError = new EnrollError('timeout');
+  h.net.sites = 'whitelist';
+  return { ...h, error: () => h.controller.getState().error };
+}
+
+test('white list: no server answers, big Russian sites do', async (t) => {
+  const h = shutOut(t);
+  await h.controller.start();
+  assert.equal(h.controller.getState().status, 'error');
+  assert.deepEqual(h.error(), { code: 'whitelist', message: 'Сеть пропускает только избранные сайты. Наши серверы недоступны.', retrying: true });
+  assert.equal(h.controller.getState().bypassRoute, false);
+
+  await advance(t, 5000);
+  assert.equal(h.error().code, 'whitelist');
+  assert.equal(h.fleet(A).infos.length, 2, 'the client keeps trying');
+
+  // The operator lifts it: connected without a hand on the button.
+  h.fleet(A).infoError = null;
+  await advance(t, 10000);
+  assert.deepEqual([h.controller.getState().status, h.error()], ['connected', null]);
+});
+
+test('white list: a mobile network is named as such', async (t) => {
+  const h = shutOut(t);
+  h.net.type = 'cellular';
+  await h.controller.start();
+  assert.deepEqual(h.error(), {
+    code: 'whitelist', message: 'Мобильный оператор сейчас пропускает только избранные российские сайты. Наши серверы недоступны.', retrying: true,
+  });
+  assert.equal(h.controller.getState().networkType, 'cellular');
+});
+
+test('white list switched on while connected: found out after the usual check of the tunnel', async (t) => {
+  const h = await connectedPair(t);
+  kill(h.a);
+  kill(h.b);
+  h.net.sites = 'whitelist';
+  await advance(t, 45000);
+  const { status, error, servers } = h.controller.getState();
+  assert.deepEqual([status, error.code, error.retrying], ['error', 'whitelist', true]);
+  assert.deepEqual(servers.map((server) => server.status), ['down', 'down']);
+  h.a.peer = true;
+  h.a.latency = 0;
+  h.a.enrollError = null;
+  await advance(t, 60000);
+  assert.deepEqual([h.controller.getState().status, h.controller.getState().server.url], ['connected', A]);
+});
+
+test('nobody answers at all: "no internet"', async (t) => {
+  const h = shutOut(t);
+  h.net.sites = 'offline';
+  await h.controller.start();
+  assert.deepEqual(h.error(), { code: 'offline', message: 'Нет интернета. Проверьте Wi-Fi или мобильную сеть.', retrying: true });
+  assert.equal(h.net.siteChecks.length, 1);
+  h.controller.stop();
+  t.mock.timers.reset();
+
+  const unplugged = shutOut(t);
+  unplugged.net.plug(false);
+  await unplugged.controller.start();
+  assert.equal(unplugged.error().code, 'offline');
+  assert.equal(unplugged.net.siteChecks.length, 0, 'without a network there is nothing to ask');
+});
+
+test('the sites are asked once a minute at the most, however often the user tries', async (t) => {
+  const h = shutOut(t);
+  await h.controller.start();
+  for (let i = 0; i < 5; i += 1) {
+    await h.controller.disconnect();
+    await h.controller.connect();
+    assert.equal(h.error().code, 'whitelist', 'the last answer stands');
+  }
+  assert.equal(h.net.siteChecks.length, 1);
+  await advance(t, 600000);
+  const pauses = h.net.siteChecks.slice(1).map((at, i) => at - h.net.siteChecks[i]);
+  assert.ok(pauses.length >= 5);
+  assert.ok(pauses.every((ms) => ms >= 60000), pauses.join(' '));
+});
+
+test('on another network the old answer is forgotten, not repeated', async (t) => {
+  const h = shutOut(t);
+  await h.controller.start();
+  assert.equal(h.error().code, 'whitelist');
+  h.controller.kick();
+  await flush();
+  assert.deepEqual([h.error().code, h.net.siteChecks.length], ['all_servers_down', 1], 'not known yet');
+  h.net.sites = 'offline';
+  await advance(t, 80000);
+  assert.deepEqual([h.error().code, h.net.siteChecks.length], ['offline', 2]);
+});
+
+test('the internet works: the servers are down, and nobody else is blamed', async (t) => {
+  const h = shutOut(t);
+  h.net.sites = 'internet';
+  await h.controller.start();
+  assert.deepEqual([h.error().code, h.error().retrying], ['all_servers_down', true]);
+  h.controller.stop();
+  t.mock.timers.reset();
+
+  const single = shutOut(t, { servers: [A] });
+  single.net.sites = 'internet';
+  await single.controller.start();
+  assert.equal(single.error().code, 'timeout', 'a single server is reported as what it is');
+});
+
+test('the sites are asked only when nothing at all was heard from the servers', async (t) => {
+  for (const answer of [new EnrollError('internal', { status: 502 }), new EnrollError('tls'), new EnrollError('unsupported_server')]) {
+    const h = shutOut(t);
+    h.fleet(A).infoError = answer;
+    await h.controller.start();
+    assert.deepEqual([h.error().code, h.net.siteChecks.length], ['all_servers_down', 0], answer.code);
+    h.controller.stop();
+    t.mock.timers.reset();
+  }
+  // The API answers, only the tunnel does not come up.
+  const h = shutOut(t);
+  h.fleet(A).infoError = null;
+  h.fleet(A).peer = false;
+  await until(t, h.controller.start());
+  assert.deepEqual([h.error().code, h.net.siteChecks.length], ['all_servers_down', 0]);
+});
+
+test('manual: a white list is found out for the chosen server alone as well', async (t) => {
+  const h = shutOut(t);
+  await h.controller.setAutoConnect(false);
+  await h.controller.start();
+  await h.controller.selectServer(B);
+  h.fleet(B).enrollError = new EnrollError('timeout');
+  await until(t, h.controller.connect());
+  assert.deepEqual([h.error().code, h.error().retrying], ['whitelist', true]);
+  assert.equal(h.fleet(A).infos.length, 0);
+});
+
+/** Every (status, step) or error code the page got to see, without repetitions. */
+function seen(controller, what) {
+  const all = [];
+  const look = (state) => {
+    const now = what(state);
+    if (JSON.stringify(all.at(-1)) !== JSON.stringify(now)) all.push(now);
+  };
+  controller.onState(look);
+  return all;
+}
+
+test('the step shown is the one that is running', async (t) => {
+  const h = harness(t, { servers: [A, B] });
+  h.fleet(A).latency = 200;
+  h.fleet(B).latency = 100;
+  const steps = seen(h.controller, ({ status, step }) => [status, step]);
+  await until(t, h.controller.start(), { step: 50 });
+  const running = steps.filter(([, step]) => step !== null);
+  assert.deepEqual(running, [['connecting', 'servers'], ['connecting', 'key'], ['connecting', 'handshake']]);
+  assert.deepEqual(steps.at(-1), ['connected', null]);
+});
+
+test('a figure that is only kept keeps its time', async (t) => {
+  const h = await connectedPair(t);
+  const entry = (url) => h.controller.getState().servers.find((server) => server.url === url);
+  const before = entry(B);
+  assert.equal(typeof before.latencyAt, 'number');
+  await advance(t, 60000);
+  // Under the tunnel of A the way to B cannot be measured, only that it answers.
+  await until(t, h.controller.testServers(), { step: 10 });
+  assert.deepEqual([entry(B).latencyMs, entry(B).latencyAt], [before.latencyMs, before.latencyAt]);
+  h.b.infoError = new EnrollError('timeout');
+  await until(t, h.controller.testServers(), { step: 10 });
+  assert.equal(entry(B).latencyMs, null);
+  assert.ok(entry(B).latencyAt > before.latencyAt, 'silence is a finding of its own');
+});
+
+/** All servers have been used from here before, so each of their tunnels is worth a try. */
+async function enrolledEverywhere(t, servers) {
+  const h = harness(t, { servers });
+  for (const url of servers) {
+    for (const other of servers) h.fleet(other).latency = other === url ? 10 : 500;
+    await until(t, h.controller.connect(), { step: 50 });
+    assert.equal(h.controller.getState().server.url, url);
+    await h.controller.disconnect();
+  }
+  h.ups.length = 0;
+  h.net.siteChecks.length = 0;
+  for (const url of servers) kill(h.fleet(url));
+  h.net.sites = 'whitelist';
+  return h;
+}
+
+for (const servers of [[A], [A, B, C]]) {
+  test(`white list with ${servers.length} known server(s): explained within 8 s, tried to the end`, async (t) => {
+    const h = await enrolledEverywhere(t, servers);
+    const shown = seen(h.controller, ({ status, error }) => error?.code ?? status);
+    const connecting = h.controller.connect();
+    await advance(t, 8000);
+    const { status, error } = h.controller.getState();
+    assert.deepEqual([status, error?.code, error?.retrying], ['error', 'whitelist', true]);
+    await until(t, connecting);
+    assert.deepEqual([...h.ups].sort(), servers, 'every tunnel was tried behind the explanation');
+    assert.equal(shown.filter((what) => what === 'connecting').length, 1, shown.join(' '));
+    assert.equal(h.net.siteChecks.length, 1);
+    for (const url of servers) Object.assign(h.fleet(url), { latency: 0, peer: true, enrollError: null });
+    await advance(t, 90000);
+    assert.deepEqual([h.controller.getState().status, h.controller.getState().error], ['connected', null]);
+  });
+}
+
+test('only the web ports are blocked: the tunnel comes up, and nothing is explained', async (t) => {
+  const h = await enrolledEverywhere(t, [A, B]);
+  for (const url of [A, B]) h.fleet(url).peer = true;
+  const shown = seen(h.controller, ({ status, error }) => error?.code ?? status);
+  await until(t, h.controller.connect());
+  await advance(t, 20000);
+  assert.deepEqual([...new Set(shown)], ['connecting', 'connected']);
+  assert.equal(h.ups.length, 1);
+});
+
+test('an explanation is taken back when the network changes, and disconnect ends everything behind it', async (t) => {
+  const h = await enrolledEverywhere(t, [A, B, C]);
+  void h.controller.connect();
+  await advance(t, 8000);
+  assert.equal(h.controller.getState().error?.code, 'whitelist');
+  h.controller.kick();
+  await flush();
+  assert.deepEqual([h.controller.getState().status, h.controller.getState().error], ['connecting', null]);
+
+  await h.controller.disconnect();
+  const ups = h.ups.length;
+  await advance(t, 120000);
+  assert.deepEqual([h.controller.getState().status, h.controller.getState().error, h.ups.length], ['disconnected', null, ups]);
+});
+
+test('disconnect while the sites are being asked sticks', async (t) => {
+  let release;
+  const h = shutOut(t, { checkSites: () => new Promise((resolve) => { release = resolve; }) });
+  const starting = h.controller.start();
+  await flush();
+  assert.equal(h.controller.getState().status, 'connecting', 'no guess is shown meanwhile');
+  await h.controller.disconnect();
+  release('whitelist');
+  await starting;
+  await advance(t, 60000);
+  assert.deepEqual([h.controller.getState().status, h.error()], ['disconnected', null]);
+  assert.equal(h.fleet(A).infos.length, 1);
 });
 
 test('a user-initiated disconnect sticks through everything that would otherwise reconnect', async (t) => {

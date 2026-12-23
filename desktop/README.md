@@ -11,7 +11,7 @@ is not connected to.
 
 ```sh
 npm install
-npm test                 # node:test, no network beyond 127.0.0.1:18200-18201
+npm test                 # node:test, no network beyond 127.0.0.1
                          # (the PowerShell syntax check runs when pwsh is on PATH or in STREKOZA_PWSH)
 npm run lint
 npm start                # development run, loads ../web/app/index.html
@@ -65,8 +65,10 @@ Running as root (containers) needs `--no-sandbox`: `xvfb-run npx electron --no-s
 src/core/            no Electron imports, unit-tested
   controller.js      state machine: choose a server, enroll, install, connect, watchdog, fail-over
   liveness.js        judges from the traffic counters whether the running tunnel is dead
-  network.js         is there a network at all; the poke through the tunnel
-  probe.js           measures the servers            servers.js known servers, cooldowns
+  network.js         is there a network, and of what kind; the poke through the tunnel
+  probe.js           asks and measures the servers   servers.js known servers, cooldowns
+  ping.js            round trips: to a server, and through the tunnel
+  diagnose.js        no server answers: no internet, a white list, or the servers themselves
   enroll.js          server API client; validate.js holds the strict response checks
                      (including the AmneziaWG profile rules)
   config.js          awg-quick config rendering      keys.js   X25519 keys
@@ -83,7 +85,7 @@ THIRD-PARTY-NOTICES.md                 licences of what the packages bundle
 ## How a connection comes up
 
 1. Choose a server: every known server is asked for `GET /api/v1/info` at once (4 s limit) and
-   the ones that answer are tried in order of latency. A server that does not speak AmneziaWG,
+   the ones that answer are tried in order of latency (see "Ping"). A server that does not speak AmneziaWG,
    or speaks a generation this build does not know, is not usable.
 2. For that server: generate a keypair locally (one per device), `POST /api/v1/enroll`, validate
    the answer including its `awg` profile, render the config. Enrollments are cached per server.
@@ -113,12 +115,49 @@ developer build it is the one server the user entered plus what it advertises.
   with code `all_servers_down` and the whole round repeats after 5 s, doubling to 60 s (with
   several servers all resting, the rests are ignored). A server that works is never left for a
   faster one; servers are measured again only at start, when the tunnel died, or on
-  `refreshServers()`.
+  `testServers()`.
 - **Manual** (`selectServer(url)`): only that server is used; failures are retried with the
   same backoff and never switch. `selectServer(null)` goes back to auto without reconnecting.
 - A `429` with `Retry-After` rests that server for exactly that long; a `401` with a cached
   enrollment keeps using the cached config; a disconnect by the user sticks.
 - During any switch the old tunnel is taken down before the new one comes up.
+
+### Ping
+
+- **To a server** (`servers[].latencyMs`): the time a TCP connection to the host and port of its
+  URL takes, best of three. The name is looked up beforehand and does not count.
+- **Through the tunnel** (`pingMs`, `pingAt`): the same to port 53 of the first DNS server in the
+  tunnel's config, every 2 s, only while connected and with the window on screen. A sample without
+  an answer within 3 s is reported as `pingMs: null` with a new `pingAt`. The live ping is for
+  display only: it never leads to a restart or a change of server.
+- **`testServers()`** measures all servers in any state and never changes the choice. While a
+  tunnel is up, the server in use shows its live ping, and the others only show whether they still
+  answer: their requests travel through the tunnel, and neither system lets an ordinary program
+  past a full tunnel (Linux wants a socket mark, on Windows the engine's firewall rules forbid it).
+  They keep their last figure.
+
+### Ad blocking
+
+`setAdblock({ enabled })` puts AdGuard's public DNS servers (`94.140.14.14`, `94.140.15.15`) into the
+tunnel's config in place of the enrolled ones; it is off by default and remembered. A running
+tunnel is restarted on the same server with the same enrollment, without an OS prompt. Names are
+all it can filter: advertising that comes from the same host as the content stays, and a browser
+that brings its own encrypted DNS is not affected.
+
+### When no server answers
+
+If not one server was heard from (time-outs and failed connections only), three HTTPS `HEAD`
+requests past the tunnel look for the reason, at most once a minute, 4 s each: to `ya.ru`,
+`vk.com` and, as a control, `www.cloudflare.com`. Any HTTP answer with a valid certificate counts.
+
+| Russian sites | Foreign site | `error.code`                                                      |
+| ------------- | ------------ | ----------------------------------------------------------------- |
+| none          | no           | `offline`                                                         |
+| at least one  | no           | `whitelist`: only chosen sites are let through                    |
+| any           | yes          | `all_servers_down`, or the server's own error if there is only one |
+
+A machine without any network is `offline` without a request. The retries go on as before in all
+cases. There is no way around a white list yet (`bypassRoute` is always `false`).
 
 ### Noticing a dead server
 
@@ -150,11 +189,14 @@ developer build it is the one server the user entered plus what it advertises.
 Time until the user's packets were answered again, measured on Linux with real tunnels between
 network namespaces, with constant user traffic: server gone 36 s, peer revoked 39 s, only UDP to
 the server blocked 38 s (52 s while downloads were running). Without any traffic a dead server
-is found by the once-a-minute check alone: 62 s measured, 90 s at the most.
+is found by the once-a-minute check alone: 62 s measured, 90 s at the most. (These figures are from
+version 1.0, before the live ping, which is a little traffic of its own while the window is open.)
 
-Started hidden, the app never raises an OS prompt by itself; it waits in the `permission`
-state until the user presses the button. Turning auto-connect off also stops the tunnel from
-starting at boot (Linux); if the system refuses that change, the switch goes back.
+Started hidden, the app has no window at all until it is opened from the tray or started again
+(if the tray cannot be created, the window opens at once). It never raises an OS prompt by
+itself then; it waits in the `permission` state until the user presses the button. Turning
+auto-connect off also stops the tunnel from starting at boot (Linux); if the system refuses that
+change, the switch goes back.
 
 ## Security notes
 

@@ -28,6 +28,8 @@ test('ipc: accepts exactly the contract methods with well-formed payloads', () =
   );
   assert.deepEqual(parseRequest('setServer', { url: 'http://10.0.0.5:8080', enrollKey: null }).args, ['http://10.0.0.5:8080', null]);
   assert.deepEqual(parseRequest('openExternal', { url: 'https://example.com/a?b=1' }).args, ['https://example.com/a?b=1']);
+  assert.deepEqual(parseRequest('setAdblock', { enabled: true }), { method: 'setAdblock', args: [true] });
+  assert.deepEqual(parseRequest('testServers'), { method: 'testServers', args: [] });
   assert.deepEqual(parseRequest('refreshServers'), { method: 'refreshServers', args: [] });
   assert.deepEqual(parseRequest('selectServer', { url: null }), { method: 'selectServer', args: [null] });
   assert.deepEqual(parseRequest('selectServer', { url: 'https://B.example.com/' }), { method: 'selectServer', args: ['https://b.example.com'] });
@@ -38,6 +40,7 @@ test('ipc: rejects everything else with a Russian message', () => {
   const bad = [
     ['remove'], ['__proto__'], [undefined], [42], ['getState '],
     ['setAutoConnect'], ['setAutoConnect', { enabled: 'yes' }], ['setAutoConnect', [true]],
+    ['setAdblock'], ['setAdblock', { enabled: 1 }], ['setAdblock', true], ['bypassWhitelist'], ['setBypassApps', {}],
     ['setServer'], ['setServer', { url: '' }], ['setServer', { url: 'file:///etc/passwd' }], ['setServer', { url: 'javascript:alert(1)' }],
     ['setServer', { url: 'https://vpn.example.com', enrollKey: { a: 1 } }], ['setServer', { url: 'x'.repeat(5000) }],
     ['openExternal'], ['openExternal', { url: 'file:///etc/passwd' }], ['openExternal', { url: 'javascript:alert(1)' }],
@@ -136,6 +139,9 @@ test('tray: the status line names the server while it is in use', () => {
   assert.equal(statusLabel({ status: 'connected', server: { url: 'https://a.example.com:8443', name: null, location: null } }), 'Стрекоза VPN: подключено — a.example.com:8443');
   assert.equal(statusLabel({ status: 'disconnected', server }), 'Стрекоза VPN: отключено');
   assert.equal(statusLabel({ status: 'error', server }), 'Стрекоза VPN: ошибка');
+  assert.equal(statusLabel({ status: 'error', error: { code: 'all_servers_down' }, server }), 'Стрекоза VPN: ошибка');
+  assert.equal(statusLabel({ status: 'error', error: { code: 'offline' }, server }), 'Стрекоза VPN: нет интернета');
+  assert.equal(statusLabel({ status: 'error', error: { code: 'whitelist' }, server }), 'Стрекоза VPN: сеть пропускает только избранные сайты');
   assert.equal(statusLabel({ status: 'setup', server: null }), 'Стрекоза VPN: нужен адрес сервера');
   for (const status of Object.keys(STATUS_TEXT)) assert.doesNotMatch(statusLabel({ status, server }), /undefined/);
 });
@@ -171,6 +177,7 @@ test('tray: the menu is rebuilt only when something it shows changes', () => {
   assert.notEqual(menuKey({ ...state, servers: [a, { ...b, status: 'down' }] }), key);
   assert.notEqual(menuKey({ ...state, server: b }), key);
   assert.notEqual(menuKey({ ...state, status: 'connecting' }), key);
+  assert.equal(menuKey({ ...state, pingMs: 34, pingAt: 5, testing: true }), key, 'neither are pings');
 });
 
 test('autostart: desktop entry starts the app hidden and survives odd paths', () => {
@@ -179,6 +186,22 @@ test('autostart: desktop entry starts the app hidden and survives odd paths', ()
   assert.match(entry, /^Exec="\/opt\/Strekoza VPN\/strekoza-vpn" --hidden$/m);
   assert.match(entry, /^Name\[ru\]=Стрекоза VPN$/m);
   assert.match(desktopEntry('/home/u/100%/a"b$c`d\\e.AppImage'), /^Exec="\/home\/u\/100%%\/a\\"b\\\$c\\`d\\\\e\.AppImage" --hidden$/m);
+});
+
+test('window: a hidden start creates none until it is opened from the tray', (t) => {
+  // A window that was never shown counts as visible in Electron, so its page would play video to nobody.
+  const launch = (args = [], env = {}) => {
+    const helper = path.join(__dirname, 'helpers', 'fake-electron.js');
+    const run = spawnSync(process.execPath, [helper, tempDir(t), ...args], {
+      env: { ...process.env, STREKOZA_DRIVER: 'mock', STREKOZA_BUILD_CONFIG: path.join(tempDir(t), 'absent.json'), ...env },
+      encoding: 'utf8',
+    });
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout);
+  };
+  assert.deepEqual(launch(), { atStart: [true], opened: [true] });
+  assert.deepEqual(launch(['--hidden']), { atStart: [], opened: [true] });
+  assert.deepEqual(launch(['--hidden'], { FAKE_NO_TRAY: '1' }), { atStart: [true], opened: null }, 'no tray: the window is the only sign of the app');
 });
 
 test('netwatch: reports address changes, ignores the tunnel interface', (t) => {

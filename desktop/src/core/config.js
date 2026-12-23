@@ -9,7 +9,15 @@
 // reject a zero, others silently drop it).
 
 const crypto = require('node:crypto');
+const net = require('node:net');
 const { isKey, normalizeEnrollment } = require('./validate');
+
+/**
+ * AdGuard DNS, the resolvers that do not know advertising and tracking hosts.
+ * They replace every resolver of the enrollment, IPv6 ones included, so that no
+ * query goes past the filter; over IPv4 they answer for IPv6 addresses as well.
+ */
+const AD_BLOCK_DNS = Object.freeze(['94.140.14.14', '94.140.15.15']);
 
 const AWG_NUMBER_LINES = [['Jc', 'jc'], ['Jmin', 'jmin'], ['Jmax', 'jmax'], ['S1', 's1'], ['S2', 's2'], ['S3', 's3'], ['S4', 's4']];
 const AWG_TEXT_LINES = [
@@ -17,16 +25,24 @@ const AWG_TEXT_LINES = [
   ['I1', 'i1'], ['I2', 'i2'], ['I3', 'i3'], ['I4', 'i4'], ['I5', 'i5'],
 ];
 
-function renderConfig({ privateKey, enrollment }) {
+/**
+ * @param {object} options
+ * @param {string} options.privateKey
+ * @param {object} options.enrollment
+ * @param {readonly string[]|null} [options.dns]  resolvers to use instead of those of the enrollment
+ */
+function renderConfig({ privateKey, enrollment, dns = null }) {
   if (!isKey(privateKey)) throw new TypeError('invalid private key');
   const { peer, server, presharedKey, awg } = normalizeEnrollment(enrollment);
+  const resolvers = dns ?? peer.dns;
+  if (!resolvers.every((address) => net.isIP(address) !== 0)) throw new TypeError('invalid resolver');
 
   const lines = [
     '[Interface]',
     `PrivateKey = ${privateKey}`,
     `Address = ${[peer.address, peer.address6].filter(Boolean).join(', ')}`,
   ];
-  if (peer.dns.length > 0) lines.push(`DNS = ${peer.dns.join(', ')}`);
+  if (resolvers.length > 0) lines.push(`DNS = ${resolvers.join(', ')}`);
   lines.push(`MTU = ${peer.mtu}`);
   for (const [key, field] of AWG_NUMBER_LINES) {
     if (awg[field] !== 0) lines.push(`${key} = ${String(awg[field])}`);
@@ -46,4 +62,4 @@ function configFingerprint(configText) {
   return crypto.createHash('sha256').update(configText).digest('hex');
 }
 
-module.exports = { renderConfig, configFingerprint };
+module.exports = { renderConfig, configFingerprint, AD_BLOCK_DNS };

@@ -70,9 +70,14 @@ function lockDownContents(contents) {
 
 // ---- window -------------------------------------------------------------------
 
+/** The live ping runs only while somebody can see it. */
+function reportVisibility() {
+  controller.setVisible(win !== null && win.isVisible() && !win.isMinimized());
+}
+
 function showWindow() {
   if (win === null) {
-    createWindow(true);
+    createWindow();
     return;
   }
   if (win.isMinimized()) win.restore();
@@ -80,7 +85,12 @@ function showWindow() {
   win.focus();
 }
 
-function createWindow(show) {
+/**
+ * Create the window and show it as soon as it is painted. A window nobody is to
+ * see must not be created at all: until its first show() Electron tells the page
+ * it is visible, and the page would play its video to nobody.
+ */
+function createWindow() {
   win = new BrowserWindow({
     width: 400,
     height: 720,
@@ -106,9 +116,7 @@ function createWindow(show) {
       devTools: !app.isPackaged,
     },
   });
-  win.once('ready-to-show', () => {
-    if (show) win.show();
-  });
+  win.once('ready-to-show', () => win.show());
   win.on('close', (event) => {
     if (!quitting && KEEP_IN_TRAY.has(controller.getState().status)) {
       event.preventDefault();
@@ -117,7 +125,9 @@ function createWindow(show) {
   });
   win.on('closed', () => {
     win = null;
+    reportVisibility();
   });
+  for (const change of ['show', 'hide', 'minimize', 'restore']) win.on(change, reportVisibility);
   win.loadFile(paths.uiIndex).catch((err) => log('cannot load the UI', err));
 }
 
@@ -148,6 +158,10 @@ function registerIpc() {
       case 'setAutoConnect':
         await controller.setAutoConnect(...request.args);
         return undefined;
+      case 'setAdblock':
+        // Restarts a tunnel in use, which takes a moment.
+        background(controller.setAdblock(...request.args), 'setAdblock');
+        return undefined;
       case 'setServer':
         background(controller.setServer(...request.args), 'setServer');
         return undefined;
@@ -156,8 +170,9 @@ function registerIpc() {
         // switch itself is followed through state pushes like any connect.
         background(controller.selectServer(...request.args), 'selectServer');
         return undefined;
+      case 'testServers':
       case 'refreshServers':
-        await controller.refreshServers();
+        await controller.testServers();
         return undefined;
       case 'openExternal':
         await shell.openExternal(...request.args);
@@ -308,7 +323,9 @@ async function main() {
     if (state.status === 'connecting') reflect(state);
   }, 2000).unref();
 
-  createWindow(!startHidden);
+  // Started hidden, the app lives in the tray and the window waits for the first
+  // showWindow(). Without a tray the window is the only sign that the VPN runs.
+  if (!startHidden || tray === null) createWindow();
   powerMonitor.on('resume', () => controller.kick());
   watchNetwork({ onChange: () => controller.kick(), ignore: TUNNEL_INTERFACE });
 
@@ -316,6 +333,8 @@ async function main() {
     require('./shell/smoke').logStates({ controller, file: process.env.STREKOZA_STATE_LOG });
   }
   if (!app.isPackaged && process.env.STREKOZA_SMOKE_OUT) {
+    // It drives the page, so it needs the window even with --hidden.
+    if (win === null) createWindow();
     require('./shell/smoke').runSmoke({ app, win, controller, outPrefix: process.env.STREKOZA_SMOKE_OUT });
   }
 

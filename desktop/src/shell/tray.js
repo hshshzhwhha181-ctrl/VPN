@@ -15,6 +15,11 @@ const STATUS_TEXT = {
   disconnecting: 'отключение…',
   error: 'ошибка',
 };
+// Errors that a few words explain better than "ошибка".
+const ERROR_TEXT = {
+  offline: 'нет интернета',
+  whitelist: 'сеть пропускает только избранные сайты',
+};
 // Statuses in which the main action is "disconnect" (it also cancels pending retries).
 const BUSY = new Set(['connecting', 'connected', 'disconnecting', 'error']);
 
@@ -30,7 +35,8 @@ function serverLabel(server) {
 
 /** "Стрекоза VPN: подключено — Амстердам": the status, plus the server while one is in use. */
 function statusLabel(state) {
-  const base = `${PRODUCT}: ${STATUS_TEXT[state.status]}`;
+  const reason = state.status === 'error' ? ERROR_TEXT[state.error?.code] : undefined;
+  const base = `${PRODUCT}: ${reason ?? STATUS_TEXT[state.status]}`;
   const inUse = state.status === 'connected' || state.status === 'connecting';
   return inUse && state.server?.url ? `${base} — ${serverLabel(state.server)}` : base;
 }

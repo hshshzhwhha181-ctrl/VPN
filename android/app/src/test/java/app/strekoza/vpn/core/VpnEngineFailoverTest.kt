@@ -32,7 +32,7 @@ class VpnEngineFailoverTest {
     private fun TestScope.world() = FakeWorld(testScheduler).also { worlds += it }
 
     private fun TestScope.fleet(world: FakeWorld, vararg urls: String, pins: Set<String> = emptySet()) =
-        VpnEngine(backgroundScope, world, world, world, urls.map { ServerRef(it, fleetKey) }, pins).also { runCurrent() }
+        VpnEngine(backgroundScope, world, world, world, urls.map { ServerRef(it, fleetKey) }, pins, world).also { runCurrent() }
 
     private fun TestScope.settle(ms: Long = 1_000) {
         advanceTimeBy(ms)
@@ -54,6 +54,9 @@ class VpnEngineFailoverTest {
     private val VpnEngine.activeUrl get() = state.value.server.url
     private fun VpnEngine.entry(url: String) = state.value.servers.single { it.url == url }
     private fun VpnEngine.statusOf(url: String) = entry(url).status
+
+    /** When something was measured is the business of [VpnEngineFeaturesTest]. */
+    private val ServerEntry.timeless get() = copy(latencyAt = null)
 
     private fun TestScope.statuses(engine: VpnEngine): List<Status> {
         val seen = ArrayList<Status>()
@@ -93,7 +96,7 @@ class VpnEngineFailoverTest {
                 ServerEntry(b, "Стрекоза", "Амстердам", 200, ServerStatus.ACTIVE),
                 ServerEntry(c, "Стрекоза", "Амстердам", 500, ServerStatus.AVAILABLE),
             ),
-            engine.state.value.servers,
+            engine.state.value.servers.map { it.timeless },
         )
         assertEquals(ServerRef(b, fleetKey), world.requests.single().server)
         assertEquals(b, world.lastServer)
@@ -206,7 +209,7 @@ class VpnEngineFailoverTest {
         engine.connect()
         settle()
         assertEquals(a, engine.activeUrl)
-        assertEquals(ServerEntry(b, null, null, null, ServerStatus.DOWN), engine.entry(b))
+        assertEquals(ServerEntry(b, null, null, null, ServerStatus.DOWN), engine.entry(b).timeless)
 
         engine.disconnect()
         settle(60_000)
@@ -222,6 +225,7 @@ class VpnEngineFailoverTest {
         world.server(a).apply { latencyMs = 10; alive = false }
         world.server(b).apply { latencyMs = 20; alive = false }
         val engine = fleet(world, a, b)
+        engine.setUiVisible(true)
         engine.connect()
 
         settle(24_000)
@@ -353,6 +357,88 @@ class VpnEngineFailoverTest {
         assertNull(engine.error)
     }
 
+    /** "Проверить сейчас", or simply opening the app again, while the tunnel is held during a pause. */
+    @Test
+    fun retryByHandTakesTheHeldTunnelDownFirstAndHoldsItAgainAfterwards() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        world.appTraffic = 1_000
+        for (url in listOf(a, b)) world.server(url).apply { alive = false; apiUp = false }
+        settleUntil(90_000) { engine.status == Status.ERROR }
+        settle(1_000)
+
+        for (retry in listOf({ engine.connect() }, { engine.setUiVisible(true) }, { engine.connect() })) {
+            assertEquals(Status.ERROR, engine.status)
+            assertEquals("held during the pause", a, world.upServer)
+            world.clearHistory()
+            retry()
+            settle(100)
+            assertEquals(Status.CONNECTING, engine.status)
+            assertEquals("not a word before the tunnel is out of the way", listOf("down", "probe a", "probe b"), world.log)
+            settleUntil(60_000) { engine.status == Status.ERROR }
+            settle(1_000)
+            assertEquals(Status.ERROR, engine.status)
+            assertEquals("and held again", a, world.upServer)
+        }
+
+        // Disconnecting is what ends it: the next attempt has promised nothing yet.
+        engine.disconnect()
+        settle()
+        assertFalse(world.tunnelIsUp)
+        engine.connect()
+        settleUntil(60_000) { engine.status == Status.ERROR }
+        settle(1_000)
+        assertEquals(Status.ERROR, engine.status)
+        assertFalse(world.tunnelIsUp)
+    }
+
+    @Test
+    fun aHeldTunnelDoesNotOutliveTheChoiceOfAnotherServer() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).apply { latencyMs = 30; alive = false }
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        assertEquals(a, engine.activeUrl)
+
+        engine.selectServer(b)
+        settleUntil(60_000) { engine.status == Status.ERROR }
+        settle(1_000)
+        assertEquals(Status.ERROR, engine.status)
+        // With a held, the connection would come back to a server the user has just left.
+        assertFalse(world.tunnelIsUp)
+        settle(5 * 60_000)
+        assertEquals(1, world.log.count { it == "up a" })
+    }
+
+    @Test
+    fun liftingThePinDuringAPauseKeepsTheProtection() = runTest {
+        val world = world()
+        world.server(a).latencyMs = 10
+        world.server(b).latencyMs = 30
+        world.pinnedServer = a
+        val engine = fleet(world, a, b)
+        engine.connect()
+        settle()
+        world.appTraffic = 1_000
+        for (url in listOf(a, b)) world.server(url).apply { alive = false; apiUp = false }
+        settleUntil(90_000) { engine.status == Status.ERROR }
+        settle(1_000)
+        assertEquals(a, world.upServer)
+
+        engine.selectServer(null)
+        settle(100)
+        assertEquals(Status.CONNECTING, engine.status)
+        settleUntil(60_000) { engine.status == Status.ERROR }
+        settle(1_000)
+        assertEquals("the same server still carries the user's trust", a, world.upServer)
+    }
+
     @Test
     fun restartAloneIsEnoughWhenTheServerComesBack() = runTest {
         val world = world()
@@ -408,7 +494,7 @@ class VpnEngineFailoverTest {
         engine.connect()
         settle(100_000)
         assertEquals(Status.ERROR, engine.status)
-        assertEquals("network", engine.error?.code)
+        assertEquals("offline", engine.error?.code)
         assertEquals(true, engine.error?.retrying)
         assertEquals(0, world.requests.size)
 
@@ -851,7 +937,7 @@ class VpnEngineFailoverTest {
         assertEquals(listOf("probe a", "probe b", "probe c", "enroll b", "up b"), world.log)
         assertEquals(listOf(b, c), world.learnedServers)
         assertEquals(listOf(a, b, c), engine.state.value.servers.map { it.url })
-        assertEquals(ServerEntry(b, "Б", "Хельсинки", 10, ServerStatus.ACTIVE), engine.entry(b))
+        assertEquals(ServerEntry(b, "Б", "Хельсинки", 10, ServerStatus.ACTIVE), engine.entry(b).timeless)
         // A learned server gets the fleet's enroll key and is held to the same pin set.
         assertEquals(ServerRef(b, fleetKey), world.requests.single().server)
         assertEquals(pins, world.requests.single().pinnedServerKeys)
@@ -940,7 +1026,11 @@ class VpnEngineFailoverTest {
 
         engine.refreshServers()
         settle(1_000)
-        assertEquals("still waiting for b", listOf(ServerStatus.UNKNOWN, ServerStatus.UNKNOWN, ServerStatus.UNKNOWN), engine.state.value.servers.map { it.status })
+        assertEquals(
+            "every answer shows at once; still waiting for b",
+            listOf(ServerStatus.AVAILABLE, ServerStatus.UNKNOWN, ServerStatus.AVAILABLE),
+            engine.state.value.servers.map { it.status },
+        )
         settle(3_100)
         assertEquals(
             listOf(
@@ -948,7 +1038,7 @@ class VpnEngineFailoverTest {
                 ServerEntry(b, null, null, null, ServerStatus.DOWN),
                 ServerEntry(c, null, "Рига", 15, ServerStatus.AVAILABLE),
             ),
-            engine.state.value.servers,
+            engine.state.value.servers.map { it.timeless },
         )
         assertEquals(Status.DISCONNECTED, engine.status)
         assertEquals(listOf("probe a", "probe b", "probe c"), world.log)

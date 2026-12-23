@@ -39,7 +39,7 @@ class VpnEngineDetectionTest {
         world.server(a).latencyMs = 10
         world.server(b).latencyMs = 30
         world.prepare()
-        val engine = VpnEngine(backgroundScope, world, world, world, urls.map { ServerRef(it, "key") }, emptySet()).also { runCurrent() }
+        val engine = VpnEngine(backgroundScope, world, world, world, urls.map { ServerRef(it, "key") }, emptySet(), world).also { runCurrent() }
         engine.connect()
         settle()
         assertEquals(Status.CONNECTED, engine.status)
@@ -157,7 +157,7 @@ class VpnEngineDetectionTest {
 
     @Test
     fun healthyIdleTunnelIsLeftAloneAndPokedAtMostOnceAMinute() = runTest {
-        val (world, engine) = connected(visible = true)
+        val (world, engine) = connected(visible = true) { pingsCount = false }
         val seen = statuses(engine)
         settle(5 * 60_000)
         assertEquals("no restarts, no switches, no probes", emptyList<String>(), world.log)
@@ -179,12 +179,14 @@ class VpnEngineDetectionTest {
 
     @Test
     fun silentDnsServerBehindALiveServerIsNoReasonToAct() = runTest {
-        val (world, engine) = connected(visible = true) { dnsAnswers = false }
-        val seen = statuses(engine)
-        settle(30 * 60_000)
-        assertEquals(emptyList<String>(), world.log)
-        assertTrue(world.pokes.size > 20)
-        assertEquals(listOf(Status.CONNECTED), seen)
+        for (pingsCount in listOf(true, false)) {
+            val (world, engine) = connected(visible = true) { dnsAnswers = false; this.pingsCount = pingsCount }
+            val seen = statuses(engine)
+            settle(30 * 60_000)
+            assertEquals(emptyList<String>(), world.log)
+            if (!pingsCount) assertTrue(world.pokes.size > 20)
+            assertEquals(listOf(Status.CONNECTED), seen)
+        }
     }
 
     @Test
@@ -429,6 +431,7 @@ class VpnEngineDetectionTest {
                 "Nothing comes back from a.example.com: traffic unanswered",
                 "Server a.example.com failed: no_handshake",
                 "Connection attempt failed: network",
+                "No server answers: the internet works",
                 "State: error (network, retrying) $a",
             ),
             world.logged,

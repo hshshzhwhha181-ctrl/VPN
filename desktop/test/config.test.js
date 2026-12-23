@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { renderConfig, configFingerprint } = require('../src/core/config');
+const { renderConfig, configFingerprint, AD_BLOCK_DNS } = require('../src/core/config');
 const { generateKeyPair } = require('../src/core/keys');
 const { ValidationError } = require('../src/core/validate');
 const { awgProfile, enrollmentBody, serverKeys, presharedKey } = require('./helpers/fixtures');
@@ -47,6 +47,16 @@ test('omits optional lines', () => {
   });
   assert.match(text, /^Address = 10\.66\.0\.7\/32$/m);
   for (const absent of ['DNS', 'PresharedKey', 'PersistentKeepalive']) assert.ok(!text.includes(absent), absent);
+});
+
+test('other resolvers replace all of those of the enrollment', () => {
+  const enrollment = enrollmentBody({ peer: { dns: ['1.1.1.1', '2606:4700:4700::1111'] } });
+  const plain = renderConfig({ privateKey, enrollment });
+  const filtered = renderConfig({ privateKey, enrollment, dns: AD_BLOCK_DNS });
+  assert.match(plain, /^DNS = 1\.1\.1\.1, 2606:4700:4700::1111$/m);
+  assert.equal(filtered, plain.replace(/^DNS = .*$/m, 'DNS = 94.140.14.14, 94.140.15.15'));
+  assert.match(renderConfig({ privateKey, enrollment: enrollmentBody({ peer: { dns: [] } }), dns: AD_BLOCK_DNS }), /^DNS = 94\.140\.14\.14, 94\.140\.15\.15$/m);
+  assert.throws(() => renderConfig({ privateKey, enrollment, dns: ['1.1.1.1\nPostUp = id'] }), TypeError);
 });
 
 test('paddings of zero are left out, signature packets follow H4', () => {

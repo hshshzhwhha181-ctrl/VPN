@@ -5,8 +5,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const dgram = require('node:dgram');
+const fs = require('node:fs');
+const path = require('node:path');
 const { once } = require('node:events');
-const { hasNetwork, isOneOf, pokeTunnel } = require('../src/core/network');
+const { hasNetwork, isOneOf, networkType, pokeTunnel } = require('../src/core/network');
+const { tempDir } = require('./helpers/fixtures');
 
 test('hasNetwork: an interface with a usable address other than the tunnel', () => {
   const lo = [{ address: '127.0.0.1', internal: true }];
@@ -27,6 +30,54 @@ test('isOneOf compares addresses, not their spelling', () => {
   assert.equal(isOneOf('192.0.2.2', ['10.66.0.7', 'fd66::7']), false);
   assert.equal(isOneOf(undefined, ['10.66.0.7']), false, 'a socket that is gone already');
   assert.equal(isOneOf('10.66.0.7', []), false);
+});
+
+test('networkType on Linux: the kind of the interface with the best default route', (t) => {
+  const root = tempDir(t);
+  const HEADER = 'Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n';
+  const route = (name, metric, destination = '00000000', mask = '00000000') => `${name}\t${destination}\t0101A8C0\t0003\t0\t0\t${metric}\t${mask}\t0\t0\t0\n`;
+  const type = (...routes) => {
+    fs.mkdirSync(path.join(root, 'proc/net'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'proc/net/route'), HEADER + routes.join(''));
+    return networkType({ platform: 'linux', root });
+  };
+  const device = (name, uevent, hardware = true) => {
+    const dir = path.join(root, 'sys/class/net', name);
+    fs.mkdirSync(hardware ? path.join(dir, 'device') : dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'uevent'), uevent);
+  };
+  device('wlp3s0', 'DEVTYPE=wlan\nINTERFACE=wlp3s0\nIFINDEX=3\n');
+  device('wwan0', 'DEVTYPE=wwan\nINTERFACE=wwan0\n');
+  device('enp2s0', 'INTERFACE=enp2s0\nIFINDEX=2\n');
+  device('br0', 'DEVTYPE=bridge\nINTERFACE=br0\n', false);
+
+  assert.equal(type(route('wlp3s0', 600)), 'wifi');
+  assert.equal(type(route('wwan0', 700)), 'cellular');
+  assert.equal(type(route('enp2s0', 100)), 'other');
+  assert.equal(type(route('wlp3s0', 600), route('enp2s0', 100)), 'other', 'the lower metric wins');
+  assert.equal(type(route('enp2s0', 100, '0001A8C0', '00FFFFFF'), route('wlp3s0', 600)), 'wifi', 'other routes do not matter');
+  assert.equal(type(route('strekoza', 0), route('wwan0', 700)), 'cellular', 'the tunnel is not the network');
+  assert.equal(type(route('br0', 100)), null, 'what is behind a bridge is unknown');
+  assert.equal(type(route('gone0', 100)), null);
+  assert.equal(type(), null);
+  assert.equal(networkType({ platform: 'linux', root: path.join(root, 'absent') }), null);
+});
+
+test('networkType on Windows: only when there is a single adapter in use, with a name Windows gave it', () => {
+  const up = [{ address: '192.168.1.5', internal: false }];
+  const type = (interfaces) => networkType({ platform: 'win32', read: () => interfaces });
+  const loopback = { 'Loopback Pseudo-Interface 1': [{ address: '127.0.0.1', internal: true }] };
+  assert.equal(type({ ...loopback, 'Wi-Fi': up }), 'wifi');
+  assert.equal(type({ 'Беспроводная сеть 2': up, strekoza: up }), 'wifi');
+  assert.equal(type({ 'Сотовая связь': up }), 'cellular');
+  assert.equal(type({ Cellular: up }), 'cellular');
+  assert.equal(type({ 'Ethernet 2': up }), 'other');
+  assert.equal(type({ 'Ethernet': [{ address: '169.254.7.7', internal: false }], 'Wi-Fi': up }), 'wifi', 'an unplugged one does not count');
+  assert.equal(type({ 'Wi-Fi': up, 'vEthernet (WSL)': up }), null);
+  assert.equal(type({ 'Домашняя': up }), null);
+  assert.equal(type(loopback), null);
+  assert.equal(networkType({ platform: 'win32', read: () => { throw new Error('EPERM'); } }), null);
+  assert.ok([null, 'wifi', 'cellular', 'other'].includes(networkType()));
 });
 
 /** A stand-in for the DNS server behind the tunnel; loopback plays the tunnel. */

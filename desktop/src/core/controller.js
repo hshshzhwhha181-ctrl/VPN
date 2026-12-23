@@ -11,7 +11,7 @@
 // one completes a handshake; a server that fails is put into a cooldown. In
 // 'manual' mode only the server the user pinned is tried. Once connected the
 // client stays where it is: it re-probes only at launch, when it has to switch,
-// or when asked to (refreshServers).
+// or when asked to (testServers).
 //
 // While connected, the traffic counters are read every 2 s and liveness.js
 // tells from them whether the path still works; a dead one is noticed about half
@@ -20,6 +20,11 @@
 // there, then enroll again, then move on; only other servers do -> move on at
 // once; nobody does -> it is this machine's network that is gone, so no server
 // is blamed and the client keeps coming back to the one it was on.
+//
+// When no server answers, the error says why as far as that can be found out
+// (#findCause): there is no internet, or the network lets only chosen sites
+// through. Neither changes what is tried next, so the user need not wait for
+// it: the explanation is shown while the attempts go on behind it (#explainLater).
 //
 // Rule for every switch: the old tunnel goes down before anything else happens.
 // Probes and enrollments are plain HTTPS requests, and with a full tunnel up
@@ -30,16 +35,20 @@
 // setTimeout, so tests run it with the mock driver and fake timers.
 
 const { generateKeyPair, publicKeyFromPrivate } = require('./keys');
-const { renderConfig, configFingerprint } = require('./config');
+const { renderConfig, configFingerprint, AD_BLOCK_DNS } = require('./config');
 const { cleanKey } = require('./invite');
 const { normalizeServerUrl, normalizeEnrollment, isKey } = require('./validate');
 const { DriverError } = require('./drivers/errors');
 const { probeServers, rankByLatency, PROBE_TIMEOUT_MS } = require('./probe');
 const { knownServers, learnServers, createCooldowns } = require('./servers');
 const { createPathWatch, SILENCE_MS } = require('./liveness');
+const diagnose = require('./diagnose');
 const network = require('./network');
+const ping = require('./ping');
 
 const POLL_MS = 2000;
+// The live ping: one round trip through the tunnel this often, while somebody is looking.
+const PING_EVERY_MS = 2000;
 // How long a freshly started tunnel gets to prove that the peer answers. The
 // server's HTTPS port answering says little about its UDP port (one may be
 // filtered while the other is not), so this wait is the real test of a server.
@@ -76,6 +85,16 @@ const HOLD_CYCLES = 5;
 const BACKOFF_BASE_MS = 5000;
 const BACKOFF_MAX_MS = 60000;
 const RETRY_AFTER_MAX_MS = 10 * 60000;
+// The sites that tell a white list from a missing internet are asked no more often than this.
+const SITES_EVERY_MS = 60000;
+// They are asked past the tunnel, so before it goes up. This long after the start
+// of a probe without a word from any server they are asked next to the rest of it,
+// which keeps them from holding up a tunnel that would work.
+const SITES_AFTER_MS = 1500;
+// How long the attempts that follow such a finding stay "connecting".
+const EXPLAIN_AFTER_MS = 3000;
+// What of the UI's optional features this client has.
+const FEATURES = ['adblock'];
 
 const CANCELLED = Symbol('cancelled');
 
@@ -92,14 +111,23 @@ class LinkError extends Error {
 
 const UNKNOWN = { code: 'internal', message: 'Что-то пошло не так. Попробуйте ещё раз.', retryable: true };
 const ALL_DOWN = { code: 'all_servers_down', message: 'Ни один сервер сейчас не отвечает. Приложение попробует снова само.', retryable: true };
+const OFFLINE = { code: 'offline', message: 'Нет интернета. Проверьте Wi-Fi или мобильную сеть.', retryable: true };
+const WHITELIST = { code: 'whitelist', message: 'Сеть пропускает только избранные сайты. Наши серверы недоступны.', retryable: true };
+const WHITELIST_MOBILE = {
+  ...WHITELIST,
+  message: 'Мобильный оператор сейчас пропускает только избранные российские сайты. Наши серверы недоступны.',
+};
 const DISCONNECT_FAILED = { code: 'disconnect_failed', message: 'Не удалось отключить туннель.', retrying: false };
 const UNKNOWN_SERVER_MESSAGE = 'Такого сервера нет в списке.';
 
-/** Reduce any thrown value to { code, message, retryable, retryAfterMs }. */
+// Failures in which nothing at all was heard from the server.
+const SILENT = new Set(['network', 'timeout', 'no_handshake']);
+
+/** Reduce any thrown value to { code, message, retryable, retryAfterMs, silent }. */
 function describeError(err) {
   const known = typeof err?.code === 'string' && typeof err?.retryable === 'boolean';
   const { code, message, retryable, retryAfterMs = null } = known ? err : UNKNOWN;
-  return { code, message, retryable, retryAfterMs };
+  return { code, message, retryable, retryAfterMs, silent: SILENT.has(code) };
 }
 
 class Controller {
@@ -114,7 +142,11 @@ class Controller {
   #random;
   #log;
   #hasNetwork;
+  #networkType;
   #pokeTunnel;
+  #pingServer;
+  #pingTunnel;
+  #checkSites;
 
   #listeners = new Set();
   #data = null;
@@ -148,7 +180,10 @@ class Controller {
 
   /** The server in use, or the one being tried right now. */
   #activeUrl = null;
-  /** url -> { ok, at, latencyMs, name, location }: what the last probe of each server found, and when. */
+  /**
+   * url -> { ok, at, latencyMs, latencyAt, name, location }: what the last probe of each server found, and when.
+   * latencyAt is when latencyMs was measured, or when the server last failed to answer.
+   */
   #probes = new Map();
   #cooldowns = createCooldowns();
   /** The server that was in use when the connection broke, until it is given up or connected again. */
@@ -161,6 +196,21 @@ class Controller {
   #linkedAt = 0;
   #fleeting = 0;
 
+  /** Is the window on screen: the live ping runs only then. */
+  #visible = false;
+  /** The live ping: its latest sample, the run it belongs to (null = not running), the timer of the next one. */
+  #ping = { ms: null, at: null };
+  #pingRun = null;
+  #pingTimer = null;
+  /** @type {Promise<void>|null} the round of testServers() that is under way */
+  #test = null;
+  /** { at, finding, stop }: when the sites of diagnose.js were last asked, the promise of the finding, the way to call it off; null = never. */
+  #sites = null;
+  /** Why no server answers, found out while the attempts go on: { timer, shown }, or null. */
+  #explanation = null;
+  /** What the running attempt is doing: 'servers', 'key', 'handshake', or null for anything else. */
+  #step = null;
+
   /**
    * @param {object} deps
    * @param {object} deps.store               see store.js
@@ -172,12 +222,17 @@ class Controller {
    * @param {string} [deps.deviceName]
    * @param {boolean} [deps.promptOnLaunch]   may auto-connect at launch show the one-time OS prompt
    * @param {() => boolean} [deps.hasNetwork] does this machine have any network besides the tunnel
+   * @param {() => string|null} [deps.networkType] what kind of network that is (network.js)
    * @param {Function} [deps.pokeTunnel]      sends one small packet through the tunnel (network.js)
+   * @param {Function} [deps.pingServer]      round trip to a server, outside the tunnel (ping.js)
+   * @param {Function} [deps.pingTunnel]      round trip through the tunnel (ping.js)
+   * @param {(options: {signal: AbortSignal}) => Promise<string>} [deps.checkSites] what is wrong when no server answers (diagnose.js)
    */
   constructor({
     store, driver, createEnrollClient, buildConfig = {}, platform, appVersion,
     deviceName = '', promptOnLaunch = true, random = Math.random, log = () => {},
-    hasNetwork = network.hasNetwork, pokeTunnel = network.pokeTunnel,
+    hasNetwork = network.hasNetwork, networkType = network.networkType, pokeTunnel = network.pokeTunnel,
+    pingServer = ping.pingServer, pingTunnel = ping.pingTunnel, checkSites = diagnose.checkSites,
   }) {
     this.#store = store;
     this.#driver = driver;
@@ -190,7 +245,11 @@ class Controller {
     this.#random = random;
     this.#log = log;
     this.#hasNetwork = () => hasNetwork();
+    this.#networkType = () => networkType();
     this.#pokeTunnel = pokeTunnel;
+    this.#pingServer = pingServer;
+    this.#pingTunnel = pingTunnel;
+    this.#checkSites = checkSites;
     this.#data = store.get();
   }
 
@@ -226,13 +285,20 @@ class Controller {
     await this.#establish({ allowPrompt: adopt === null && this.#promptOnLaunch, first: adopt });
     // An adopted tunnel skipped the probes of a normal launch; run them now for
     // the server list. (They never make the client leave a working server.)
-    if (adopt !== null && this.#status === 'connected' && this.#activeUrl === adopt) void this.refreshServers();
+    if (adopt !== null && this.#status === 'connected' && this.#activeUrl === adopt) void this.testServers();
   }
 
   /** Cancel timers and in-flight flows. The tunnel itself is left as it is. */
   stop() {
     this.#epoch += 1;
     this.#clearTimers();
+    this.setVisible(false);
+  }
+
+  /** The window came on screen or left it. */
+  setVisible(visible) {
+    this.#visible = visible;
+    this.#tendPing();
   }
 
   getState() {
@@ -248,6 +314,10 @@ class Controller {
       rxBytes: this.#rx,
       txBytes: this.#tx,
       lastHandshake: this.#lastHandshake,
+      pingMs: this.#ping.ms,
+      pingAt: this.#ping.at,
+      testing: this.#test !== null,
+      step: this.#status === 'connecting' ? this.#step : null,
       server: {
         url: current,
         name: enrolled?.name ?? probed?.name ?? null,
@@ -257,6 +327,11 @@ class Controller {
       servers: this.#status === 'setup' ? [] : known.map((url) => this.#describeServer(url)),
       serverMode: this.#mode(known),
       assignedIp: this.#status === 'connected' ? this.#data.enrollments[this.#activeUrl]?.peer.address.split('/')[0] ?? null : null,
+      networkType: this.#networkType(),
+      features: [...FEATURES],
+      adblock: this.#data.adblock,
+      bypassApps: null,
+      bypassRoute: false,
       appVersion: this.#appVersion,
       platform: this.#platform,
     };
@@ -379,25 +454,70 @@ class Controller {
     return this.#applySelection(url);
   }
 
-  /** Probe every known server now, for the list the UI shows. Never switches servers. */
-  async refreshServers() {
-    if (!this.#fleet()) return;
-    try {
-      // While connected these requests travel through the tunnel, so the
-      // latencies then describe the detour, not the direct path.
-      await this.#probeAll(null);
-    } catch (err) {
-      this.#log('server refresh failed', err);
+  /**
+   * Resolve names through a filter that leaves out advertising hosts, or stop
+   * doing so. A tunnel in use is restarted for it, on the same server and with
+   * the same enrollment. The promise settles when that is over.
+   */
+  async setAdblock(enabled) {
+    if (enabled === this.#data.adblock) return;
+    this.#save({ adblock: enabled });
+    this.#emit();
+    // Whatever connects next takes the setting along. Only a config that may
+    // have been written already has to be replaced.
+    const url = this.#activeUrl;
+    if (!this.#wantUp || url === null || this.#enrollment(url) === null) return;
+    this.#epoch += 1;
+    // Where no server answers, nothing speaks for this one in particular.
+    const restart = this.#explanation === null ? { first: url, restart: true } : {};
+    await this.#establish({ allowPrompt: true, ...restart });
+  }
+
+  /**
+   * Measure every known server now, for the list the UI shows. Works in every
+   * state and never switches servers; the list is updated as the results come
+   * in. Under a tunnel that takes all traffic only the server in use can be
+   * measured (see ping.js); the others then keep their last figure, and what is
+   * learned about them is whether they answer.
+   */
+  testServers() {
+    if (!this.#fleet()) return Promise.resolve();
+    if (this.#test === null) {
+      this.#test = this.#probeAll(null)
+        .catch((err) => this.#log('server test failed', err))
+        .then(() => {
+          this.#test = null;
+          this.#emit();
+        });
+      this.#emit();
     }
+    return this.#test;
+  }
+
+  /** The name of testServers() before there were pings. */
+  refreshServers() {
+    return this.testServers();
   }
 
   /** The network changed or the machine woke up: re-check now instead of waiting. */
   kick() {
+    // Whatever was found out about the network may be over, or is being found out about two of them.
+    if (this.#sites !== null) {
+      this.#sites.stop.abort();
+      this.#sites.finding = null;
+    }
+    this.#emit();
     if (!this.#wantUp) return;
     if (this.#status === 'error' && this.#retryTimer !== null) {
       this.#clearTimers();
       this.#failedCycles = 0;
       void this.#establish({ allowPrompt: false });
+    } else if (this.#explanation !== null) {
+      // The attempt under way goes on: a tunnel moves along to another network.
+      this.#failedCycles = 0;
+      if (this.#explanation.shown) this.#set({ status: 'connecting', error: null });
+      else this.#dropExplanation();
+      if (!this.#hasNetwork()) this.#explainLater(OFFLINE);
     } else if ((this.#status === 'connected' || this.#holding) && this.#watch.kick()) {
       this.#extendLife();
     }
@@ -428,6 +548,8 @@ class Controller {
       tried: null,
       /** Did any server answer anything, i.e. does this machine's network work. */
       online: false,
+      /** Why no server answered the probe, if that was found out: OFFLINE or a WHITELIST. */
+      cause: null,
       /** @type {Map<string, object>} url -> error description, for servers that failed in this cycle */
       failures: new Map(),
     };
@@ -440,21 +562,26 @@ class Controller {
       } else {
         await this.#drive(epoch, () => this.#driver.down({ interactive: allowPrompt }));
       }
-      for (const step of await this.#plan(epoch, cycle)) {
+      const plan = await this.#plan(epoch, cycle);
+      if (cycle.cause !== null && plan.length > 0) this.#explainLater(cycle.cause);
+      for (const step of plan) {
+        // The user may have pinned the server that has just failed.
+        if (this.#mode() === 'manual' && step.url !== this.#data.selectedServer) continue;
         if (await this.#attempt(epoch, step, allowPrompt, cycle)) return;
       }
     } catch (err) {
       if (err !== CANCELLED) await this.#halt(epoch, err);
       return;
     }
-    this.#exhausted(cycle);
+    await this.#exhausted(epoch, cycle);
   }
 
   /**
    * What to try in this cycle, best first. A step is one server together with
    * the ways to use it: the cached enrollment (`cached`), a new one (`renew`).
    *
-   *   manual   the pinned server
+   *   manual   the pinned server, whatever it answers: it is asked only so that
+   *            the reason of its silence is known
    *   auto     the reachable servers by latency, without those in cooldown -
    *            unless that leaves none, in which case cooldowns are ignored
    *            (the client is never idle with something untried). After them,
@@ -473,10 +600,13 @@ class Controller {
     const manual = this.#mode(known) === 'manual';
     const { selectedServer } = this.#data;
     const keep = known.includes(this.#keep) && (!manual || this.#keep === selectedServer) ? this.#keep : null;
-    if (manual && keep === null) return [{ url: selectedServer, confirmMs: CONFIRM_TIMEOUT_MS, cached: true, renew: true }];
+    if (manual && keep === null) {
+      await this.#survey(epoch, cycle, { only: [selectedServer], patient: false });
+      return [{ url: selectedServer, confirmMs: CONFIRM_TIMEOUT_MS, cached: true, renew: true }];
+    }
 
     const cooling = new Set(known.filter((url) => this.#cooldowns.active(url)));
-    const results = await this.#probeAll(epoch, manual ? [selectedServer] : null);
+    const results = await this.#survey(epoch, cycle, { only: manual ? [selectedServer] : null });
     const reachable = rankByLatency(results).map((result) => result.url);
     if (reachable.length > 0) cycle.online = true;
     const lastResort = [];
@@ -511,6 +641,43 @@ class Controller {
   }
 
   /**
+   * The probe a cycle begins with. When no server answers it, cycle.cause says
+   * why, as far as that can be found out.
+   *
+   * @param {object} options
+   * @param {string[]|null} options.only
+   * @param {boolean} [options.patient]  wait for the servers in any case; false = no longer than it takes to
+   *                                     hear that the internet works (and resolve with what there is, nothing)
+   */
+  async #survey(epoch, cycle, { only, patient = true }) {
+    let heard = false;
+    let over = false;
+    let timer = null;
+    const onResult = (result) => {
+      if (result.ok || !describeError(result.error).silent) heard = true;
+      return !over;
+    };
+    const early = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        if (epoch === this.#epoch && !heard && this.#hasNetwork()) resolve(this.#askSites());
+      }, SITES_AFTER_MS);
+    });
+    let results;
+    try {
+      results = await this.#during(epoch, 'servers', () => {
+        const probing = this.#probeAll(epoch, only, onResult);
+        return patient ? probing : Promise.race([probing, early.then((finding) => (finding === 'internet' ? [] : probing))]);
+      });
+      this.#check(epoch);
+    } finally {
+      clearTimeout(timer);
+      over = true;
+    }
+    if (results.length > 0 && !heard) cycle.cause = await this.#findCause(epoch);
+    return results;
+  }
+
+  /**
    * Note that a server failed (its first failure in a cycle counts). It is put
    * aside for a while only when this cycle has shown that the network works:
    * without one every server looks dead, and none of them is to blame.
@@ -519,7 +686,8 @@ class Controller {
     if (cycle.failures.has(url)) return;
     cycle.failures.set(url, error);
     if (!cycle.online) {
-      this.#probes.set(url, { name: null, location: null, ...this.#probes.get(url), ok: false, at: Date.now(), latencyMs: null });
+      const now = Date.now();
+      this.#probes.set(url, { name: null, location: null, ...this.#probes.get(url), ok: false, at: now, latencyMs: null, latencyAt: now });
       return;
     }
     // A server that named its own pause (429 Retry-After) gets exactly that.
@@ -582,9 +750,11 @@ class Controller {
     this.#emit();
 
     const start = async () => {
+      // A question that is still on its way would end up in the tunnel, and its answer mean nothing.
+      this.#sites?.stop.abort();
       await this.#install(epoch, url, privateKey, allowPrompt);
       await this.#drive(epoch, () => this.#driver.up(options));
-      return this.#confirm(epoch, confirmMs);
+      return this.#during(epoch, 'handshake', () => this.#confirm(epoch, confirmMs));
     };
     const enrolled = this.#enrollment(url) !== null;
     if (enrolled && cached) {
@@ -598,7 +768,7 @@ class Controller {
       await this.#drive(epoch, () => this.#driver.down(options));
     }
     try {
-      await this.#enroll(epoch, url, privateKey);
+      await this.#during(epoch, 'key', () => this.#enroll(epoch, url, privateKey));
     } catch (err) {
       if (err !== CANCELLED && Number.isInteger(err?.status)) cycle.online = true;
       // 401: the enroll key no longer opens this server. The peer it issued
@@ -626,15 +796,23 @@ class Controller {
   }
 
   /** Every server failed: report it and, where that can help, repeat the cycle later. */
-  #exhausted({ failures, online }) {
+  async #exhausted(epoch, cycle) {
+    const { failures, online } = cycle;
+    const errors = [...failures.values()];
     this.#activeUrl = null;
     this.#resetSession();
-    const errors = [...failures.values()];
+    let cause = null;
+    try {
+      if (!online && errors.length > 0 && errors.every((error) => error.silent)) cause = await this.#findCause(epoch);
+    } catch (err) {
+      if (err === CANCELLED) return;
+      throw err;
+    }
     const [only = UNKNOWN] = errors;
     // One server (or one shared reason that needs the user, such as a rejected
     // invite key) is reported as what it is; anything else as "all down".
     const same = errors.every((error) => error.code === only.code);
-    const error = errors.length <= 1 || (same && !only.retryable) ? only : ALL_DOWN;
+    const error = cause ?? (errors.length <= 1 || (same && !only.retryable) ? only : ALL_DOWN);
     // Not a single valid certificate where one was accepted moments ago is what
     // a Wi-Fi login page looks like: that passes, so the client keeps trying.
     const loginPage = error.code === 'tls' && !online && this.#keep !== null;
@@ -644,6 +822,55 @@ class Controller {
     // When every server asked for a pause, the shortest of them is honoured.
     const asked = errors.every((e) => e.retryAfterMs !== null) ? Math.min(...errors.map((e) => e.retryAfterMs)) : 0;
     this.#scheduleRetry(Math.min(asked, RETRY_AFTER_MAX_MS));
+  }
+
+  /**
+   * No server was heard from at all: is it this machine's network? Resolves
+   * OFFLINE or a WHITELIST, or null when it is neither or cannot be told.
+   * Called with the tunnel down.
+   */
+  async #findCause(epoch) {
+    if (!this.#hasNetwork()) return OFFLINE;
+    const finding = await this.#askSites();
+    this.#check(epoch);
+    if (finding === 'offline') return OFFLINE;
+    if (finding === 'whitelist') return this.#networkType() === 'cellular' ? WHITELIST_MOBILE : WHITELIST;
+    return null;
+  }
+
+  /**
+   * What diagnose.js finds. Within a minute the last finding stands; null when
+   * that was on another network, or was called off.
+   */
+  #askSites() {
+    if (this.#sites === null || Math.abs(Date.now() - this.#sites.at) >= SITES_EVERY_MS) {
+      const stop = new AbortController();
+      const finding = new Promise((resolve) => {
+        stop.signal.addEventListener('abort', () => resolve(null));
+        void this.#checkSites({ signal: stop.signal }).then(resolve);
+      });
+      this.#sites = { at: Date.now(), finding, stop };
+    }
+    return this.#sites.finding;
+  }
+
+  /**
+   * The probe found no server, and this is why. A network can block the web
+   * ports of the servers and let a tunnel through all the same, so the attempts
+   * go on as if nothing had been found out; if they lead to nothing within a few
+   * seconds, the user reads the reason while they go on.
+   */
+  #explainLater({ code, message }) {
+    const timer = setTimeout(() => {
+      this.#set({ status: 'error', error: { code, message, retrying: true } });
+      this.#explanation = { timer, shown: true };
+    }, EXPLAIN_AFTER_MS);
+    this.#explanation = { timer, shown: false };
+  }
+
+  #dropExplanation() {
+    clearTimeout(this.#explanation?.timer);
+    this.#explanation = null;
   }
 
   /** A failure that no other server can fix: the OS part needs the user, or something unexpected broke. */
@@ -793,7 +1020,7 @@ class Controller {
 
   /** Make the OS hold the config of this server. A no-op when it already does. */
   async #install(epoch, url, privateKey, allowPrompt) {
-    const text = renderConfig({ privateKey, enrollment: this.#enrollment(url) });
+    const text = renderConfig({ privateKey, enrollment: this.#enrollment(url), dns: this.#resolvers(url) });
     const fingerprint = configFingerprint(text);
     const driver = this.#driver;
     await this.#drive(epoch, async () => {
@@ -918,7 +1145,7 @@ class Controller {
     void this.#poke().then((sent) => { trial.sent = sent; });
     // Without the engine's counters only answers from inside the tunnel are
     // seen, so the server itself is asked for one as well.
-    if (base.peerRx === null || this.#enrollment(this.#activeUrl).peer.dns.length === 0) this.#askThroughTunnel();
+    if (base.peerRx === null || this.#resolvers(this.#activeUrl).length === 0) this.#askThroughTunnel();
     return 'quiet';
   }
 
@@ -977,36 +1204,96 @@ class Controller {
     this.#liveAt = Math.min(now, Math.max(this.#liveAt, now - STALE_MS + KICK_GRACE_MS));
   }
 
-  /** Probe servers, remember what they said and - in a round of all of them - learn those they advertise. */
-  async #probeAll(epoch, only = null) {
-    const fetchInfo = (url) => this.#client(url, { retries: 0, timeoutMs: PROBE_TIMEOUT_MS }).info();
+  /**
+   * Probe servers, remember what they said and - in a round of all of them -
+   * learn those they advertise. onResult hears of every result first and may
+   * refuse it by returning false.
+   */
+  async #probeAll(epoch, only = null, onResult = () => true) {
+    const startedIn = this.#epoch;
+    const status = this.#status;
+    const options = {
+      fetchInfo: (url) => this.#client(url, { retries: 0, timeoutMs: PROBE_TIMEOUT_MS }).info(),
+      ping: (url, onSample) => this.#measure(url, onSample),
+      // A connection that a starting or stopping tunnel cut off says nothing about the server.
+      onResult: (result) => {
+        const undisturbed = this.#epoch === startedIn && (epoch !== null || this.#status === status);
+        if (onResult(result) && (result.ok || undisturbed)) this.#note(result);
+      },
+    };
     const before = only ?? this.#known();
-    let results = await probeServers({ urls: before, fetchInfo });
+    let results = await probeServers({ urls: before, ...options });
     if (epoch !== null) this.#check(epoch);
     if (only === null) {
       this.#learn(results);
       // Servers heard of for the first time are measured in the same round.
       const added = this.#known().filter((url) => !before.includes(url));
       if (added.length > 0) {
-        results = results.concat(await probeServers({ urls: added, fetchInfo }));
+        results = results.concat(await probeServers({ urls: added, ...options }));
         if (epoch !== null) this.#check(epoch);
       }
     }
     const known = this.#known();
-    results = results.filter((result) => known.includes(result.url));
-    for (const { url, ok, latencyMs, info } of results) {
-      const previous = this.#probes.get(url);
-      this.#probes.set(url, {
-        ok,
-        at: Date.now(),
-        latencyMs,
-        name: info?.name ?? previous?.name ?? null,
-        location: info?.location ?? previous?.location ?? null,
-      });
-      if (ok) this.#log(`server ${url} answered in ${latencyMs} ms`);
-    }
+    return results.filter((result) => known.includes(result.url));
+  }
+
+  /** Remember what a probe found and show it. */
+  #note({ url, ok, latencyMs, info }) {
+    if (!this.#known().includes(url)) return;
+    const previous = this.#probes.get(url);
+    // A server that answers but could not be measured keeps its last figure, and the time of it.
+    const kept = ok && latencyMs === null;
+    this.#probes.set(url, {
+      ok,
+      at: Date.now(),
+      latencyMs: kept ? previous?.latencyMs ?? null : latencyMs,
+      latencyAt: kept ? previous?.latencyAt ?? null : Date.now(),
+      name: info?.name ?? previous?.name ?? null,
+      location: info?.location ?? previous?.location ?? null,
+    });
+    if (ok) this.#log(`server ${url} answers, round trip ${latencyMs ?? '?'} ms`);
     this.#emit();
-    return results;
+  }
+
+  /** The round trip to a server: that of the live ping for the one in use, for others the direct way if it is open. */
+  async #measure(url, onSample) {
+    if (this.#status !== 'connected' || url !== this.#activeUrl) {
+      const avoid = Object.keys(this.#data.enrollments).flatMap((enrolled) => this.#tunnelAddresses(enrolled));
+      await this.#pingServer({ url, avoid, onSample });
+      return;
+    }
+    let best = Infinity;
+    for (let i = 0; i < ping.SAMPLES && this.#status === 'connected' && url === this.#activeUrl; i += 1) {
+      best = Math.min(best, (await this.#pingOnce()) ?? Infinity);
+      if (best < Infinity) onSample(best);
+    }
+  }
+
+  /** One round trip through the tunnel that is up now, or null. */
+  #pingOnce() {
+    const [target] = this.#resolvers(this.#activeUrl);
+    if (target === undefined) return Promise.resolve(null);
+    return this.#pingTunnel({ target, tunnelAddresses: this.#tunnelAddresses() }).catch(() => null);
+  }
+
+  /** Start or stop the live ping, as the status and the window ask for. */
+  #tendPing() {
+    const wanted = this.#visible && this.#status === 'connected';
+    if (wanted === (this.#pingRun !== null)) return;
+    clearTimeout(this.#pingTimer);
+    this.#ping = { ms: null, at: null };
+    this.#pingRun = wanted ? Symbol('ping') : null;
+    if (wanted) void this.#livePing(this.#pingRun);
+  }
+
+  /** Take one sample, report it (null = no answer), and come back for the next. */
+  async #livePing(run) {
+    const startedAt = Date.now();
+    const ms = await this.#pingOnce();
+    if (run !== this.#pingRun) return;
+    this.#ping = { ms, at: Date.now() };
+    this.#pingTimer = setTimeout(() => void this.#livePing(run), Math.max(0, startedAt + PING_EVERY_MS - Date.now()));
+    this.#emit();
   }
 
   #learn(results) {
@@ -1027,9 +1314,9 @@ class Controller {
    * @param {number} [turn]  which of the DNS servers to begin with
    */
   #poke(turn = 0) {
-    const { peer } = this.#enrollment(this.#activeUrl);
-    const first = turn % Math.max(1, peer.dns.length);
-    const targets = [...peer.dns.slice(first), ...peer.dns.slice(0, first)];
+    const resolvers = this.#resolvers(this.#activeUrl);
+    const first = turn % Math.max(1, resolvers.length);
+    const targets = [...resolvers.slice(first), ...resolvers.slice(0, first)];
     return this.#pokeTunnel({ targets, tunnelAddresses: this.#tunnelAddresses(), onAnswer: this.#witness() }).catch(() => false);
   }
 
@@ -1040,9 +1327,17 @@ class Controller {
       .then(onAnswer, (err) => { if (Number.isInteger(err?.status)) onAnswer(); });
   }
 
-  /** This device's addresses inside the tunnel that is up now. */
-  #tunnelAddresses() {
-    const { peer } = this.#enrollment(this.#activeUrl);
+  /**
+   * The DNS servers in the tunnel's config. Nobody else can be asked on port 53
+   * under a full tunnel on Windows: the engine's firewall rules admit only them.
+   */
+  #resolvers(url) {
+    return this.#data.adblock ? AD_BLOCK_DNS : this.#enrollment(url).peer.dns;
+  }
+
+  /** This device's addresses inside the tunnel to a server, by default the one that is up now. */
+  #tunnelAddresses(url = this.#activeUrl) {
+    const { peer } = this.#enrollment(url);
     return [peer.address, peer.address6].filter(Boolean).map((cidr) => cidr.split('/')[0]);
   }
 
@@ -1100,6 +1395,7 @@ class Controller {
       name: probed?.name ?? enrolled?.name ?? null,
       location: probed?.location ?? enrolled?.location ?? null,
       latencyMs: probed?.latencyMs ?? null,
+      latencyAt: probed?.latencyAt ?? null,
       status,
     };
   }
@@ -1155,6 +1451,21 @@ class Controller {
     return run;
   }
 
+  /** Run one part of an attempt under the name the UI has for it. */
+  async #during(epoch, step, work) {
+    this.#step = step;
+    this.#emit();
+    try {
+      return await work();
+    } finally {
+      // Otherwise it is the step of the flow that has taken over.
+      if (epoch === this.#epoch) {
+        this.#step = null;
+        this.#emit();
+      }
+    }
+  }
+
   #sleep(epoch, ms) {
     return new Promise((resolve) => { setTimeout(resolve, ms); }).then(() => this.#check(epoch));
   }
@@ -1169,11 +1480,14 @@ class Controller {
     }, delay);
   }
 
+  /** What the flow before leaves behind. */
   #clearTimers() {
     clearTimeout(this.#retryTimer);
     clearTimeout(this.#pollTimer);
     this.#retryTimer = null;
     this.#pollTimer = null;
+    this.#dropExplanation();
+    this.#step = null;
   }
 
   #resetSession() {
@@ -1195,8 +1509,12 @@ class Controller {
   }
 
   #set(patch) {
-    if (patch.status !== undefined) this.#status = patch.status;
+    if (patch.status !== undefined) {
+      this.#status = patch.status;
+      this.#dropExplanation();
+    }
     if (patch.error !== undefined) this.#error = patch.error;
+    this.#tendPing();
     this.#emit();
   }
 

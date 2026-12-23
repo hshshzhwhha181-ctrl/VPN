@@ -139,7 +139,8 @@ class VpnStateTest {
         assertEquals(
             setOf(
                 "status", "error", "autoConnect", "connectedSince", "rxBytes", "txBytes", "lastHandshake", "server", "assignedIp",
-                "appVersion", "platform", "servers", "serverMode",
+                "appVersion", "platform", "servers", "serverMode", "pingMs", "pingAt", "testing", "features", "adblock", "bypassApps",
+                "bypassRoute", "networkType", "step",
             ),
             json.keys().asSequence().toSet(),
         )
@@ -161,12 +162,94 @@ class VpnStateTest {
     }
 
     @Test
+    fun jsonOfTheFieldsAddedInVersion11MatchesTheContract() {
+        val fresh = VpnState(status = Status.DISCONNECTED).toJson("1.1.0")
+        for (key in listOf("pingMs", "pingAt", "bypassApps", "networkType", "step")) assertTrue(key, fresh.has(key) && fresh.isNull(key))
+        for (key in listOf("testing", "adblock", "bypassRoute")) assertEquals(key, false, fresh.getBoolean(key))
+        assertEquals(0, fresh.getJSONArray("features").length())
+
+        val json = idle.copy(features = listOf("adblock", "tile")).on(
+            Event.SessionStarted, Event.Connected(4_000), Event.Pinged(34, 5_000), Event.Testing(true), Event.AdblockChanged(true),
+            Event.BypassChanged(BypassInfo(enabled = true, count = 3)), Event.NetworkDescribed(NetworkType.CELLULAR),
+        ).toJson("1.1.0")
+        assertEquals(34L, json.getLong("pingMs"))
+        assertEquals(5_000L, json.getLong("pingAt"))
+        assertEquals(true, json.getBoolean("testing"))
+        assertEquals(true, json.getBoolean("adblock"))
+        assertEquals("""["adblock","tile"]""", json.getJSONArray("features").toString())
+        val bypass = json.getJSONObject("bypassApps")
+        assertEquals(setOf("enabled", "count"), bypass.keys().asSequence().toSet())
+        assertEquals(true, bypass.getBoolean("enabled"))
+        assertEquals(3, bypass.getInt("count"))
+        assertEquals("no route around a white list yet", false, json.getBoolean("bypassRoute"))
+        assertEquals("cellular", json.getString("networkType"))
+        assertEquals(listOf("wifi", "cellular", "other"), NetworkType.entries.map { it.wire })
+        assertEquals("whitelist", ErrorCode.WHITELIST.code)
+        assertEquals("offline", ErrorCode.OFFLINE.code)
+    }
+
+    @Test
+    fun pingExistsOnlyWhileConnected() {
+        val connecting = idle.on(Event.SessionStarted)
+        assertSame(connecting, connecting.on(Event.Pinged(34, 5_000)))
+        val pinged = connecting.on(Event.Connected(1_000), Event.Pinged(34, 5_000))
+        assertEquals(34L, pinged.pingMs)
+        // A sample without an answer is a sample all the same.
+        val lost = pinged.on(Event.Pinged(null, 7_000))
+        assertNull(lost.pingMs)
+        assertEquals(7_000L, lost.pingAt)
+        for (event in listOf(Event.Reconnecting, Event.Disconnecting, Event.Disconnected, Event.Failed(error), Event.PermissionRequired, Event.SessionStarted)) {
+            assertNull("$event", pinged.on(event).pingMs)
+            assertNull("$event", pinged.on(event).pingAt)
+        }
+    }
+
+    @Test
+    fun aStepExistsOnlyWhileConnecting() {
+        assertEquals(listOf("servers", "key", "handshake"), Step.entries.map { it.wire })
+        assertSame(idle, idle.on(Event.StepChanged(Step.SERVERS)))
+        val connecting = idle.on(Event.SessionStarted)
+        assertNull("none is invented", connecting.step)
+        for (step in Step.entries) assertEquals(step.wire, connecting.on(Event.StepChanged(step)).toJson("1.1.0").getString("step"))
+        val waiting = connecting.on(Event.StepChanged(Step.HANDSHAKE))
+        assertNull(waiting.on(Event.StepChanged(null)).step)
+        for (event in listOf(Event.Connected(1_000), Event.Disconnecting, Event.Disconnected, Event.Failed(error), Event.PermissionRequired, Event.SessionStarted)) {
+            assertNull("$event", waiting.on(event).step)
+        }
+        val connected = waiting.on(Event.Connected(1_000))
+        assertSame(connected, connected.on(Event.StepChanged(Step.SERVERS)))
+    }
+
+    /** The reason may be on screen before the last server has been tried. */
+    @Test
+    fun anAttemptMaySucceedBehindAnErrorThatIsBeingRetried() {
+        val explained = idle.on(Event.SessionStarted, Event.Failed(error.copy(retrying = true)))
+        val connected = explained.on(Event.Traffic(10, 20, 5_000), Event.Connected(6_000))
+        assertEquals(Status.CONNECTED, connected.status)
+        assertNull(connected.error)
+        assertEquals(6_000L, connected.connectedSince)
+        assertEquals(5_000L, connected.lastHandshake)
+        // Behind one that is final there is no attempt.
+        val final = idle.on(Event.SessionStarted, Event.Failed(error))
+        assertSame(final, final.on(Event.Traffic(10, 20, 5_000), Event.Connected(6_000)))
+    }
+
+    @Test
+    fun settingsOfTheDeviceSurviveAChangeOfTheServer() {
+        val settings = idle.copy(features = listOf("adblock")).on(
+            Event.AdblockChanged(true), Event.BypassChanged(BypassInfo(true, 2)), Event.NetworkDescribed(NetworkType.WIFI),
+        )
+        val changed = settings.on(Event.ServerChanged("https://other.example.com"))
+        assertEquals(settings.copy(server = ServerInfo(url = "https://other.example.com")), changed)
+    }
+
+    @Test
     fun serverListJsonMatchesTheContract() {
         val entries = listOf(
-            ServerEntry(url, "Стрекоза", "Амстердам", 42, ServerStatus.ACTIVE),
+            ServerEntry(url, "Стрекоза", "Амстердам", 42, ServerStatus.ACTIVE, latencyAt = 5_000),
             ServerEntry("https://b.example.com", null, null, null, ServerStatus.UNKNOWN),
             ServerEntry("https://c.example.com", "C", null, 7, ServerStatus.AVAILABLE),
-            ServerEntry("https://d.example.com", null, "Хельсинки", null, ServerStatus.DOWN),
+            ServerEntry("https://d.example.com", null, "Хельсинки", null, ServerStatus.DOWN, latencyAt = 6_000),
         )
         val json = idle.on(Event.Servers(entries, ServerMode.MANUAL)).toJson("1.0.0")
         assertEquals("manual", json.getString("serverMode"))
@@ -174,14 +257,18 @@ class VpnStateTest {
         assertEquals(4, servers.length())
         for (index in 0 until servers.length()) {
             val entry = servers.getJSONObject(index)
-            assertEquals(setOf("url", "name", "location", "latencyMs", "status"), entry.keys().asSequence().toSet())
+            assertEquals(setOf("url", "name", "location", "latencyMs", "latencyAt", "status"), entry.keys().asSequence().toSet())
             assertEquals(entries[index].url, entry.getString("url"))
         }
         assertEquals(listOf("active", "unknown", "available", "down"), (0 until 4).map { servers.getJSONObject(it).getString("status") })
         assertEquals(42L, servers.getJSONObject(0).getLong("latencyMs"))
+        assertEquals(5_000L, servers.getJSONObject(0).getLong("latencyAt"))
+        assertEquals("a silent server has a time as well", 6_000L, servers.getJSONObject(3).getLong("latencyAt"))
         assertEquals("Амстердам", servers.getJSONObject(0).getString("location"))
         // Unknown values are explicit nulls, never missing keys.
-        for (key in listOf("name", "location", "latencyMs")) assertTrue(key, servers.getJSONObject(1).isNull(key))
+        for (key in listOf("name", "location", "latencyMs", "latencyAt")) {
+            assertTrue(key, servers.getJSONObject(1).has(key) && servers.getJSONObject(1).isNull(key))
+        }
         assertEquals(listOf("active", "available", "down", "unknown"), ServerStatus.entries.map { it.wire })
         assertEquals(listOf("auto", "manual"), ServerMode.entries.map { it.wire })
     }
