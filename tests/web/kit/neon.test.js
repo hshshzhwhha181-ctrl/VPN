@@ -81,9 +81,35 @@ test('pace: 30 frames a second given by the browser cost no pixels for long', ()
 test('pace: a page that was away is no late frame', () => {
   const pace = createPace();
   for (let i = 0; i < 200; i++) {
-    assert.equal(pace.add(30, 0.03, true), false);
+    assert.equal(pace.add(i % 3 ? 1 / 60 : 30, 0.03, true), false);
   }
   assert.equal(pace.quality, 1);
+  assert.equal(pace.hopeless, false);
+});
+
+// Seconds until the light is given up, null if never
+const givenUp = (seconds, cost) => {
+  const pace = createPace();
+  for (let time = 0; time < seconds;) {
+    const dt = cost(pace.quality, time);
+    time += dt;
+    pace.add(dt, 0.03, pace.quality > 0.45);
+    if (pace.hopeless) return time;
+  }
+  return null;
+};
+
+test('pace: the light is given up only where the fewest pixels are not enough', () => {
+  assert.equal(givenUp(600, () => 1 / 60), null);
+  assert.equal(givenUp(600, () => 1 / 30), null);
+  assert.equal(givenUp(600, () => 1 / 15), null);
+  assert.equal(givenUp(600, (quality) => 0.25 * quality * quality), null);
+  // A phone that is busy for its first seconds after the start
+  assert.equal(givenUp(600, (quality, time) => (time < 8 ? 0.3 : 1 / 60)), null);
+  for (const cost of [0.15, 0.5, 1.5, 5]) {
+    const after = givenUp(600, () => cost);
+    assert.ok(after > 5 && after < 40, `${cost} s per picture: given up after ${after} s`);
+  }
 });
 
 test('pages: every linked file and every picture of the scripts exists', () => {

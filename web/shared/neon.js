@@ -10,8 +10,9 @@
  *   options.density  most canvas pixels per CSS pixel (default: 1.5 on phones, 2
  *                 elsewhere); fewer while frames come late
  *   options.marks  false: a ring without the marks of the bezel around it
- *   options.onLight(on)  the context was lost for now (false) or is back (true); the
- *                 canvas hides meanwhile, so the page can show its CSS rings
+ *   options.onLight(on)  false: the context was lost for now, or the device is too slow
+ *                 for the light; true: it is back. The canvas hides meanwhile, so the
+ *                 page can show its CSS rings
  *
  * neon.setMood('standby' | 'active' | 'calm' | 'alert')
  *     standby  two slow comets, breathing red      (disconnected)
@@ -80,8 +81,11 @@
   // down. In time for a while: up again, after a pause that doubles with every step
   // down. All the way down and no faster: the pace is set elsewhere (a screen or a
   // browser that gives 30 frames a second), so back to all pixels.
+  // Below 10 pictures a second with the fewest pixels: `hopeless`, the light is not for
+  // this device.
   function createPace() {
-    var pace = { quality: 1, add: add };
+    var pace = { quality: 1, hopeless: false, add: add };
+    var gaps = 0;      // pauses of a second and more in a row
     var frames = 0;
     var spent = 0;
     var late = 0;
@@ -91,12 +95,16 @@
     var futile = 0;    // ... at which fewer pixels did not help
 
     function judge(mean, canFall) {
-      if (late > 18) {
+      if (late > frames * 0.45) {
         inTime = 0;
         if (canFall && !(futile && mean < futile * 1.25)) {
           slow = slow || mean;
           patience = Math.min(3600, patience * 2);
           pace.quality *= 0.72;
+          return true;
+        }
+        if (mean > 0.1) {
+          pace.hopeless = true;
           return true;
         }
         if (slow && mean > slow * 0.9) {
@@ -107,7 +115,7 @@
         }
         return false;
       }
-      if (late > 4) {
+      if (late > frames * 0.1) {
         inTime = 0;
         return false;
       }
@@ -123,13 +131,17 @@
 
     function add(seconds, limit, canFall) {
       if (!(seconds < 1)) {
-        return false;    // the page was away
+        // Once: the page was away. Again and again: a second for each picture.
+        gaps += 1;
+        pace.hopeless = pace.hopeless || gaps >= 6;
+        return gaps === 6;
       }
+      gaps = 0;
       frames += 1;
       spent += seconds;
       inTime += seconds;
       late += seconds > limit ? 1 : 0;
-      if (frames < 40) {
+      if (frames < 40 && (frames < 8 || spent < 4)) {
         return false;
       }
       var changed = judge(spent / frames, canFall);
@@ -448,6 +460,10 @@
       // By the clock: the steps of the Ticker end at 50 ms
       var changed = pace.add((now - painted) / 1000, busy ? 0.03 : 0.045, density > 0.6);
       painted = now;
+      if (pace.hopeless) {
+        giveUp();
+        return;
+      }
       if (changed || (global.devicePixelRatio || 1) !== ratio) {
         measure();
       }
@@ -518,12 +534,26 @@
       }
     }
 
+    // Too slow even with the fewest pixels: the CSS rings take over for good
+    function giveUp() {
+      var end = gl.getExtension('WEBGL_lose_context');
+      relight(false);
+      if (end) {
+        end.loseContext();
+      }
+    }
+
     function onLost(event) {
       event.preventDefault();
-      relight(false);
+      if (!lost) {
+        relight(false);
+      }
     }
 
     function onRestored() {
+      if (pace.hopeless) {
+        return;
+      }
       spots = build(gl);
       relight(!!spots);
     }
