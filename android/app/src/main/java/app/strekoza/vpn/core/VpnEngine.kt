@@ -20,7 +20,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -463,6 +465,14 @@ class VpnEngine(
      * [state] may go "permission -> connecting -> permission" faster than an observer sees it.
      */
     val consentRequested: StateFlow<Boolean> = _consentRequested.asStateFlow()
+
+    /**
+     * Whether the process has to be kept: the client is connected, or keeps trying to be. It starts
+     * with the first time that is so, however late the collector comes. Before that there is nothing
+     * to say: a process that has just been started says "no" only because it did nothing yet, and
+     * acting on that would put an end to whatever Android has started it for.
+     */
+    val wanted: Flow<Boolean> = state.map { it.tunnelWanted }.distinctUntilChanged().dropWhile { !it }
 
     /**
      * Set while the client keeps trying to connect with no tunnel up and nobody looking at the app.

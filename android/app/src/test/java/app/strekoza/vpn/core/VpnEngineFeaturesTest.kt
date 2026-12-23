@@ -563,6 +563,31 @@ class VpnEngineFeaturesTest {
     }
 
     /** The usual case: opened under a white list, never connected, and put back into the pocket. */
+    /** The service that keeps the process alive hangs on this (see StrekozaApp). */
+    @Test
+    fun whoeverAsksLateStillLearnsThatTheProcessHasToBeKept() = runTest {
+        val world = world()
+        val engine = engine(world, a)
+        val early = ArrayList<Boolean>()
+        backgroundScope.launch { engine.wanted.collect { early += it } }
+        runCurrent()
+        assertEquals("nothing has happened yet", emptyList<Boolean>(), early)
+
+        engine.setUiVisible(true)
+        runCurrent()
+        val late = ArrayList<Boolean>()
+        backgroundScope.launch { engine.wanted.collect { late += it } }
+        settle()
+        assertEquals(Status.CONNECTED, engine.status)
+        assertEquals(listOf(true), early)
+        assertEquals(listOf(true), late)
+
+        engine.disconnect()
+        settle()
+        assertEquals(listOf(true, false), early)
+        assertEquals(listOf(true, false), late)
+    }
+
     @Test
     fun waitingUnseenIsAnnouncedUntilTheConnectionIsThere() = runTest {
         val world = world().apply { whitelist() }

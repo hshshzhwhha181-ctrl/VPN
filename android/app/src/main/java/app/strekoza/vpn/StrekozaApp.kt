@@ -4,9 +4,6 @@ import android.app.Application
 import app.strekoza.vpn.core.BakedConfig
 import app.strekoza.vpn.core.VpnEngine
 import kotlinx.coroutines.MainScope
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.amnezia.awg.backend.GoBackend
 
@@ -24,9 +21,9 @@ class StrekozaApp : Application() {
         controller = VpnController(this, baked)
         // Invoked when Android itself starts the VPN service ("Always-on VPN" in system settings).
         GoBackend.setAlwaysOnCallback { vpn.onAlwaysOnTriggered() }
+        // The screen comes first on the main thread, so the connection may be under way before this runs.
         MainScope().launch {
-            // The first value is only the state before anything happened in this process.
-            vpn.state.map { it.tunnelWanted }.distinctUntilChanged().drop(1).collect { RestoreService.keep(this@StrekozaApp, it) }
+            vpn.wanted.collect { RestoreService.keep(this@StrekozaApp, it) }
         }
     }
 }
