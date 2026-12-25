@@ -9,10 +9,10 @@
 # законченная обновится. Каждый запуск убирает за собой.
 set -u
 PLACE=https://raw.githubusercontent.com/hshshzhwhha181-ctrl/VPN/claude/funny-cannon-kz7f81/box
-BOX=box-586181a5.bin
-SUM=586181a5fbfeec2e5bd58fccaf190995e8de79dbdf72d738ea21542ad7fdba63       # сумма архива
-INSIDE=6f423beb240b70e5cec52ff09d8936b77bb2b22f167ed4ec35f1987b9ba4abb7 # сумма того, что в нём
-MB=44
+BOX=box-3637d025.bin
+SUM=3637d0254455bbaa42e1e813e6651376ed7bad2bb7ffeb4921a279349215dfc5       # сумма архива
+INSIDE=70ba1b1282a6b67402e26b9aebc7ad6f716380ba35d240f51b5e8b1c13db038a # сумма того, что в нём
+MB=66
 
 # ---- слова на экране ----
 # На экране самого сервера часто нет русских букв. Тогда нужен другой шрифт, а если его нет, пишем латиницей.
